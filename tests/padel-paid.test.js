@@ -1573,13 +1573,26 @@ describe('the monthly awards text', () => {
     expect(next.sent).toHaveLength(ids.length - AWARDS_PER_RUN);
     expect(new Set([...s.sent, ...next.sent].map((x) => x.number)).size).toBe(ids.length);
   });
-  it('a text Messages refused goes again next run; one not confirmed is never sent as a new iMessage', async () => {
+  it('once a month per person, whatever happened: a refused text is reported and never tried again', async () => {
     const w = awardsWorker();
     const s = step(w, { ok: (n) => (n.endsWith('02') ? { ok: false, why: 'Messages refused both iMessage and SMS' } : n.endsWith('03') ? { ok: null, via: 'iMessage (not yet delivered)' } : { ok: true, via: 'iMessage' }) });
     expect(await s.run()).toEqual(['awards for 2026-11: Messages refused both iMessage and SMS']);
     const next = step(w, { ledger: s.ledger });
-    await next.run();
-    expect(next.sent.map((x) => x.number)).toEqual(['+447700900002']);
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);
+  });
+  it('an SMS the follow-up could not send is not followed by a fresh iMessage', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, smsCode: 1, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    expect(await next.run()).toEqual(['awards for 2026-11: Messages refused the SMS too']);
+    expect(next.sms).toHaveLength(3);
+    expect(next.sent).toEqual([]);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
   });
   it('Messages without permission stops after the first try; a Worker fault is reported', async () => {
     const s = step(awardsWorker(), { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });

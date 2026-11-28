@@ -662,8 +662,9 @@ export async function awardsStep({ fetchImpl, headers, players, textOne, ledger,
     if (info.self || !onList.has(person)) continue;
     const number = (info.phones || [])[0];
     if (!number) continue;
-    const last = ledger.last(slot, person);
-    if (last && last.ok !== false) continue;                          // never twice to one person
+    // Once a month per person, whatever happened: a refused text is reported, never tried again, so a
+    // number Messages cannot reach is never sent a text (or a queued SMS) every 15 minutes for three days.
+    if (ledger.last(slot, person)) continue;
     if (tried >= AWARDS_PER_RUN || !awardsDue(now())) break;          // the rest go next run
     tried++;
     const sentAt = new Date(now()).toISOString();
