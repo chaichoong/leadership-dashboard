@@ -245,6 +245,7 @@ describe('merge-approved.py: merges what Kevin approved, once, and only that hea
   }, over));
   const drive = (prelude, dir) => run(load('ma', 'merge-approved.py') + `
 ma.STATE_DIR = ${JSON.stringify(dir)}
+ma.MIRROR_STATE = os.path.join(${JSON.stringify(dir)}, "no-mirror-record")
 CALLS, NOTES, PATCHES, MERGES = [], [], [], []
 GH = {"view": json.dumps({"state": "OPEN", "mergeCommit": None, "headRefOid": "${HEAD}"})}
 def sh(args, timeout=120):
@@ -525,6 +526,32 @@ print(json.dumps({"res": res, "calls": CALLS}))`, tmpd());
     expect(r.res.deploy).toBe('failed (failure)');
     expect(r.calls).toContain('findings.py add --routine');
     expect(r.calls).toContain('agent-dispatch.py complete recCardAaaaaaaaaa');
+  });
+
+  it('with no Pages run, the Cloudflare stand-in\'s record confirms the deploy, and only for a commit it holds (28 Nov 2026)', () => {
+    const r = drive(`
+def sh_no_pages(args, timeout=120):
+    if args[:3] == ["gh", "run", "list"]:
+        return subprocess.CompletedProcess(args, 0, "[]", "")
+    if args[:3] == ["git", "merge-base", "--is-ancestor"]:
+        return subprocess.CompletedProcess(args, 0 if args[3] == "abc123def4567890" and args[4] == "fff999" else 1, "", "")
+    return sh(args, timeout)
+ma.sh = sh_no_pages
+out = {"none": ma.deploy_state("abc123def4567890", wait=0)}
+open(ma.MIRROR_STATE, "w").write("abc123def4567890ffff\\n")
+out["same"] = ma.deploy_state("abc123def4567890", wait=0)
+open(ma.MIRROR_STATE, "w").write("fff999\\n")
+out["later"] = ma.deploy_state("abc123def4567890", wait=0)
+open(ma.MIRROR_STATE, "w").write("eee111\\n")
+out["other"] = ma.deploy_state("abc123def4567890", wait=0)
+open(ma.MIRROR_STATE, "w").write("")
+out["empty"] = ma.deploy_state("abc123def4567890", wait=0)
+print(json.dumps(out))`, tmpd());
+    expect(r.none).toBe('not confirmed in 0 minutes');
+    expect(r.same).toBe('live (Cloudflare stand-in)');
+    expect(r.later).toBe('live (Cloudflare stand-in)');   // a later main that contains the merge
+    expect(r.other).toBe('not confirmed in 0 minutes');   // a deployed commit that does not contain it
+    expect(r.empty).toBe('not confirmed in 0 minutes');
   });
 
   it('a PR number that does not exist is written on the card, the card is NOT sent back (the robot retries), and merge-pr.py never runs', () => {
