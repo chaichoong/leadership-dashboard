@@ -165,6 +165,15 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .league li.empty { list-style: none; margin-left: calc(-1 * var(--space-6)); border-bottom: 0; }
 .league .lvl { font-weight: var(--fw-semibold); }
 .league small, .scores small { color: var(--text-secondary); font-size: var(--fs-sm); }
+/* League boards (28 Nov 2026). */
+.badge { display: inline-block; padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--success-bg); color: var(--success); font-size: var(--fs-xs); font-weight: var(--fw-semibold); white-space: nowrap; }
+.boards { display: grid; gap: var(--space-3); }
+.boards h3 { margin: 0 0 var(--space-1); font-size: var(--fs-md); }
+.boards ol { margin: 0; padding-left: var(--space-6); }
+.boards li { padding: 2px 0; overflow-wrap: anywhere; }
+.boards li small { color: var(--text-secondary); font-size: var(--fs-sm); }
+.boards li.empty { list-style: none; margin-left: calc(-1 * var(--space-6)); color: var(--text-secondary); }
+.board-months .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg-surface); }
 .up { color: var(--success); }
 .down { color: var(--danger); }
 .scores { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
@@ -261,6 +270,15 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <div id="score-box"></div>
         <ul id="scores" class="scores"></ul>
       </section>
+      <section id="boards-card" class="card" aria-labelledby="boards-h">
+        <h2 id="boards-h">League</h2>
+        <div class="md-btns board-months" role="group" aria-label="Which month">
+          <button type="button" class="btn small" data-board-month="0" aria-pressed="true">This month</button>
+          <button type="button" class="btn small" data-board-month="1" aria-pressed="false">Last month</button>
+        </div>
+        <p id="board-winners" class="note" hidden></p>
+        <div id="boards" class="boards"><p class="note">Loading the boards...</p></div>
+      </section>
       <section id="people-card" class="card" aria-labelledby="people-h" hidden>
         <h2 id="people-h">People</h2>
         <p class="note">Only your phone can change these. A real name replaces the name someone picked, with its initials, everywhere on the page.</p>
@@ -353,6 +371,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const levelDrafts = new Map();              // levels typed on the People screen and not saved yet, by person id
   let mdPick = null;                          // { slot, group, winner } after "Kings won" / "Challengers won", until who lost the last point is tapped
   const mdSwap = new Map();                   // slot -> { a, b } picked in a match day's Swap and not sent yet
+  let B = null;                               // the league boards, { today, months: [this month, last month] }: read when the page opens and after a result goes in
+  let boardMonth = 0;                         // 0 this month, 1 last month
+  let boardsWhy = '';                         // why the boards could not be read, shown in their card
   const mdTally = new Map();                  // "slot|court" -> { players: "1,2,3,4,5", points: { id: typed } } while a court's points are typed in at the end
   // Kevin's phone key (30 Oct 2026): set once from a #admin= link, kept on this phone only, sent as a
   // header. The Worker decides; the page only hides what this phone may not do.
@@ -587,9 +608,45 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   }
 
   // The league table: everyone with a level, highest first; who has none yet, below it.
+  // ── League boards (Kevin, 28 Nov 2026: "a bit more of a competitive social experience") ──
+  const STREAK_BADGE = 3;
+  const monthName = (m) => new Date(m + '-01T12:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const pairNames = (ids) => ids.map(fullName).map(esc).join(' + ');
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const setsText = (sets) => sets.map(([x, y]) => `${x}-${y}`).join(' ');
+  const BOARDS = [
+    { key: 'climbers', title: 'Climbers', row: (r) => `${esc(fullName(r.id))} <small>+${esc(r.gain.toFixed(2))}</small>`, win: (r) => `Climber: ${esc(fullName(r.id))} (+${esc(r.gain.toFixed(2))})` },
+    { key: 'kings', title: 'Kings of the month', row: (r) => `${esc(fullName(r.id))} <small>${esc(plural(r.points, 'point', 'points'))} (${esc(plural(r.sessions, 'session', 'sessions'))})</small>`, win: (r) => `King: ${esc(fullName(r.id))} (${esc(plural(r.points, 'point', 'points'))})` },
+    { key: 'wins', title: 'Match wins', row: (r) => `${esc(fullName(r.id))} <small>${esc(r.won)} won, ${esc(r.lost)} lost</small>`, win: (r) => `Most wins: ${esc(fullName(r.id))} (${esc(r.won)})` },
+    { key: 'partners', title: 'Best partnership', row: (r) => `${pairNames(r.ids)} <small>${esc(plural(r.won, 'win', 'wins'))} from ${esc(r.played)}</small>`, win: (r) => `Partnership: ${pairNames(r.ids)}` },
+    { key: 'giants', title: 'Giant killer', row: (r) => `${pairNames(r.win)} beat ${pairNames(r.lose)} <small>${esc(setsText(r.sets))}, a ${esc(Math.round(r.chance * 100))}% chance, ${esc(dayLong(r.on))}</small>`, win: (r) => `Giant killers: ${pairNames(r.win)} (${esc(Math.round(r.chance * 100))}%)` },
+    { key: 'turnedUp', title: 'Turned up most', row: (r) => `${esc(fullName(r.id))} <small>${esc(plural(r.sessions, 'session', 'sessions'))}</small>`, win: (r) => `Turned up most: ${esc(fullName(r.id))}` },
+  ];
+  function renderBoards() {
+    for (const b of document.querySelectorAll('[data-board-month]')) b.setAttribute('aria-pressed', String(Number(b.dataset.boardMonth) === boardMonth));
+    if (!B) { $('boards').innerHTML = `<p class="note">${esc(boardsWhy || 'Loading the boards...')}</p>`; $('board-winners').hidden = true; return; }
+    const stale = boardsWhy ? `<p class="note">${esc(boardsWhy.replace("Couldn't load", "Couldn't refresh"))} These are from earlier.</p>` : '';
+    const [now, last] = B.months;
+    const lead = BOARDS.filter((d) => (last[d.key] || []).length).map((d) => d.win(last[d.key][0]));
+    $('board-winners').hidden = !lead.length;
+    $('board-winners').innerHTML = lead.length ? `<strong>${esc(monthName(last.month))} winners:</strong> ${lead.join(', ')}.` : '';
+    const m = boardMonth ? last : now;
+    $('boards').innerHTML = stale + `<p class="note">${esc(monthName(m.month))}${boardMonth ? '' : ', so far'}.</p>` + BOARDS.map((d) => `<div><h3>${esc(d.title)}</h3><ol>${(m[d.key] || []).length
+      ? m[d.key].map((r) => `<li>${d.row(r)}</li>`).join('') : '<li class="empty">Nobody yet.</li>'}</ol></div>`).join('');
+  }
+  async function loadBoards() {
+    try {
+      B = (await api('/api/boards')).data;
+      boardsWhy = '';
+    } catch (e) {
+      boardsWhy = "Couldn't load the boards: " + e.message;
+    }
+    if (S) renderBoards();
+  }
+
   function renderLeague() {
     const rows = ((S.levels && S.levels.players) || []).filter((x) => x.level != null && person(x.id)).sort((x, y) => y.level - x.level || fullName(x.id).localeCompare(fullName(y.id)));
-    $('league').innerHTML = rows.length ? rows.map((x) => `<li><span class="lvl">${esc(lvlText(x.level))}</span> ${esc(fullName(x.id))} ${x.last != null ? changeSpan(x.last) : ''}
+    $('league').innerHTML = rows.length ? rows.map((x) => `<li><span class="lvl">${esc(lvlText(x.level))}</span> ${esc(fullName(x.id))} ${x.last != null ? changeSpan(x.last) : ''}${x.streak >= STREAK_BADGE ? ` <span class="badge">${esc(x.streak)} in a row</span>` : ''}
       <small>${esc(x.matches)} score${x.matches === 1 ? '' : 's'}, reliability ${esc(x.reliability)}%</small></li>`).join('') : '<li class="note empty">Nobody has picked a level yet.</li>';
     const none = S.people.filter((p) => { const l = levelOf(p.id); return !l || l.level == null; }).map((p) => p.name);
     $('no-level').hidden = !none.length;
@@ -765,6 +822,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     renderToggles();
     renderLevel();
     renderLeague();
+    renderBoards();
     renderScores();
     renderPeople();
     renderEarlier();
@@ -1261,6 +1319,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const r = await api(path, body);
       if (r.data && r.data.days) applyNewest(r); else await load();
       if (done) toast(done);
+      // A result moves the boards: read them again (they are not part of the state the page polls).
+      if (['/api/score', '/api/feedback', '/api/matchday', '/api/booked'].includes(path) || (path === '/api/admin' && ['score-delete', 'paid'].includes(body.action))) loadBoards();
       return true;
     } catch (e) {
       toast(e.message);
@@ -1313,6 +1373,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const t = ev.target.closest('button');
     if (!t || t.disabled) return;
     if (t.dataset.person) pickPerson(Number(t.dataset.person));
+    else if (t.dataset.boardMonth) { boardMonth = Number(t.dataset.boardMonth) ? 1 : 0; renderBoards(); }
     else if (t.dataset.slot) toggle(t.dataset.slot);
     else if (t.dataset.day) { day = t.dataset.day; bookForm = null; keepFocus(() => { renderDays(); renderGrid(); }); }
     else if (t.dataset.venue) toggleVenue(t.dataset.venue);
@@ -1514,6 +1575,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (document.visibilityState === 'hidden') { sendNow(); return; }
     if (!S) return;
     if (hasPending()) { saveTry = 0; save(); } else if (!saving()) load();
+    loadBoards();                                // a page kept open (overnight, into a new month) shows today's boards
   });
   window.addEventListener('pagehide', sendNow);
 
@@ -1522,6 +1584,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   if (/[#&](k|admin)=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
   if (adminMatch) toast('This phone can now edit people and bookings.');
   load();
+  loadBoards();
 })();
 </script>
 </body>
