@@ -186,6 +186,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .md-court p { margin: 0; }
 .md-btns { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .md-tally { font-size: var(--fs-sm); color: var(--text-secondary); }
+.md-points { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.md-points label { overflow-wrap: anywhere; }
+.md-points input { width: 3.2em; min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); text-align: center; }
 .md select { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); max-width: 100%; min-width: 0; }
 /* The robot's setup check under each person (27 Nov 2026): ready, missing something, or not checked. */
 .people .setup td { padding: 0 0 var(--space-2); font-size: var(--fs-sm); color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
@@ -350,6 +353,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const levelDrafts = new Map();              // levels typed on the People screen and not saved yet, by person id
   let mdPick = null;                          // { slot, group, winner } after "Kings won" / "Challengers won", until who lost the last point is tapped
   const mdSwap = new Map();                   // slot -> { a, b } picked in a match day's Swap and not sent yet
+  const mdTally = new Map();                  // "slot|court" -> { players: "1,2,3,4,5", points: { id: typed } } while a court's points are typed in at the end
   // Kevin's phone key (30 Oct 2026): set once from a #admin= link, kept on this phone only, sent as a
   // header. The Worker decides; the page only hides what this phone may not do.
   // A Home Screen icon opens as its own app with its own storage, which a link opened in Safari never
@@ -451,7 +455,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (el.dataset.bookSlot) return '[data-book-slot="' + CSS.escape(el.dataset.bookSlot) + '"][data-book-venue="' + CSS.escape(el.dataset.bookVenue || '') + '"]';
     for (const k of ['slot', 'day', 'venue', 'person', 'goto', 'unbook', 'mark', 'bookSecond', 'bookCancel', 'bookField', 'bookPlayer', 'bookPrice', 'paidOpen', 'paidPlayer', 'paidPrice', 'retry', 'rename', 'realName',
       'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
-      'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB']) {
+      'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB', 'mdTallyOpen', 'mdTallyPt', 'mdTallySave', 'mdTallyCancel']) {
       if (el.dataset[k]) return '[data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) + '="' + CSS.escape(el.dataset[k]) + '"]';
     }
     return el.id ? '#' + CSS.escape(el.id) : null;
@@ -683,7 +687,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>
         <div class="md-btns"><button type="button" class="btn small primary" data-md-start="${esc(slot)}" data-md-mode="fair"${busy ? ' disabled' : ''}>Start match day</button></div></div>`;
     }
-    const started = md.groups.some((g) => g.kind === 'kc' && g.games > 0);
+    const started = md.groups.some((g) => g.kind === 'kc' && (g.games > 0 || g.tallied));
     const courts = md.groups.map((g) => (g.kind === 'match' ? matchCourt(slot, g, canRun) : kcCourt(slot, g, canRun))).join('');
     let tools = '';
     if (canRun && !started) {
@@ -710,24 +714,40 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // The "who lost the last point" step belongs to the game it was opened on: once the court moves on
     // (this phone's game went in, or another phone's), it is gone.
     const pick = mdPick && mdPick.slot === slot && mdPick.group === g.no && mdPick.version === g.version ? mdPick : null;
+    // Points typed in at the end (Kevin, 28 Nov 2026: no phones on court), on a court with no game tapped.
+    // What was typed belongs to the line-up it was typed for: kept while the same players are on the
+    // court (another phone's change that leaves them as they are), gone when the line-up changes.
+    const tk = slot + '|' + g.no;
+    const typing = mdTally.get(tk);
+    const draft = canRun && !g.games && !g.tallied && typing && typing.players === lineUp(g.players) ? typing : null;
     let btns = '';
     const choose = (q, list, attr) => `<p>${q}</p><div class="md-btns">${list.map((id) => `<button type="button" class="btn small primary" data-${attr}="${esc(slot + '|' + g.no + '|' + id)}"${busy ? ' disabled' : ''}>${esc(fullName(id))}</button>`).join('')}
         <button type="button" class="btn small" data-md-cancel="1">Cancel</button></div>`;
-    if (canRun && pick && pick.stage === 'stay') btns = choose('Three in a row: which king played better? They stay on as a challenger.', g.kings, 'md-stay');
+    if (draft) {
+      btns = `<p>Type the points each player won as king.</p><div class="md-points">${g.players.map((id) => `<label for="mdp-${esc(tk + '|' + id)}">${esc(fullName(id))}</label>
+          <input id="mdp-${esc(tk + '|' + id)}" data-md-tally-pt="${esc(tk + '|' + id)}" inputmode="numeric" maxlength="2" autocomplete="off" value="${esc(draft.points[id] ?? '')}">`).join('')}</div>
+        <p class="note">Levels move 0.05 for each point above or below the group's average, 0.4 at most.</p>
+        <div class="md-btns"><button type="button" class="btn small primary" data-md-tally-save="${esc(tk)}"${busy ? ' disabled' : ''}>Save points</button>
+        <button type="button" class="btn small" data-md-tally-cancel="${esc(tk)}">Cancel</button></div>`;
+    } else if (g.tallied) {
+      btns = canRun ? `<div class="md-btns"><button type="button" class="btn small" data-md-undo="${esc(tk)}"${busy ? ' disabled' : ''}>Undo the points</button></div>` : '';
+    } else if (canRun && pick && pick.stage === 'stay') btns = choose('Three in a row: which king played better? They stay on as a challenger.', g.kings, 'md-stay');
     else if (canRun && pick && pick.stage === 'cross') btns = choose('Which challenger played better? They move across to be king.', g.challengers, 'md-cross');
     else if (canRun && pick) btns = choose('Who lost the last point?', pick.winner === 'kings' ? g.challengers : g.kings, 'md-lost');
     else if (canRun) {
       btns = `<div class="md-btns"><button type="button" class="btn small primary" data-md-win="${esc(slot + '|' + g.no + '|kings')}"${busy ? ' disabled' : ''}>Kings won</button>
         <button type="button" class="btn small primary" data-md-win="${esc(slot + '|' + g.no + '|challengers')}"${busy ? ' disabled' : ''}>Challengers won</button>
         ${g.canUndo ? `<button type="button" class="btn small" data-md-undo="${esc(slot + '|' + g.no)}"${busy ? ' disabled' : ''}>Undo last game</button>` : ''}</div>`;
+      if (!g.games) btns += `<div class="md-btns"><button type="button" class="btn small" data-md-tally-open="${esc(tk)}"${busy ? ' disabled' : ''}>No phone on court? Type the points at the end</button></div>`;
     }
     return `<div class="md-court"><h4>Court ${esc(g.no)}: Kings and challengers</h4>
       <p><strong>Kings:</strong> ${pairText(g.kings)}${g.streak ? ` <small>(${esc(g.streak)} in a row)</small>` : ''}</p>
       <p><strong>Challengers:</strong> ${pairText(g.challengers)}</p>
       ${g.queue.length ? `<p><strong>Next:</strong> ${g.queue.map(fullName).map(esc).join(', ')}</p>` : ''}
       ${btns}
-      <p class="md-tally">Points (a point for every win as king): ${tally || 'none yet'}. ${esc(g.games)} game${g.games === 1 ? '' : 's'} played.</p></div>`;
+      <p class="md-tally">${g.tallied ? `Points typed in at the end: ${tally}.` : `Points (a point for every win as king): ${tally || 'none yet'}. ${esc(g.games)} game${g.games === 1 ? '' : 's'} played.`}</p></div>`;
   }
+  const lineUp = (ids) => [...ids].sort((x, y) => x - y).join(',');   // who is on a court, whatever order a swap left them in
   const mdGroup = (slot, no) => (((S.matchday || {})[slot] || {}).groups || []).find((g) => g.no === no);
   function mdSend(body, done) {
     return postAndApply('/api/matchday', { person_id: me, ...body }, done).then((ok) => {
@@ -1027,6 +1047,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <label>Where <select name="venue" data-book-field="venue">${venues}</select></label>
         <label>From <select name="start" data-book-field="start">${starts}</select></label>
         <label>For <select name="minutes" data-book-field="minutes">${lens}</select></label>
+        <label>Courts <select name="courts" data-book-field="courts">${[1, 2].map((n) => `<option value="${n}"${n === (f.courts || 1) ? ' selected' : ''}>${n}${n === 2 && i >= 0 && ((h.courtsBy || [])[i] || 0) >= 2 ? ' (2 free)' : ''}</option>`).join('')}</select></label>
         ${paid}
         <button type="submit" class="btn small primary"${busy ? ' disabled' : ''}>Save</button>
         <button type="button" class="btn small" data-book-cancel="${esc(slot)}">Cancel</button>
@@ -1038,7 +1059,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const h = freeHour(venue, d, hh);
     if (!start) start = h ? h.starts[0] : hh + ':00';
     if (!minutes) { const i = h ? h.starts.indexOf(start) : -1; minutes = i >= 0 ? h.mins[i] : 60; }
-    bookForm = { slot, venue, start, minutes: Number(minutes) };
+    bookForm = { slot, venue, start, minutes: Number(minutes), courts: 1 };
     if (isAdmin()) Object.assign(bookForm, { price: '', players: defaultPlayers(slot, venue, me), picked: false });
     gotoSlot(slot);                            // draws the picker in its row and scrolls the row into view
     const sel = document.querySelector('[data-book-form="' + CSS.escape(slot) + '"] select');
@@ -1104,7 +1125,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   function setBusy(on) {
     busy = on;
-    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score]')) b.disabled = on;
+    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
   }
 
   // A tap decides from what is SHOWN. Untick a shown tick: cancel its pending add if that hour is
@@ -1337,7 +1358,29 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     else if (t.dataset.mdUndo) {
       const [d, hh, no] = t.dataset.mdUndo.split('|');
       const g = mdGroup(d + '|' + hh, Number(no));
-      if (g) mdSend({ slot: d + '|' + hh, action: 'kc-undo', group: g.no, version: g.version }, 'Last game undone.');
+      if (g) mdSend({ slot: d + '|' + hh, action: 'kc-undo', group: g.no, version: g.version }, g.tallied ? 'Points taken back.' : 'Last game undone.');
+    }
+    else if (t.dataset.mdTallyOpen) {
+      const [d, hh, no] = t.dataset.mdTallyOpen.split('|');
+      const g = mdGroup(d + '|' + hh, Number(no));
+      if (g) {
+        const was = mdTally.get(t.dataset.mdTallyOpen);
+        mdPick = null;
+        mdTally.set(t.dataset.mdTallyOpen, { players: lineUp(g.players), points: was && was.players === lineUp(g.players) ? was.points : {} });
+        keepFocus(renderGrid);
+      }
+    }
+    else if (t.dataset.mdTallyCancel) { mdTally.delete(t.dataset.mdTallyCancel); keepFocus(renderGrid); }
+    else if (t.dataset.mdTallySave) {
+      const tk = t.dataset.mdTallySave;
+      const [d, hh, no] = tk.split('|');
+      const g = mdGroup(d + '|' + hh, Number(no));
+      const draft = mdTally.get(tk);
+      if (g && draft) {
+        const typed = g.players.map((id) => [id, String(draft.points[id] ?? '').trim()]);
+        if (typed.some(([, v]) => !/^\d{1,2}$/.test(v))) toast('Type a number for everyone: 0 if they won nothing as king.');
+        else mdSend({ slot: d + '|' + hh, action: 'kc-tally', group: g.no, version: g.version, points: Object.fromEntries(typed.map(([id, v]) => [id, Number(v)])) }, 'Points in. Levels updated.').then((ok) => { if (ok) { mdTally.delete(tk); keepFocus(renderGrid); } });
+      }
     }
     else if (t.dataset.mdSwap) {
       const slot = t.dataset.mdSwap;
@@ -1386,7 +1429,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!form) return;
     ev.preventDefault();
     const fd = new FormData(form);
-    const body = { slot: form.dataset.bookForm, person_id: me, venue: String(fd.get('venue')), start: String(fd.get('start')), minutes: Number(fd.get('minutes')), booked: true };
+    const body = { slot: form.dataset.bookForm, person_id: me, venue: String(fd.get('venue')), start: String(fd.get('start')), minutes: Number(fd.get('minutes')), courts: Number(fd.get('courts')) === 2 ? 2 : 1, booked: true };
     let done = 'Marked as booked. Thanks.';
     if (bookForm && bookForm.players) {
       const price = Number(fd.get('price'));
@@ -1416,6 +1459,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const ds = el.dataset || {};
     if (ds.levelId) levelDrafts.set(Number(ds.levelId), el.value);
     if (ds.fb) fbDraft.set(ds.fb, el.value);
+    if (ds.mdTallyPt) { const parts = ds.mdTallyPt.split('|'); const draft = mdTally.get(parts.slice(0, 3).join('|')); if (draft) draft.points[Number(parts[3])] = el.value; }
     if (ds.mdSwapA || ds.mdSwapB) { const slot = ds.mdSwapA || ds.mdSwapB; const d = mdSwap.get(slot) || {}; d[ds.mdSwapA ? 'a' : 'b'] = el.value ? Number(el.value) : null; mdSwap.set(slot, d); }
     if (ds.sf && scoreForm) {
       const k = ds.sf;
@@ -1461,10 +1505,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   document.addEventListener('change', (ev) => {
     const f = ev.target.closest('[data-book-field]');
     if (!f || !bookForm) return;
-    bookForm[f.dataset.bookField] = f.dataset.bookField === 'minutes' ? Number(f.value) : f.value;
+    bookForm[f.dataset.bookField] = ['minutes', 'courts'].includes(f.dataset.bookField) ? Number(f.value) : f.value;
     // Another venue means other people can get there: the ticks follow, until Kevin has ticked by hand.
     if (f.dataset.bookField === 'venue' && bookForm.players && !bookForm.picked) bookForm.players = defaultPlayers(bookForm.slot, bookForm.venue, me);
-    if (f.dataset.bookField !== 'minutes') keepFocus(renderGrid);
+    if (!['minutes', 'courts'].includes(f.dataset.bookField)) keepFocus(renderGrid);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { sendNow(); return; }
