@@ -8,7 +8,8 @@
 -- numbered file in sql-changes/, applied once by hand with `wrangler d1 execute padel --remote --file`
 -- (not migrations/: that is wrangler's folder for `d1 migrations apply`, which would run them again),
 -- and the same change made here so a fresh build matches. Applied so far: 0001-votes-at.sql, 0002-rate.sql,
--- 0003-booked-details.sql, 0004-people-university.sql, 0005-names-and-paid.sql, 0006-levels.sql, 0007-match-day.sql.
+-- 0003-booked-details.sql, 0004-people-university.sql, 0005-names-and-paid.sql, 0006-levels.sql, 0007-match-day.sql,
+-- 0008-start-level.sql (data only: everyone without a level gets 2.5).
 --
 -- A slot is "YYYY-MM-DD|HH": the London date and the two-digit start hour (07 to 21).
 

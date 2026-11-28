@@ -33,8 +33,8 @@
 //   POST /api/robot/booking (X-Robot-Key) -> { ok, booked, paid, venue, alreadyPaid }   { slot, venue, start,
 //        minutes, person_id, price_pence? }: a venue's booking email (8 Nov 2026). Marks an unmarked hour
 //        booked; with a price and no price yet, pays it, players from the votes at that moment.
-//   POST /api/level  { person_id, level }   -> state   a player's own starting level (Playtomic's 0 to 7),
-//        only until a rated score has moved it; Kevin's phone sets anyone's ({ action: 'level' }).
+//   POST /api/level  -> 403   players no longer pick their own level (28 Nov 2026): everyone starts at
+//        START_LEVEL (2.5); Kevin's phone sets anyone's ({ action: 'level' }).
 //   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score
 //        from one of the four (or Kevin's phone), in the last 7 days; a rated one moves all four levels
 //        by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
@@ -88,7 +88,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-11-28.3';
+export const VERSION = '2026-11-28.4';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -727,6 +727,10 @@ export const foldName = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, ''
 // numbers, so the sizes below are ours: a new player moves about 0.2 a match, a settled one about 0.05.
 export const LEVEL_MIN = 0;
 export const LEVEL_MAX = 7;
+// Everyone starts here (Kevin, 28 Nov 2026: "start everyone at 2.5", the bottom of Playtomic's
+// Intermediate band), so nobody can low-ball their own start; results move it, and Kevin's phone can
+// change any one. Players do not pick their own.
+export const START_LEVEL = 2.5;
 export const LEVEL_SCALE = 2;          // a 1.0 gap between the pairs: the stronger pair expected to win 76%
 export const LEVEL_K = 0.15;           // the size of a change for a settled player at level 2
 export const LEVEL_CAP = 0.4;          // no one moves more than this in one score
@@ -784,9 +788,10 @@ export function pairChanges({ win, lose, margin = 1, half = 1, weight = 1 }) {
   }
   return changes;
 }
-// The level shown: 0.10 off for every 90 days since the last level pick or rated score.
+// The level shown: 0.10 off for every 90 days since the last level set or rated score. A player with no
+// level stored has the start level.
 export function decayedLevel(level, activeAt, today) {
-  if (level == null) return null;
+  if (level == null) return START_LEVEL;
   if (!activeAt) return level;
   const days = Math.floor((Date.parse(today) - Date.parse(activeAt)) / 86400000);
   return days >= DECAY_DAYS ? r3(Math.max(LEVEL_MIN, level - DECAY_STEP * Math.floor(days / DECAY_DAYS))) : level;
@@ -867,7 +872,7 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
     }
   }
   const players = levels.map((l) => ({
-    id: l.id, level: l.level == null ? null : Math.round(decayedLevel(l.level, l.level_active_at, today) * 100) / 100,
+    id: l.id, level: Math.round(decayedLevel(l.level, l.level_active_at, today) * 100) / 100,
     matches: l.level_matches || 0, reliability: Math.round(reliabilityOf(recent.get(l.id) || 0) * 100), last: last.has(l.id) ? last.get(l.id) : null,
   }));
   const votedBy = new Map();
@@ -1031,12 +1036,12 @@ const MATCH_COLS = 'id, key, played_on, team_a, team_b, sets, rated, kind, enter
 // never the second overwriting the first), kept within 0 to 7; the rated-score count moved; the active
 // date only ever moved later. ?5 and ?6, when given, make it conditional on this request's own write to
 // the matches row (a delete, a feedback version), so a request that lost a race moves no level.
-const PEOPLE_LEVEL_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, 0) + ?2, 3))), level_matches = MAX(0, level_matches + ?3),
+const PEOPLE_LEVEL_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, ${START_LEVEL}) + ?2, 3))), level_matches = MAX(0, level_matches + ?3),
   level_active_at = CASE WHEN ?4 IS NULL THEN level_active_at WHEN level_active_at IS NULL OR level_active_at < ?4 THEN ?4 ELSE level_active_at END WHERE id = ?1`;
 const PEOPLE_LEVEL_IF_SQL = (col) => `${PEOPLE_LEVEL_SQL} AND (SELECT ${col} FROM matches WHERE id = ?5) = ?6`;
 // A 90-day drop a score settles, taken only while the active date is still the one read: two scores at
 // the same moment, or a level Kevin set meanwhile, never take it twice.
-const PEOPLE_SETTLE_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, 0) + ?2, 3))) WHERE id = ?1 AND level_active_at IS ?3`;
+const PEOPLE_SETTLE_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, ${START_LEVEL}) + ?2, 3))) WHERE id = ?1 AND level_active_at IS ?3`;
 const parseChanges = (raw) => { try { const o = JSON.parse(raw || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v === 'number')) : {}; } catch { return {}; } };
 const parseSets = (raw) => { try { const a = JSON.parse(raw || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
 const toMatch = (r) => ({
@@ -1073,7 +1078,7 @@ export function makeRepo(db) {
       return Number(r?.n || 0);
     },
     async addPerson(name, nowIso) {
-      await db.prepare('INSERT INTO people (name, venues, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO NOTHING').bind(name, VENUES.join(','), nowIso).run();
+      await db.prepare('INSERT INTO people (name, venues, created_at, level) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO NOTHING').bind(name, VENUES.join(','), nowIso, START_LEVEL).run();
       const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE name = ? COLLATE NOCASE`).bind(name).first();
       return r ? toPerson(r) : null;
     },
@@ -1657,7 +1662,7 @@ async function addScore(repo, body, dates, nowIso, admin) {
   // Each level moves by the score's change, after any 90-day drop the score now settles (taken once).
   const updates = Object.entries(result.changes).map(([id, d]) => {
     const n = Number(id);
-    return { id: n, settle: r3(levels.get(n) - byId.get(n).level), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: clean.playedOn };
+    return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: clean.playedOn };
   });
   try {
     await repo.addScore({ ...clean, changes: result.changes, fingerprint }, updates, nowIso);
@@ -1719,7 +1724,8 @@ async function addFeedback(repo, body, nowMs, nowIso) {
     for (const pid of four) {
       const had = cur.feedback[pid] || 0;
       const lvl = levelNow.get(pid);
-      const d = lvl == null ? 0 : r3(clampLevel(lvl + (want[pid] || 0) - had) - lvl);
+      const base = lvl ?? START_LEVEL;
+      const d = r3(clampLevel(base + (want[pid] || 0) - had) - base);
       if (r3(had + d)) next[pid] = r3(had + d);
       if (d) diffs.push([pid, d]);
     }
@@ -1813,7 +1819,7 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     // A session counts once in a player's tally of scores (and locks their own level pick), at their first game in it.
     const updates = Object.entries(changes).map(([id, d]) => {
       const n = Number(id);
-      return { id: n, settle: r3(levels.get(n) - byId.get(n).level), readActive: byId.get(n).level_active_at, delta: d, matches: played.has(n) ? 0 : 1, activeAt: today };
+      return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: played.has(n) ? 0 : 1, activeAt: today };
     });
     const key = `kc-${session.id}-v${session.version}`;
     const token = Math.random().toString(36).slice(2, 12);
@@ -2209,14 +2215,8 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
       return json(person);
     }
 
-    if (path === '/api/level') {
-      const id = intId(body.person_id);
-      const level = cleanLevel(body.level);
-      if (!id || !(await repo.getPerson(id))) return fail('No such person', 404);
-      if (level == null) return fail('A level is a number from 0 to 7', 400);
-      if (!(await repo.setLevel(id, level, dates[0], true))) return fail('Your level has moved with your scores now: only Kevin can change it', 409);
-      return json({ ...(await loadState(env, repo, nowMs, admin)), admin });
-    }
+    // Players no longer pick their own level (Kevin, 28 Nov 2026): everyone starts at START_LEVEL.
+    if (path === '/api/level') return fail(`Everyone starts at ${START_LEVEL}: your level moves with your scores, and Kevin can change it`, 403);
     if (path === '/api/score') {
       const r = await addScore(repo, body, dates, nowIso, admin);
       if (r) return r;

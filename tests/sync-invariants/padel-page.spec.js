@@ -952,57 +952,39 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
     const scored = (extra = {}) => ({ id: 7, on: today(), a: [1, 2], b: [3, 4], sets: [[6, 4], [6, 3]], rated: true, kind: 'match', winner: 'a', finished: true,
       changes: { 1: 0.177, 2: 0.186, 3: -0.177, 4: -0.177 }, feedback: {}, enteredBy: 1, feedbackOpen: true, voted: [], ...extra });
 
-    test('a player picks a starting Playtomic level, or types their exact one, and saves it', async ({ page }) => {
-      const store = await mockPadel(page, { siClosedFrom: 7 });
+    // Kevin, 28 Nov 2026: "start everyone at 2.5"; no picker, so nobody low-balls their own start.
+    test('Your level shows the 2.5 start with its Playtomic band and no picker', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 2.5, matches: 0, reliability: 0, last: null }], scores: [] } });
       await openAsTestAnn(page);
-      const step = page.locator('#level-step');
-      await expect(step.locator('option')).toHaveCount(15);                     // "Choose a level" and Playtomic's 14 steps
-      await expect(step.locator('option[value="3"]')).toHaveText(/^3\.0 Intermediate: /);
-      await expect(page.locator('#level-card a')).toHaveAttribute('href', 'https://playerhelp.playtomic.com/hc/article_attachments/19831794916753');
-      await step.selectOption('3');
-      await page.locator('#level-form button[type="submit"]').click();
-      await expect(page.locator('#level-body')).toContainText('Your level: 3.00');
-      expect(store.levelBodies).toEqual([{ person_id: 1, level: '3' }]);
-      await page.locator('#level-exact').fill('2.37');
-      await page.locator('#level-form button[type="submit"]').click();
-      await expect(page.locator('#level-body')).toContainText('Your level: 2.37');
-      expect(store.levelBodies[1]).toEqual({ person_id: 1, level: '2.37' });
+      await expect(page.locator('#level-body strong')).toHaveText('2.50');
+      await expect(page.locator('#level-body')).toContainText('Intermediate: Most shots nearly there');
+      await expect(page.locator('#level-body')).toContainText('Everyone starts at 2.5, the bottom of Playtomic\'s Intermediate band');
+      await expect(page.locator('#level-body a')).toHaveAttribute('href', 'https://playerhelp.playtomic.com/hc/article_attachments/19831794916753');
+      await expect(page.locator('#level-body select, #level-body input, #level-body button')).toHaveCount(0);
     });
 
-    // Review of PR #1023: with an exact level showing, a step picked from the list was ignored.
-    test('with an exact level showing, a step picked from the list is the one sent', async ({ page }) => {
-      const store = await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 2.37, matches: 0, reliability: 0, last: null }], scores: [] } });
-      await openAsTestAnn(page);
-      await expect(page.locator('#level-exact')).toHaveValue('2.37');
-      await page.locator('#level-step').selectOption('3');
-      await page.locator('#level-form button[type="submit"]').click();
-      await expect.poll(() => store.levelBodies).toEqual([{ person_id: 1, level: '3' }]);
-    });
-
-    // 28 Nov 2026, seen on the live page: a long step description made the list wider than the phone and
-    // pushed the Save button's words out of sight; the empty league read "1."; form rows took the hour cards' border.
-    test('on a phone the level and score forms fit the screen, the Save button reads, and the chosen step is written out in full', async ({ page }) => {
+    // 28 Nov 2026, seen on the live page: a long list made the page wider than the phone; the empty league
+    // read "1."; form rows took the hour cards' border.
+    test('on a phone the score form fits the screen, its Save button reads, and the empty league has no number', async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
       await openAsTestAnn(page);
-      await page.locator('#level-step').selectOption('6');
-      await expect(page.locator('#level-step-text')).toHaveText(/^Hits hard with control and depth/);
       await page.locator('[data-score-open]').click();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      const save = page.locator('#level-form button[type="submit"]');
-      await expect(save).toHaveText('Save my level');
+      const save = page.locator('#score-form button[type="submit"]');
+      await expect(save).toHaveText('Save score');
       const box = await save.boundingBox();
       expect(box.x + box.width).toBeLessThanOrEqual(390);
       await expect(page.locator('#league li.empty')).toHaveText('Nobody has picked a level yet.');
       expect(await page.locator('#score-form .sf-row').first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px');
     });
 
-    test('once scores have moved a level, the card says so and has no picker', async ({ page }) => {
+    test('once scores have moved a level, the card shows it with the count and reliability', async ({ page }) => {
       await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 3.18, matches: 2, reliability: 10, last: 0.18 }], scores: [] } });
       await openAsTestAnn(page);
-      await expect(page.locator('#level-body')).toContainText('3.18');
-      await expect(page.locator('#level-body')).toContainText('2 rated scores, reliability 10%');
-      await expect(page.locator('#level-form')).toHaveCount(0);
+      await expect(page.locator('#level-body strong')).toHaveText('3.18');
+      await expect(page.locator('#level-body')).toContainText('Intermediate: Comfortable with most shots');
+      await expect(page.locator('#level-body')).toContainText('2 so far, reliability 10%');
     });
 
     test('the league table lists levels highest first with the last change, and who has no level yet', async ({ page }) => {

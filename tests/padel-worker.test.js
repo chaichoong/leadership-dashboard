@@ -1767,7 +1767,7 @@ describe('levels: the maths (Nettla\'s rules, our numbers)', () => {
     expect(decayedLevel(3, '2026-08-01', '2026-11-27')).toBe(2.9);  // 118 days
     expect(decayedLevel(3, '2026-03-01', '2026-11-27')).toBe(2.7);  // 271 days
     expect(decayedLevel(0.1, '2025-01-01', '2026-11-27')).toBe(0);
-    expect(decayedLevel(null, '2025-01-01', '2026-11-27')).toBe(null);
+    expect(decayedLevel(null, '2025-01-01', '2026-11-27')).toBe(2.5);   // no level stored: the start level
   });
   it('a level is 0 to 7 with at most 2 decimals; a set is 6 with a 2-game lead, 7-5 or 7-6', () => {
     expect([cleanLevel('3.25'), cleanLevel(4), cleanLevel(0), cleanLevel(7), cleanLevel('7.5'), cleanLevel('3.333'), cleanLevel(-1), cleanLevel('x')]).toEqual([3.25, 4, 0, 7, null, null, null, null]);
@@ -1821,15 +1821,21 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five']);
   });
   const lv = (state, id) => state.levels.players.find((x) => x.id === id);
-  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/level', { person_id: ids[i], level: l })).status).toBe(200); };
+  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/admin', { action: 'level', id: ids[i], level: l }, { admin: ADMIN })).status).toBe(200); };
   let n = 0;
   const score = (extra = {}, opts = {}) => t.call('/api/score', { key: `key-test-${++n}-0000`, entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]], ...extra }, opts);
 
-  it('a player picks a starting level; everyone sees it in the league table; Kevin\'s phone can set anyone\'s', async () => {
-    const r = await t.call('/api/level', { person_id: ids[0], level: '3.5' });
-    expect(lv(r.json, ids[0])).toEqual({ id: ids[0], level: 3.5, matches: 0, reliability: 0, last: null });
-    expect(lv(r.json, ids[1]).level).toBe(null);
-    expect((await t.call('/api/level', { person_id: ids[0], level: 9 })).status).toBe(400);
+  // Kevin, 28 Nov 2026: "start everyone at 2.5"; players no longer pick their own.
+  it('everyone starts at 2.5, a player cannot set their own level, and Kevin\'s phone can set anyone\'s', async () => {
+    const s0 = await t.call('/api/state');
+    expect(lv(s0.json, ids[0])).toEqual({ id: ids[0], level: 2.5, matches: 0, reliability: 0, last: null });
+    const own = await t.call('/api/level', { person_id: ids[0], level: '3.5' });
+    expect(own.status).toBe(403);
+    expect(own.json.error).toBe('Everyone starts at 2.5: your level moves with your scores, and Kevin can change it');
+    const late = (await t.addPeople(['Zed Late']))[0];
+    expect(lv((await t.call('/api/state')).json, late).level).toBe(2.5);     // added later: 2.5 too
+    const r = await t.call('/api/admin', { action: 'level', id: ids[0], level: '3.5' }, { admin: ADMIN });
+    expect(lv(r.json, ids[0]).level).toBe(3.5);
     expect((await t.call('/api/admin', { action: 'level', id: ids[1], level: 2 }, { admin: ADMIN })).json.levels.players.find((x) => x.id === ids[1]).level).toBe(2);
     expect((await t.call('/api/admin', { action: 'level', id: ids[1], level: 2 })).status).toBe(401);
   });
@@ -1848,15 +1854,11 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     expect(lv(again.json, ids[0]).level).toBe(3.18);
     // The same score with a new form id, from the other team, minutes later: already in.
     expect((await score({ entered_by: ids[2], team_a: [ids[2], ids[3]], team_b: [ids[0], ids[1]], sets: [[4, 6], [3, 6]] })).status).toBe(409);
-    // Once a score has moved your level, only Kevin's phone changes it.
-    expect((await t.call('/api/level', { person_id: ids[0], level: 5 })).status).toBe(409);
+    expect((await t.call('/api/level', { person_id: ids[0], level: 5 })).status).toBe(403);
   });
 
-  it('refused: a player with no level (named), someone who did not play; a friendly score changes no level', async () => {
+  it('refused: someone who did not play; a friendly score changes no level; nobody is ever without a level now', async () => {
     await setAll([3, 2.5, 3]);
-    const r = await score();
-    expect(r.status).toBe(409);
-    expect(r.json.error).toBe('Di Four has no level yet: pick one first, or tick Friendly');
     expect((await score({ entered_by: ids[4] })).status).toBe(400);
     const f = await score({ rated: false });
     expect(f.status).toBe(200);
@@ -1901,7 +1903,17 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     ]);
     expect(r.json.levels.scores).toEqual([]);
     expect((await t.call('/api/admin', { action: 'score-delete', id: mid }, { admin: ADMIN })).status).toBe(404);
-    expect((await t.call('/api/level', { person_id: ids[0], level: 3.5 })).status).toBe(200);   // no score now: their own pick again
+    expect((await t.call('/api/level', { person_id: ids[0], level: 3.5 })).status).toBe(403);   // still Kevin's phone only
+  });
+
+  it('a player still stored with no level (before the one-off change) shows 2.5 and a score moves them from 2.5, never from 0', async () => {
+    await setAll([3, 3, 3]);
+    await t.repo.setLevel(ids[3], null, null);                         // as the live rows were before sql-changes/0008
+    expect(lv((await t.call('/api/state')).json, ids[3]).level).toBe(2.5);
+    const r = await score();
+    const d = r.json.levels.scores[0].changes[ids[3]];
+    expect(d).toBeLessThan(0);
+    expect(lv(r.json, ids[3]).level).toBeCloseTo(2.5 + d, 2);
   });
 
   it('a level 100 days without a score shows 0.10 lower, and the next score starts from that', async () => {
@@ -2230,8 +2242,8 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect(after[0].players).toContain(x);
   });
 
-  it('a game with a player who has no level moves nothing and counts nothing; who sits out over 12 is named', async () => {
-    await levelsAll([3, 3, 3, 3]);                                            // Ed has no level
+  it('every game is rated now: a player left at the 2.5 start moves too; who sits out over 12 is named', async () => {
+    await levelsAll([3, 3, 3, 3]);                                            // Ed left at the 2.5 start
     await book(ids.slice(0, 5));
     let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
     // Play until Ed is on court and a game finishes with him in it.
@@ -2240,8 +2252,9 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
       g = r.json.matchday[TODAY_SLOT].groups[0];
     }
     const s1 = await t.call('/api/state');
-    expect(lvl(s1.json, ids[4])).toBe(null);
-    expect(s1.json.levels.players.find((x) => x.id === ids[4]).reliability).toBe(0);
+    const ed = s1.json.levels.players.find((x) => x.id === ids[4]);
+    expect(ed.level).not.toBe(2.5);                                           // he played, so he moved
+    expect(ed.reliability).toBeGreaterThan(0);
     const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten', 'Ka Eleven', 'Lu Twelve', 'Mo Thirteen']);
     await t.call('/api/booked', { slot: '2026-11-27|20', person_id: ids[0], venue: 'pdl', booked: true, start: '20:00', minutes: 90, courts: 2 });
     await t.call('/api/admin', { action: 'paid', slot: '2026-11-27|20', price: 60, players: [...ids, ...more] }, { admin: ADMIN });
@@ -2265,8 +2278,8 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect(r.json.error).toBe('Someone else just recorded that game: here is the latest');
   });
 
-  it('a first game with an unlevelled player does not stop the session counting once for the others, and Kevin cannot delete a game outside Undo', async () => {
-    await levelsAll([3, 3, 3, 3]);                                            // Ed has no level
+  it('a session counts once in each player\'s tally of scores, and Kevin cannot delete a game outside Undo', async () => {
+    await levelsAll([3, 3, 3, 3]);                                            // Ed left at the 2.5 start
     await book(ids.slice(0, 5));
     let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
     let r;
@@ -2275,12 +2288,7 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
       g = r.json.matchday[TODAY_SLOT].groups[0];
     }
     const s1 = r.json.levels.players;
-    for (const id of ids.slice(0, 4)) {
-      const p = s1.find((x) => x.id === id);
-      if (p.last != null) expect(p.matches).toBe(1);                         // played a rated game: the session counts once
-    }
-    expect(s1.find((x) => x.id === ids[4]).matches).toBe(0);
-    expect(s1.filter((x) => x.last != null).length).toBeGreaterThan(0);
+    for (const id of ids.slice(0, 5)) expect(s1.find((x) => x.id === id).matches).toBe(1);   // 12 games, one session each
     const anyGame = (await t.repo.listMatches('2026-11-01')).find((m) => m.kind === 'kc' && Object.keys(m.changes).length);
     expect((await t.call('/api/admin', { action: 'score-delete', id: anyGame.id }, { admin: ADMIN })).status).toBe(400);
   });
