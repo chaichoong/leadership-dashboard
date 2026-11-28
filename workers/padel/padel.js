@@ -45,7 +45,11 @@
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
 //        the first Kings and challengers game); swap { a, b }; kc-game { group, version, winner: kings|
 //        challengers, lost_by, stay_king?, cross? } runs his rules and moves levels a quarter (stay_king and
-//        cross only on a third kings' win in a row with five players); kc-undo { group, version }.
+//        cross only on a third kings' win in a row with five players); kc-undo { group, version };
+//        kc-tally { group, version, points: { <id>: n } } (Kevin, 28 Nov 2026: no phones on court) types
+//        each player's points in at the end instead: a level moves KC_TALLY_STEP per point above or below
+//        the group's average, capped at KC_SESSION_CAP; Undo takes it back. Only on a court with no game
+//        tapped, and once the points are in no game can be tapped.
 //   GET  /api/robot/setup (X-Robot-Key) -> { ok, people }   who is on the list, for the robot's setup check
 //   POST /api/robot/setup (X-Robot-Key) -> { ok, saved }    { people: { <id>: { state, notes } } } (27 Nov
 //        2026): per player, ready, missing (what a booking would still lack) or unchecked. Kept in the
@@ -88,7 +92,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-11-28.4';
+export const VERSION = '2026-11-28.5';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -850,10 +854,12 @@ export function scoreFingerprint(a, b, sets) {
   const games = (flip ? sets.map(([x, y]) => [y, x]) : sets).map(([x, y]) => `${x}-${y}`).join(' ');
   return `${p1.join(',')}|${p2.join(',')}|${games}`;
 }
-// Rated scores in the window, a Kings and challengers game counting a quarter (Kevin, 28 Nov 2026).
+// Rated scores in the window, a Kings and challengers game counting a quarter (Kevin, 28 Nov 2026), and a
+// session's points typed in at the end (stored with every player in team_a and nobody in team_b) one.
+export const recentWeight = (m) => (m.kind === 'kc' && m.b.length ? KC_WEIGHT : 1);
 const countRecent = (matches, from) => {
   const n = new Map();
-  for (const m of matches) if (m.rated && m.playedOn >= from) for (const id of [...m.a, ...m.b]) n.set(id, (n.get(id) || 0) + (m.kind === 'kc' ? KC_WEIGHT : 1));
+  for (const m of matches) if (m.rated && m.playedOn >= from) for (const id of [...m.a, ...m.b]) n.set(id, (n.get(id) || 0) + recentWeight(m));
   return n;
 };
 // The league table and the last month's scores, for everyone's page.
@@ -1020,6 +1026,36 @@ export function capSession(changes, soFar) {
   for (const [id, d] of Object.entries(changes)) {
     const had = soFar.get(Number(id)) || 0;
     out[id] = r3(Math.min(KC_SESSION_CAP, Math.max(-KC_SESSION_CAP, had + d)) - had);
+  }
+  return out;
+}
+// Points typed in at the end of a Kings and challengers session (Kevin, 28 Nov 2026: "people don't have
+// to have their phones on court"): every player on the court, a whole number of points each.
+export const KC_TALLY_STEP = 0.05;     // a level moves this much per point above or below the group's average
+export const KC_TALLY_MAX = 99;
+export function cleanTally(players, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: "Type each player's points" };
+  const keys = Object.keys(raw).map(intId);
+  if (keys.length !== players.length || keys.some((id) => !id) || !players.every((id) => keys.includes(id))) return { error: 'Points for everyone on this court, and only them' };
+  const points = {};
+  for (const id of players) {
+    const v = raw[id];
+    const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,2}$/.test(v.trim()) ? Number(v) : NaN;
+    if (!Number.isInteger(n) || n < 0 || n > KC_TALLY_MAX) return { error: `Points are whole numbers from 0 to ${KC_TALLY_MAX}` };
+    points[id] = n;
+  }
+  if (!Object.values(points).some((n) => n > 0)) return { error: 'Nobody has a point yet: type the points each player won as king' };
+  return { points };
+}
+// The levels the typed points move: KC_TALLY_STEP for each point above or below the group's average,
+// no one more than KC_SESSION_CAP, and never outside 0 to 7. level: the player's level now.
+export function tallyChanges(points, level) {
+  const ids = Object.keys(points).map(Number);
+  const avg = ids.reduce((t, id) => t + points[id], 0) / ids.length;
+  const out = {};
+  for (const id of ids) {
+    const d = Math.min(KC_SESSION_CAP, Math.max(-KC_SESSION_CAP, (points[id] - avg) * KC_TALLY_STEP));
+    out[id] = r3(clampLevel(level(id) + d) - level(id));
   }
   return out;
 }
@@ -1200,7 +1236,7 @@ export function makeRepo(db) {
     // challengers game is in (otherwise the delete does nothing and the inserts fail on UNIQUE: nothing changes).
     async replaceSessions(slot, groups, nowIso) {
       await db.batch([
-        db.prepare("DELETE FROM sessions WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE slot = ?1 AND kind = 'kc' AND COALESCE(json_extract(state, '$.games'), 0) > 0)").bind(slot),
+        db.prepare("DELETE FROM sessions WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE slot = ?1 AND kind = 'kc' AND (COALESCE(json_extract(state, '$.games'), 0) > 0 OR COALESCE(json_extract(state, '$.tallied'), 0) = 1))").bind(slot),
         ...groups.map((g) => db.prepare('INSERT INTO sessions (slot, group_no, kind, state, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)').bind(slot, g.no, g.kind, JSON.stringify(g.state), nowIso)),
       ]);
     },
@@ -1758,7 +1794,7 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   const [rows, recentMatches, sessions] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.listSessions([slot])]);
   const levels = levelMap(rows, today);
   const levelOf = (id) => levels.get(id) ?? null;
-  const started = sessions.some((x) => x.kind === 'kc' && (x.state.games || 0) > 0);
+  const started = sessions.some((x) => x.kind === 'kc' && ((x.state.games || 0) > 0 || x.state.tallied));
   const action = body.action;
   if (action === 'start') {
     if (started) return fail('Kings and challengers has started: the teams stay as they are', 409);
@@ -1799,6 +1835,7 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   if (seen == null) return fail('Which game? Reload the page and try again', 400);
   if (seen !== session.version) return fail('Someone else just recorded a game: here is the latest', 409);
   if (action === 'kc-game') {
+    if (session.state.tallied) return fail("This court's points are typed in: Undo them to tap games instead", 409);
     const step = kcApply(session.state, body.winner, intId(body.lost_by), { stayKing: intId(body.stay_king), cross: intId(body.cross) });
     if (step.error) return fail(step.error, 400);
     const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
@@ -1835,6 +1872,34 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     if ((await repo.getMatchByKey(key))?.fingerprint !== `${key}#${token}`) return fail('Someone else just recorded that game: here is the latest', 409);
     return null;
   }
+  if (action === 'kc-tally') {
+    if (session.state.tallied) return fail("This court's points are already in: Undo them to change them", 409);
+    if ((session.state.games || 0) > 0) return fail('Games are tapped in on this court, so its points are already counted', 409);
+    const players = session.state.players || [];
+    const clean = cleanTally(players, body.points);
+    if (clean.error) return fail(clean.error, 400);
+    // Rated only when everyone has a level (everyone does since 28 Nov 2026: a blank one reads 2.5).
+    const rated = players.every((id) => levelOf(id) != null);
+    const changes = rated ? tallyChanges(clean.points, levelOf) : {};
+    const byId = new Map(rows.map((l) => [l.id, l]));
+    const updates = Object.entries(changes).map(([id, d]) => {
+      const n = Number(id);
+      return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: today };
+    });
+    const key = `kc-${session.id}-v${session.version}`;
+    const token = Math.random().toString(36).slice(2, 12);
+    const st = session.state;
+    const snapshot = { kings: st.kings, challengers: st.challengers, queue: st.queue, streak: st.streak, points: st.points, games: st.games || 0, tallied: false, key };
+    const state = { ...st, points: clean.points, tallied: true, history: [...(st.history || []), snapshot].slice(-KC_HISTORY) };
+    try {
+      await repo.addKcGame(session.id, session.version, token, state, { key, playedOn: today, a: players, b: [], enteredBy: who || 0, changes, rated }, updates, nowIso);
+    } catch (e) {
+      if (await repo.getMatchByKey(key)) return fail('Someone else just changed this court: here is the latest', 409);
+      throw e;
+    }
+    if ((await repo.getMatchByKey(key))?.fingerprint !== `${key}#${token}`) return fail('Someone else just changed this court: here is the latest', 409);
+    return null;
+  }
   if (action === 'kc-undo') {
     const hist = session.state.history || [];
     if (!hist.length) return fail('No game to undo', 400);
@@ -1862,7 +1927,7 @@ async function loadMatchDay(repo, bookedSlots) {
     const st = x.state;
     const g = x.kind === 'match'
       ? { no: x.no, kind: 'match', version: x.version, players: st.players || [], a: st.a || [], b: st.b || [], mode: st.mode }
-      : { no: x.no, kind: 'kc', version: x.version, players: st.players || [], kings: st.kings || [], challengers: st.challengers || [], queue: st.queue || [], streak: st.streak || 0, points: st.points || {}, games: st.games || 0, canUndo: (st.history || []).length > 0, mode: st.mode };
+      : { no: x.no, kind: 'kc', version: x.version, players: st.players || [], kings: st.kings || [], challengers: st.challengers || [], queue: st.queue || [], streak: st.streak || 0, points: st.points || {}, games: st.games || 0, tallied: !!st.tallied, canUndo: (st.history || []).length > 0, mode: st.mode };
     const day = out[x.slot] || (out[x.slot] = { note: st.note || '', sitOut: [], groups: [] });
     if (Array.isArray(st.sitOut) && st.sitOut.length) day.sitOut = st.sitOut;
     day.groups.push(g);
