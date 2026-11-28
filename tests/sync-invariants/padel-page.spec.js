@@ -70,6 +70,7 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
     for (const pid of [1, 2, 3, 4, 5, 6, 7, 8]) store.votes.set(`${pid}|${slot}`, { person_id: pid, slot });
   }
   store.removePerson = () => { store.gone = true; };
+  store.removedIds = new Set();                     // Kevin's phone's Remove (28 Nov 2026), as the Worker keeps it
   // The hours a person has ticked on the server (votes are keyed by person and hour).
   store.ticks = (pid = 1) => [...store.votes.values()].filter((v) => v.person_id === pid).map((v) => v.slot).sort();
   const state = () => {
@@ -84,8 +85,10 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
       { fetchedAt: at, goodAt: at, days: {} },
     );
     const named = (p) => (store.realNames.has(p.id) ? { ...p, realName: store.realNames.get(p.id) } : p);
-    const everyone = (store.gone ? [other, ...extras] : [person, other, ...extras]).concat(store.added);
-    return { ...computeState({ people: everyone.map(named), votes: [...store.votes.values()], booked: store.booked, availability, dates: londonDates(now), nowMs: now }), earlier, levels: store.levels, matchday: store.matchday };
+    const everyone = (store.gone ? [other, ...extras] : [person, other, ...extras]).concat(store.added).map(named);
+    const onList = everyone.filter((p) => !store.removedIds.has(p.id));
+    const gone = everyone.filter((p) => store.removedIds.has(p.id)).map((p) => ({ id: p.id, name: p.realName || p.name }));
+    return { ...computeState({ people: onList, votes: [...store.votes.values()], booked: store.booked, availability, dates: londonDates(now), nowMs: now }), gone, earlier, levels: store.levels, matchday: store.matchday };
   };
   const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/api/**', async (route) => {
@@ -112,6 +115,8 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
       if (body.action === 'name') { if (body.real_name) store.realNames.set(body.id, body.real_name); else store.realNames.delete(body.id); }
       if (body.action === 'paid') Object.assign(store.booked.find((b) => b.slot === body.slot), { price_pence: Math.round(body.price * 100), players: JSON.stringify(body.players), paid_at: new Date().toISOString() });
       if (body.action === 'retry') { const e = earlier.find((x) => x.slot === body.slot); if (e) e.paid[body.step] = { state: null, at: null, note: null }; }
+      if (body.action === 'remove') store.removedIds.add(body.id);
+      if (body.action === 'restore') store.removedIds.delete(body.id);
       return reply(route, 200, { ...state(), admin: true, setup });
     }
     // Stage 2 (27 Nov 2026): the level, score and feedback saves, as far as the page uses them.
@@ -935,6 +940,61 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await page.locator(`[data-day="${tomorrow}"]`).click();
       await expect(page.locator('#row-19 .paid-line')).toContainText('Splitwise: added (new: Test Bee = Splitwise Test Bee, contact Test Bee)');
       await expect(page.locator('#row-19 .paid-line')).not.toContainText('entry 5000');
+    });
+
+    // Kevin, 28 Nov 2026: "Can I have the option to remove people from the app please?"
+    test('Remove asks first, takes the player off the lists, keeps their share of a paid booking, and Put back returns them', async ({ page }) => {
+      const tomorrow = londonDates(Date.now())[1];
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', booked: [bookedRow(tomorrow, { price_pence: 4000, players: '[1,2,3,4]', paid_at: new Date().toISOString(), splitwise_state: 'done' })] });
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await expect(page.locator('#removed-line')).toBeHidden();
+      page.once('dialog', (d) => d.dismiss());                                     // No: nothing is sent
+      await page.locator('[data-remove="2"]').click();
+      await expect(page.locator('[data-remove="2"]')).toBeVisible();
+      expect(store.adminBodies).toEqual([]);
+      page.once('dialog', (d) => { expect(d.message()).toContain('Remove Test Bob from the app?'); d.accept(); });
+      await page.locator('[data-remove="2"]').click();
+      await expect(page.locator('#toast')).toContainText('Test Bob removed.');
+      expect(store.adminBodies).toEqual([{ action: 'remove', id: 2 }]);
+      await expect(page.locator('[data-remove="2"]')).toHaveCount(0);              // off the People list
+      await expect(page.locator('#removed-line')).toContainText('Removed: Test Bob');
+      await page.locator(`[data-day="${tomorrow}"]`).click();
+      await expect(page.locator('#row-19 .paid-line')).toContainText('Paid £40.00, 4 playing (TA TB TC TD), £10.00 each');   // still his share
+      await expect(page.locator('#row-19 .booked-line')).toContainText('Test Bob');                                          // he booked it
+      await page.locator('[data-restore="2"]').click();
+      await expect(page.locator('#toast')).toContainText('Test Bob is back on the list.');
+      expect(store.adminBodies).toEqual([{ action: 'remove', id: 2 }, { action: 'restore', id: 2 }]);
+      await expect(page.locator('[data-remove="2"]')).toBeVisible();
+      await expect(page.locator('#removed-line')).toBeHidden();
+    });
+
+    // Review of the Remove change: a removed player must never be stuck in a price box he cannot be taken out of.
+    test('the price box after a Remove: a removed booker is not ticked on an unpaid hour; on a paid one he can be kept or taken off', async ({ page }) => {
+      const [, tomorrow, dayAfter] = londonDates(Date.now());
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', booked: [
+        bookedRow(tomorrow),                                                                                    // Bob booked it, no price yet
+        bookedRow(dayAfter, { person_id: 3, price_pence: 4000, players: '[1,2,3,4]', paid_at: new Date().toISOString() }),
+      ] });
+      store.removedIds.add(2);                                                                                 // Bob was removed
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${tomorrow}"]`).click();
+      const form = page.locator('#row-19 [data-paid-form]');
+      await expect(form).toBeVisible();
+      await expect(form.locator('[data-paid-player][aria-pressed="true"]')).toHaveText(['Test Cat', 'Test Dan']);
+      await expect(form.locator('[data-paid-player="2"]')).toHaveCount(0);
+      await expect(form.locator('.note')).toContainText('2 playing.');                                         // not counted out of sight either
+      await form.locator('[data-paid-cancel]').click();
+      await page.locator(`[data-day="${dayAfter}"]`).click();
+      await page.locator('#row-19 [data-paid-open]').click();
+      const paid = page.locator('#row-19 [data-paid-form]');
+      await expect(paid.locator('[data-paid-player="2"]')).toHaveAttribute('aria-pressed', 'true');           // still on it, and shown
+      await paid.locator('[data-paid-player="2"]').click();                                                     // taken off
+      await expect(paid.locator('.note')).toContainText('3 playing, £13.33 each.');
+      await paid.locator('button[type="submit"]').click();
+      await expect(page.locator('#row-19 [data-paid-form]')).toHaveCount(0);
+      expect(store.adminBodies).toEqual([{ action: 'paid', slot: `${dayAfter}|19`, price: 40, players: [1, 3, 4] }]);
     });
 
     test('a paid booking shows its status to everyone, with no Undo except on Kevin\'s phone', async ({ page }) => {

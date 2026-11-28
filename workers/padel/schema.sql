@@ -9,7 +9,7 @@
 -- (not migrations/: that is wrangler's folder for `d1 migrations apply`, which would run them again),
 -- and the same change made here so a fresh build matches. Applied so far: 0001-votes-at.sql, 0002-rate.sql,
 -- 0003-booked-details.sql, 0004-people-university.sql, 0005-names-and-paid.sql, 0006-levels.sql, 0007-match-day.sql,
--- 0008-start-level.sql (data only: everyone without a level gets 2.5).
+-- 0008-start-level.sql (data only: everyone without a level gets 2.5), 0009-win-chance.sql, 0010-removed.sql.
 --
 -- A slot is "YYYY-MM-DD|HH": the London date and the two-digit start hour (07 to 21).
 
@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS people (
   -- Levels (sql-changes/0006, 27 Nov 2026): Playtomic's 0 to 7 scale, moved by scores (Nettla's rules).
   level REAL,
   level_matches INTEGER NOT NULL DEFAULT 0,
-  level_active_at TEXT
+  level_active_at TEXT,
+  removed_at TEXT                     -- taken off the list by Kevin's phone (sql-changes/0010); NULL = on it
 );
 
 -- "I can play" ticks. A save adds and removes single hours (POST /api/vote { add, remove }).

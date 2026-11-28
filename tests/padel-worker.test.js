@@ -374,25 +374,31 @@ function mapRepo() {
   const alerts = new Map();
   const rate = new Map();
   const cache = new Map();
-  const out = (p) => ({ id: p.id, name: p.name, venues: p.venues.split(',').filter(Boolean), savedAt: p.votes_at || null, ...(p.real_name ? { realName: p.real_name } : {}) });
+  const out = (p) => ({ id: p.id, name: p.name, venues: p.venues.split(',').filter(Boolean), savedAt: p.votes_at || null, ...(p.real_name ? { realName: p.real_name } : {}), ...(p.removed_at ? { removedAt: p.removed_at } : {}) });
+  const onList = () => [...people.values()].filter((p) => !p.removed_at);
   return {
     rows: { alerts: () => [...alerts.values()], people: () => [...people.values()], votes: () => [...votes.values()], rate: () => [...rate.values()] },
     putAlert: (row) => alerts.set(row.slot, { names: '', venues: '', relay_reply: null, ...row }),
     repo: {
-      async listPeople() { return [...people.values()].sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async listPeople() { return onList().sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async listAllPeople() { return [...people.values()].sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async removePerson(id, now) { const p = people.get(id); if (!p || p.removed_at) return false; p.removed_at = now; return true; },
+      async restorePerson(id) { const p = people.get(id); if (!p || !p.removed_at || onList().length >= 40) return false; p.removed_at = null; return true; },
       // Levels and scores are tested on the real SQL (makeRepo over SQLite) below; this copy only answers the reads.
       async listLevels() { return [...people.values()].map((p) => ({ id: p.id, level: null, level_matches: 0, level_active_at: null })); },
       async listMatches() { return []; },
       async listFeedback() { return []; },
       async listSessions() { return []; },
-      async getPerson(id) { return people.has(id) ? out(people.get(id)) : null; },
-      async countPeople() { return people.size; },
+      async listSessionsFrom() { return []; },
+      async listAttendance() { return []; },
+      async getPerson(id) { return people.has(id) && !people.get(id).removed_at ? out(people.get(id)) : null; },
+      async countPeople() { return onList().length; },
       async addPerson(name, now) {
         let p = [...people.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
         if (!p) { p = { id: nextId++, name, venues: 'si,pdl,pp,cu', created_at: now }; people.set(p.id, p); }
         return out(p);
       },
-      async setVenues(id, venues) { const p = people.get(id); if (!p) return false; p.venues = venues.join(','); return true; },
+      async setVenues(id, venues) { const p = people.get(id); if (!p || p.removed_at) return false; p.venues = venues.join(','); return true; },
       async listVotes(from) { return [...votes.values()].filter((v) => v.slot >= from).map(({ person_id, slot }) => ({ person_id, slot })); },
       async applyVotes(pid, add, remove, now) {
         if (!add.length && !remove.length) return;
@@ -1268,6 +1274,78 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect((await t.call('/api/admin', { action: 'name', id: 999, real_name: 'Test Zed' }, { admin: ADMIN })).status).toBe(404);
       // An empty real name gives the chosen name back.
       expect((await t.call('/api/admin', { action: 'name', id: a, real_name: '' }, { admin: ADMIN })).json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
+    });
+    // Kevin, 28 Nov 2026: "Can I have the option to remove people from the app please?" Shaped from the live list
+    // that day: one player on the next day's paid booking with ticks later in the week, one who never ticked.
+    it('Remove takes a player off every list and their ticks stop counting; the paid booking and the robot keep their name', async () => {
+      const [k, b, c, d, s] = await t.addPeople(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan', 'Test Stu']);
+      const LATER = '2026-10-30|18';
+      for (const id of [b, c, d]) await t.call('/api/vote', { person_id: id, add: [LATER] });
+      await t.call('/api/booked', { slot: SLOT, person_id: k, venue: 'pdl', booked: true, start: '19:30', minutes: 90, price: 40, players: [k, b, c, d] }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'remove', id: b })).status).toBe(401);                 // not Kevin's phone
+      const r = await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect(r.status).toBe(200);
+      expect(r.json.people.map((p) => p.id)).toEqual([c, d, k, s]);
+      expect(r.json.gone).toEqual([{ id: b, name: 'Test Ben' }]);
+      expect([...r.json.votes[LATER]].sort()).toEqual([c, d].sort());                                     // 3 in, now 2
+      expect(r.json.booked[SLOT].paid.players).toEqual([k, b, c, d]);                                     // the split is still four ways
+      const robot = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings[0];
+      expect(robot.players.map((p) => p.name)).toEqual(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan']); // Splitwise still finds him
+      // His phone can no longer tick or set venues, and no new booking can include him.
+      expect((await t.call('/api/vote', { person_id: b, add: ['2026-10-31|18'] })).status).toBe(404);
+      expect((await t.call('/api/person', { id: b, venues: ['si'] })).status).toBe(404);
+      expect((await t.call('/api/booked', { slot: '2026-10-31|18', person_id: k, venue: 'pdl', booked: true, start: '18:00', minutes: 60, price: 30, players: [k, b] }, { admin: ADMIN })).status).toBe(400);
+      // On the paid booking he was already on, Kevin can keep him or take him off, but once off he cannot be added back.
+      expect((await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 40, players: [k, b, c] }, { admin: ADMIN })).status).toBe(200);
+      expect((await t.call('/api/booked', { slot: SLOT, person_id: k, venue: 'pdl', booked: true, start: '19:30', minutes: 90, price: 40, players: [k, c, d] }, { admin: ADMIN })).status).toBe(200);
+      expect((await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 40, players: [k, b, c, d] }, { admin: ADMIN })).status).toBe(400);
+      // A player who never ticked is simply gone; removing twice, or someone unknown, is refused.
+      expect((await t.call('/api/admin', { action: 'remove', id: s }, { admin: ADMIN })).json.gone.map((p) => p.id).sort()).toEqual([b, s].sort());
+      expect((await t.call('/api/admin', { action: 'remove', id: s }, { admin: ADMIN })).status).toBe(404);
+      expect((await t.call('/api/admin', { action: 'remove', id: 999 }, { admin: ADMIN })).status).toBe(404);
+      // The awards text goes to players on the list only.
+      expect((await t.call('/api/robot/awards', undefined, { robot: ROBOT })).json.people.sort()).toEqual([c, d, k].sort());
+    });
+    it('Put back, or typing their name, brings a removed player back with their ticks; a real name cannot take a removed name', async () => {
+      const [a, b] = await t.addPeople(['Test Ann', 'Test Ben']);
+      await t.call('/api/vote', { person_id: b, add: [SLOT] });
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'restore', id: a }, { admin: ADMIN })).status).toBe(404);   // Ann was never removed
+      expect((await t.call('/api/admin', { action: 'restore', id: b })).status).toBe(401);
+      const back = await t.call('/api/admin', { action: 'restore', id: b }, { admin: ADMIN });
+      expect(back.json.people.map((p) => p.id)).toEqual([a, b]);
+      expect(back.json.gone).toEqual([]);
+      expect(back.json.votes[SLOT]).toEqual([b]);                                                         // his tick counts again
+      // Typing the name puts them back too: the same person, nothing new created.
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect((await t.call('/api/person', { name: 'test ben' })).json).toMatchObject({ id: b, name: 'Test Ben', back: true });
+      expect((await t.call('/api/state')).json.people.map((p) => p.id)).toEqual([a, b]);
+      expect((await t.call('/api/person', { name: 'Test Ben' })).json.back).toBeUndefined();              // now just on the list
+      // Two people with one name would make the name find the wrong one, a removed player included.
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      const clash = await t.call('/api/admin', { action: 'name', id: a, real_name: 'Test Ben' }, { admin: ADMIN });
+      expect(clash.status).toBe(409);
+      expect(clash.json.error).toMatch(/removed player/);
+    });
+    it('the 40-player cap counts players on the list: a removal frees a place, and a full list refuses Put back', async () => {
+      const names = Array.from({ length: 40 }, (_, i) => `Test Player ${String.fromCharCode(65 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`);
+      const ids = [];
+      for (let i = 0; i < names.length; i += 20) {                       // 20 a minute keeps under the rate limit
+        t.setNow(NOW + (i / 20) * 2 * MIN);
+        ids.push(...(await t.addPeople(names.slice(i, i + 20))));
+      }
+      t.setNow(NOW + 6 * MIN);
+      expect(ids.every(Boolean)).toBe(true);
+      expect((await t.call('/api/person', { name: 'Test Newcomer' })).status).toBe(409);
+      await t.call('/api/admin', { action: 'remove', id: ids[0] }, { admin: ADMIN });
+      const n = await t.call('/api/person', { name: 'Test Newcomer' });
+      expect(n.status).toBe(200);
+      const full = await t.call('/api/admin', { action: 'restore', id: ids[0] }, { admin: ADMIN });
+      expect(full.status).toBe(409);
+      expect(full.json.error).toMatch(/full/);
+      expect((await t.call('/api/person', { name: names[0] })).status).toBe(409);                        // typing it is refused too
+      await t.call('/api/admin', { action: 'remove', id: n.json.id }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'restore', id: ids[0] }, { admin: ADMIN })).status).toBe(200);
     });
     it('Booked and paid needs a booked hour with its details, a sane price and real players; it shows on the booking', async () => {
       const [a, b, c] = await t.addPeople(['Test Ann', 'Test Bob', 'Test Cat']);
