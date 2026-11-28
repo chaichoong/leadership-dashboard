@@ -1594,10 +1594,17 @@ describe('the monthly awards text', () => {
     expect(third.sent).toEqual([]);
     expect(third.sms).toEqual([]);
   });
-  it('Messages without permission stops after the first try; a Worker fault is reported', async () => {
-    const s = step(awardsWorker(), { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+  it('Messages without permission stops after the first try, and nobody misses out once it is back; a Worker fault is reported', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
     expect(await s.run()).toEqual(['awards for 2026-11: Messages needs permission on the Mac (Privacy, Automation)']);
     expect(s.sent).toHaveLength(1);
+    const stillOff = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    await stillOff.run();
+    expect(stillOff.sent.map((x) => x.number)).toEqual(['+447700900002']);               // the same first player again, nobody burnt
+    const back = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await back.run();
+    expect(back.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);
     expect(await step(awardsWorker({ error: 'down' }, 500)).run()).toEqual(['awards: the Worker answered 500']);
   });
   it('the run sends the awards even with no booking waiting, and reports their problems', async () => {

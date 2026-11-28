@@ -662,19 +662,23 @@ export async function awardsStep({ fetchImpl, headers, players, textOne, ledger,
     if (info.self || !onList.has(person)) continue;
     const number = (info.phones || [])[0];
     if (!number) continue;
-    // Once a month per person, whatever happened: a refused text is reported, never tried again, so a
-    // number Messages cannot reach is never sent a text (or a queued SMS) every 15 minutes for three days.
-    if (ledger.last(slot, person)) continue;
+    // Once a month per person: a refused text is reported, never tried again, so a number Messages cannot
+    // reach is never sent a text (or a queued SMS) every 15 minutes for three days. The one exception is
+    // Messages without permission on the Mac, which sends nothing at all: that person waits for a run
+    // after the permission is back (retry on the line).
+    const last = ledger.last(slot, person);
+    if (last && !(last.ok === false && last.retry)) continue;
     if (tried >= AWARDS_PER_RUN || !awardsDue(now())) break;          // the rest go next run
     tried++;
     const sentAt = new Date(now()).toISOString();
     line(person, { state: 'sending' });
     const res = await textOne(number, reply.text);
     // An unsure line keeps the words and the moment it went, for the follow-up above on a later run.
-    line(person, { ok: res.ok, via: res.via || null, ...(res.ok === null ? { text: reply.text, sentAt } : {}) });
+    const noPermission = res.ok === false && /permission/i.test(res.why || '');
+    line(person, { ok: res.ok, via: res.via || null, ...(res.ok === null ? { text: reply.text, sentAt } : {}), ...(noPermission ? { retry: true } : {}) });
     if (res.ok === false) {
       problems.push(`awards for ${month}: ${res.why || 'Messages did not send it'}`);
-      if (/permission/i.test(res.why || '')) break;                   // every other text would fail the same way
+      if (noPermission) break;                                         // every other text would fail the same way
     } else sent++;
   }
   if (sent) log(`padel-paid: awards for ${month}: ${sent} sent`);
