@@ -353,7 +353,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const levelDrafts = new Map();              // levels typed on the People screen and not saved yet, by person id
   let mdPick = null;                          // { slot, group, winner } after "Kings won" / "Challengers won", until who lost the last point is tapped
   const mdSwap = new Map();                   // slot -> { a, b } picked in a match day's Swap and not sent yet
-  const mdTally = new Map();                  // "slot|court" -> { version, points: { id: typed } } while a court's points are typed in at the end
+  const mdTally = new Map();                  // "slot|court" -> { players: "1,2,3,4,5", points: { id: typed } } while a court's points are typed in at the end
   // Kevin's phone key (30 Oct 2026): set once from a #admin= link, kept on this phone only, sent as a
   // header. The Worker decides; the page only hides what this phone may not do.
   // A Home Screen icon opens as its own app with its own storage, which a link opened in Safari never
@@ -715,9 +715,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // (this phone's game went in, or another phone's), it is gone.
     const pick = mdPick && mdPick.slot === slot && mdPick.group === g.no && mdPick.version === g.version ? mdPick : null;
     // Points typed in at the end (Kevin, 28 Nov 2026: no phones on court), on a court with no game tapped.
+    // What was typed belongs to the line-up it was typed for: kept while the same players are on the
+    // court (another phone's change that leaves them as they are), gone when the line-up changes.
     const tk = slot + '|' + g.no;
     const typing = mdTally.get(tk);
-    const draft = canRun && !g.games && !g.tallied && typing && typing.version === g.version ? typing : null;
+    const draft = canRun && !g.games && !g.tallied && typing && typing.players === g.players.join(',') ? typing : null;
     let btns = '';
     const choose = (q, list, attr) => `<p>${q}</p><div class="md-btns">${list.map((id) => `<button type="button" class="btn small primary" data-${attr}="${esc(slot + '|' + g.no + '|' + id)}"${busy ? ' disabled' : ''}>${esc(fullName(id))}</button>`).join('')}
         <button type="button" class="btn small" data-md-cancel="1">Cancel</button></div>`;
@@ -1360,7 +1362,12 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     else if (t.dataset.mdTallyOpen) {
       const [d, hh, no] = t.dataset.mdTallyOpen.split('|');
       const g = mdGroup(d + '|' + hh, Number(no));
-      if (g) { mdPick = null; mdTally.set(t.dataset.mdTallyOpen, { version: g.version, points: {} }); keepFocus(renderGrid); }
+      if (g) {
+        const was = mdTally.get(t.dataset.mdTallyOpen);
+        mdPick = null;
+        mdTally.set(t.dataset.mdTallyOpen, { players: g.players.join(','), points: was && was.players === g.players.join(',') ? was.points : {} });
+        keepFocus(renderGrid);
+      }
     }
     else if (t.dataset.mdTallyCancel) { mdTally.delete(t.dataset.mdTallyCancel); keepFocus(renderGrid); }
     else if (t.dataset.mdTallySave) {

@@ -2374,6 +2374,20 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect((await t.call('/api/state')).json.levels.players).toEqual(before);
   });
 
+  it('new teams sent while the points are going in: the database refuses them, and the points stand', async () => {
+    await levelsAll([3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 5));
+    const g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    const pts = Object.fromEntries(g.players.map((id, i) => [id, i]));
+    // "Shuffle" reads the court before the points land, so only the SQL guard in replaceSessions can stop it.
+    const replace = t.repo.replaceSessions.bind(t.repo);
+    t.repo.replaceSessions = async (...a) => { t.repo.replaceSessions = replace; expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: pts })).status).toBe(200); return replace(...a); };
+    expect((await md({ action: 'start', mode: 'shuffle' })).status).toBe(409);
+    const s1 = (await t.call('/api/state')).json;
+    expect(s1.matchday[TODAY_SLOT].groups[0]).toMatchObject({ tallied: true, players: g.players });
+    expect(g.players.map((id) => lvl(s1, id))).toEqual([2.9, 2.95, 3, 3.05, 3.1]);
+  });
+
   it('two phones typing the points for the same court: one lands, the other is told', async () => {
     await levelsAll([3, 3, 3, 3, 3]);
     await book(ids.slice(0, 5));

@@ -1275,6 +1275,23 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(court.locator('[data-md-tally-open]')).toHaveCount(1);                       // back to a court with no game
     });
 
+    test('typed points survive another phone\'s change to the court while the same players are on it, and go when the line-up changes', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 2 })] } };
+      await openToday(page);
+      await page.locator(`[data-md-tally-open="${SLOT()}|1"]`).click();
+      await page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`).fill('6');
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 3, kings: [2, 1] })] } };          // a swap within the court: same five players
+      await page.locator('#check-now').click();
+      await expect(page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`)).toHaveValue('6');
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 0, players: [1, 2, 3, 4, 6], queue: [6], points: { 1: 0, 2: 0, 3: 0, 4: 0, 6: 0 } })] } };   // new teams: Eve swapped out
+      await page.locator('#check-now').click();
+      await expect(page.locator('[data-md-tally-pt]')).toHaveCount(0);
+      await expect(page.locator(`[data-md-tally-open="${SLOT()}|1"]`)).toHaveCount(1);
+    });
+
     test('a court with a game tapped offers no typing in at the end', async ({ page }) => {
       const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
       store.booked.push(booking([1, 2, 3, 4, 5]));
