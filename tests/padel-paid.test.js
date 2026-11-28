@@ -12,6 +12,7 @@ import {
   description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, makeLedger, PAID_URL, perPersonShown, deliveryOf,
   matchSplitwise, matchPhone, linkPlayer, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
   signedOutOfSplitwise, SIGNED_OUT_NOTE, NOTE_MAX, setupStatus, setupRun, SETUP_URL, SETUP_EVERY_MS, SETUP_RETRY_MS, SETUP_FRESH_MS,
+  awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN,
 } from '../scripts/padel-paid.mjs';
 import { SIGNED_OUT_MARK } from '../workers/padel/padel.js';
 
@@ -106,6 +107,7 @@ const go = (w, s, extra = {}) => {
       save: (id, add) => { saved.push([id, add]); return { ...(players.players[String(id)] || {}), ...add }; },
       textOne: async (number, text) => { sent.push({ number, text }); return (extra.textOk || (() => ({ ok: true, via: 'iMessage' })))(number); },
       setup: async () => [],                              // the setup check has its own tests below
+      awards: async () => [],                             // so has the monthly awards text
       ...extra.opts }),
   };
 };
@@ -1474,3 +1476,86 @@ describe('the robot carries out each booking email once', () => {
     expect(readEmails(join(tmp(), 'missing.json'), () => NOON)).toBeNull();
   });
 });
+
+// Kevin, 28 Nov 2026: "Awards text on the 1st": last month's league winners, once to each player.
+describe('the monthly awards text', () => {
+  const TEXT = 'Padel awards, November 2026\nClimber of the month: Test Bob (+0.30)\nAll the boards: https://padel.runpreneur.org.uk';
+  const DEC1 = Date.parse('2026-12-01T10:30:00Z');                    // 10:30 London (GMT), the 1st
+  const awardsWorker = (reply = { ok: true, month: '2026-11', text: TEXT, people: [1, 2, 3, 4] }, status = 200) => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => { calls.push({ url, key: (init.headers || {})['X-Robot-Key'] }); return new Response(JSON.stringify(reply), { status }); };
+    return { fetchImpl, calls };
+  };
+  const step = (w, { now = DEC1, players = PLAYERS, ledger = makeLedger(join(tmp(), 'texts.jsonl')), ok = () => ({ ok: true, via: 'iMessage' }) } = {}) => {
+    const sent = [];
+    const lines = [];
+    const run = () => awardsStep({ fetchImpl: w.fetchImpl, headers: { 'X-Robot-Key': 'robot-key-test' }, players, ledger, now: () => now, log: (l) => lines.push(l),
+      textOne: async (number, text) => { sent.push({ number, text }); return ok(number); } });
+    return { run, sent, lines, ledger };
+  };
+
+  it('goes on the 1st to the 3rd, 10:00 to 20:00 London only', () => {
+    expect(awardsDue(DEC1)).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-03T19:59:00Z'))).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-04T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-01T09:59:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-01T20:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-07-01T09:30:00Z'))).toBe(true);                   // 10:30 London in summer time
+  });
+  it('outside those hours the Worker is not even asked', async () => {
+    const w = awardsWorker();
+    expect(await step(w, { now: Date.parse('2026-12-04T12:00:00Z') }).run()).toEqual([]);
+    expect(w.calls).toEqual([]);
+  });
+  it('one text each to the players on the list with a mobile, never Kevin, never twice', async () => {
+    const w = awardsWorker();
+    const s = step(w);
+    expect(await s.run()).toEqual([]);
+    expect(w.calls).toEqual([{ url: AWARDS_URL, key: 'robot-key-test' }]);
+    expect(s.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);   // 9 is not on the list; 1 is Kevin
+    expect(s.sent.every((x) => x.text === TEXT)).toBe(true);
+    expect(s.lines).toEqual(['padel-paid: awards for 2026-11: 3 sent']);
+    const again = step(w, { ledger: s.ledger });
+    expect(await again.run()).toEqual([]);
+    expect(again.sent).toEqual([]);
+  });
+  it('a month with every board empty texts nobody', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-11', text: '', people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+  it('a few a run: the rest go on the next run', async () => {
+    const many = { ...PLAYERS, players: { ...PLAYERS.players } };
+    const ids = [];
+    for (let i = 20; i < 28; i += 1) { many.players[i] = { page_name: `Test ${i}`, phones: [`+4477009000${i}`] }; ids.push(i); }
+    const w = awardsWorker({ ok: true, month: '2026-11', text: TEXT, people: ids });
+    const s = step(w, { players: many });
+    await s.run();
+    expect(s.sent).toHaveLength(AWARDS_PER_RUN);
+    const next = step(w, { players: many, ledger: s.ledger });
+    await next.run();
+    expect(next.sent).toHaveLength(ids.length - AWARDS_PER_RUN);
+    expect(new Set([...s.sent, ...next.sent].map((x) => x.number)).size).toBe(ids.length);
+  });
+  it('a text Messages refused goes again next run; one not confirmed never does', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: (n) => (n.endsWith('02') ? { ok: false, why: 'Messages refused both iMessage and SMS' } : n.endsWith('03') ? { ok: null, via: 'iMessage (not yet delivered)' } : { ok: true, via: 'iMessage' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages refused both iMessage and SMS']);
+    const next = step(w, { ledger: s.ledger });
+    await next.run();
+    expect(next.sent.map((x) => x.number)).toEqual(['+447700900002']);
+  });
+  it('Messages without permission stops after the first try; a Worker fault is reported', async () => {
+    const s = step(awardsWorker(), { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages needs permission on the Mac (Privacy, Automation)']);
+    expect(s.sent).toHaveLength(1);
+    expect(await step(awardsWorker({ error: 'down' }, 500)).run()).toEqual(['awards: the Worker answered 500']);
+  });
+  it('the run sends the awards even with no booking waiting, and reports their problems', async () => {
+    const w = worker([]);
+    const g = go(w, splitwise(), { opts: { awards: async () => ['awards: the Worker answered 500'] } });
+    expect(await g.run()).toBe(1);
+    expect(g.lines.at(-1)).toBe('FAILED: padel-paid: awards: the Worker answered 500');
+  });
+});
+

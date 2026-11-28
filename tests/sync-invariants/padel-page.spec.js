@@ -52,7 +52,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // voteStatuses: one per request in order; 'applied-500' applies the change and then answers 500.
 // The phone key the mock Worker accepts (Kevin's phone, 30 Oct 2026): a request carrying it gets admin: true.
 const ADMIN_KEY = 'test-admin-key-0123456789abcdef';
-async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFrom = null, siFree = null, readyAt = null, crowdAt = null, booked = [], earlier = [], setup = null, levels = { players: [], scores: [] }, matchdaySeq = [] } = {}) {
+async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFrom = null, siFree = null, readyAt = null, crowdAt = null, booked = [], earlier = [], setup = null, levels = { players: [], scores: [] }, matchdaySeq = [], boards = null } = {}) {
   const person = { id: 1, name: 'Test Ann', venues: ['si', 'pdl', 'pp'], savedAt: null };
   const other = { id: 2, name: 'Test Bob', venues: ['si', 'pdl', 'pp'], savedAt: null };
   // readyAt 'HH': two more people, and Bob, Cat and Dan already on tomorrow at that hour, so
@@ -60,7 +60,7 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
   // crowdAt 'HH': six more people, and all eight (Ann too) on tomorrow at that hour: a second court's crowd.
   const PEOPLE = ['Test Cat', 'Test Dan', 'Test Eve', 'Test Fay', 'Test Gus', 'Test Hal'].map((name, i) => ({ id: i + 3, name, venues: ['si', 'pdl', 'pp'], savedAt: null }));
   const extras = crowdAt ? PEOPLE : readyAt ? PEOPLE.slice(0, 2) : [];
-  const store = { matchday: {}, matchdaySeq: structuredClone(matchdaySeq), matchdayBodies: [], levels: structuredClone(levels), levelBodies: [], scoreBodies: [], feedbackBodies: [], votes: new Map(), booked: booked.map((b) => ({ ...b })), bookedBodies: [], adminBodies: [], realNames: new Map(), added: [], headers: [], bodies: [], times: [], stateTimes: [], replyTimes: [], answered: 0, inflight: 0, maxInflight: 0, inflightBy: {}, maxInflightBy: {} };
+  const store = { boards: structuredClone(boards), boardsCalls: 0, matchday: {}, matchdaySeq: structuredClone(matchdaySeq), matchdayBodies: [], levels: structuredClone(levels), levelBodies: [], scoreBodies: [], feedbackBodies: [], votes: new Map(), booked: booked.map((b) => ({ ...b })), bookedBodies: [], adminBodies: [], realNames: new Map(), added: [], headers: [], bodies: [], times: [], stateTimes: [], replyTimes: [], answered: 0, inflight: 0, maxInflight: 0, inflightBy: {}, maxInflightBy: {} };
   if (readyAt) {
     const slot = `${londonDates(Date.now())[1]}|${readyAt}`;
     for (const pid of [2, 3, 4]) store.votes.set(`${pid}|${slot}`, { person_id: pid, slot });
@@ -92,6 +92,14 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (store.offline) return route.abort('internetdisconnected');      // no signal at all
+    // The league boards (28 Nov 2026): read once when the page opens and after a result. Answered before the
+    // request log below, so the save-ordering tests count exactly what they did before.
+    if (path === '/api/boards') {
+      store.boardsCalls++;
+      const today = londonDates(Date.now())[0];
+      const empty = (month) => ({ month, climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+      return reply(route, 200, store.boards || { ok: true, today, months: [empty(today.slice(0, 7)), empty('2000-01')] });
+    }
     store.headers.push(req.headers());
     const admin = req.headers()['x-admin-key'] === ADMIN_KEY;
     // The robot's setup check rides only on Kevin's phone's replies, as the Worker sends it (27 Nov 2026).
@@ -1301,6 +1309,62 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await openToday(page);
       await expect(page.locator('[data-md-win]')).toHaveCount(2);
       await expect(page.locator('[data-md-tally-open]')).toHaveCount(0);
+    });
+  });
+  // Kevin, 28 Nov 2026: league tables "to make it a bit more of a competitive social experience".
+  test.describe('league boards (28 Nov 2026)', () => {
+    const boards = {
+      ok: true, today: '2026-11-28',
+      months: [
+        { month: '2026-11', climbers: [{ id: 2, gain: 0.3 }, { id: 1, gain: 0.15 }], kings: [{ id: 3, points: 7, sessions: 2 }], wins: [{ id: 2, won: 3, lost: 0 }, { id: 1, won: 2, lost: 1 }],
+          partners: [{ ids: [1, 2], won: 2, played: 2 }], giants: [{ on: '2026-11-10', win: [1, 2], lose: [3, 4], sets: [[6, 2], [6, 3]], chance: 0.24 }], turnedUp: [{ id: 1, sessions: 2 }] },
+        { month: '2026-10', climbers: [{ id: 4, gain: 0.42 }], kings: [], wins: [{ id: 3, won: 5, lost: 1 }], partners: [], giants: [], turnedUp: [] },
+      ],
+    };
+    test('the League card shows this month\'s boards, last month\'s winners, and switches month; a 3-win streak gets its badge', async ({ page }) => {
+      const levels = { players: [{ id: 1, level: 3.1, matches: 4, reliability: 20, last: 0.1, streak: 3 }, { id: 2, level: 3.4, matches: 4, reliability: 20, last: 0.2, streak: 2 }], scores: [] };
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', boards, levels });   // readyAt brings Cat (3) and Dan (4)
+      await openAsTestAnn(page);
+      const card = page.locator('#boards-card');
+      await expect(card.locator('#board-winners')).toHaveText('October 2026 winners: Climber: Test Dan (+0.42), Most wins: Test Cat (5).');
+      await expect(card.locator('#boards')).toContainText('November 2026, so far.');
+      await expect(card.locator('.boards h3')).toHaveText(['Climbers', 'Kings of the month', 'Match wins', 'Best partnership', 'Giant killer', 'Turned up most']);
+      await expect(card.locator('.boards ol').nth(0).locator('li')).toHaveText(['Test Bob +0.30', 'Test Ann +0.15']);
+      await expect(card.locator('.boards ol').nth(1).locator('li')).toHaveText(['Test Cat 7 points (2 sessions)']);
+      await expect(card.locator('.boards ol').nth(2).locator('li')).toHaveText(['Test Bob 3 won, 0 lost', 'Test Ann 2 won, 1 lost']);
+      await expect(card.locator('.boards ol').nth(3).locator('li')).toHaveText(['Test Ann + Test Bob 2 wins from 2']);
+      await expect(card.locator('.boards ol').nth(4).locator('li')).toContainText('Test Ann + Test Bob beat Test Cat + Test Dan 6-2 6-3, a 24% chance');
+      await expect(card.locator('.boards ol').nth(5).locator('li')).toHaveText(['Test Ann 2 sessions']);
+      await card.locator('[data-board-month="1"]').click();
+      await expect(card.locator('[data-board-month="1"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(card.locator('#boards')).toContainText('October 2026.');
+      await expect(card.locator('.boards ol').nth(1).locator('li')).toHaveText(['Nobody yet.']);
+      await expect(card.locator('.boards ol').nth(0).locator('li')).toHaveText(['Test Dan +0.42']);
+      // The Levels table: Ann has won 3 in a row, Bob 2 (no badge).
+      await expect(page.locator('#league li', { hasText: 'Test Ann' }).locator('.badge')).toHaveText('3 in a row');
+      await expect(page.locator('#league li', { hasText: 'Test Bob' }).locator('.badge')).toHaveCount(0);
+      expect(store.boardsCalls).toBe(1);                                              // read once when the page opens
+    });
+
+    test('a saved score reads the boards again; a board that cannot be read says so in its card', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', boards });
+      await openAsTestAnn(page);
+      await expect(page.locator('#boards')).toContainText('November 2026, so far.');
+      await expect.poll(() => store.boardsCalls).toBe(1);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('2');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      await expect.poll(() => store.boardsCalls).toBe(2);
+      await page.route('**/api/boards', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Boards are down' }) }));
+      await page.reload();
+      await expect(page.locator('#boards')).toHaveText("Couldn't load the boards: Boards are down");
     });
   });
 });

@@ -22,6 +22,7 @@ import {
   levelChanges, matchResult, decayedLevel, cleanLevel, cleanScore, kFactor, expectedWin, setDone, FEEDBACK_MS,
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1829,7 +1830,7 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
   // Kevin, 28 Nov 2026: "start everyone at 2.5"; players no longer pick their own.
   it('everyone starts at 2.5, a player cannot set their own level, and Kevin\'s phone can set anyone\'s', async () => {
     const s0 = await t.call('/api/state');
-    expect(lv(s0.json, ids[0])).toEqual({ id: ids[0], level: 2.5, matches: 0, reliability: 0, last: null });
+    expect(lv(s0.json, ids[0])).toEqual({ id: ids[0], level: 2.5, matches: 0, reliability: 0, last: null, streak: 0 });
     const own = await t.call('/api/level', { person_id: ids[0], level: '3.5' });
     expect(own.status).toBe(403);
     expect(own.json.error).toBe('Everyone starts at 2.5: your level moves with your scores, and Kevin can change it');
@@ -1899,8 +1900,8 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     const r = await t.call('/api/admin', { action: 'score-delete', id: mid }, { admin: ADMIN });
     expect(r.status).toBe(200);
     expect([ids[0], ids[1], ids[2], ids[3]].map((id) => lv(r.json, id))).toEqual([
-      { id: ids[0], level: 3, matches: 0, reliability: 0, last: null }, { id: ids[1], level: 2.5, matches: 0, reliability: 0, last: null },
-      { id: ids[2], level: 3, matches: 0, reliability: 0, last: null }, { id: ids[3], level: 3, matches: 0, reliability: 0, last: null },
+      { id: ids[0], level: 3, matches: 0, reliability: 0, last: null, streak: 0 }, { id: ids[1], level: 2.5, matches: 0, reliability: 0, last: null, streak: 0 },
+      { id: ids[2], level: 3, matches: 0, reliability: 0, last: null, streak: 0 }, { id: ids[3], level: 3, matches: 0, reliability: 0, last: null, streak: 0 },
     ]);
     expect(r.json.levels.scores).toEqual([]);
     expect((await t.call('/api/admin', { action: 'score-delete', id: mid }, { admin: ADMIN })).status).toBe(404);
@@ -2400,6 +2401,136 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     const s1 = (await t.call('/api/state')).json;
     expect(s1.matchday[TODAY_SLOT].groups[0].tallied).toBe(true);
     expect(g.players.map((id) => lvl(s1, id))).toEqual([2.9, 2.95, 3, 3.05, 3.1]);   // moved once, not twice
+  });
+});
+
+// Kevin, 28 Nov 2026: "league tables... to make it a bit more of a competitive social experience".
+describe('league boards (pure)', () => {
+  const match = (id, playedOn, a, b, sets, extra = {}) => ({ id, playedOn, a, b, sets, rated: true, kind: 'match', changes: {}, feedback: {}, winChance: null, ...extra });
+  const matches = [
+    match(1, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]], { changes: { 1: 0.2, 2: 0.2, 3: -0.2, 4: -0.2 }, feedback: { 1: 0.05 }, winChance: 0.24 }),
+    match(2, '2026-11-12', [1, 3], [2, 4], [[6, 4], [3, 6], [2, 6]], { changes: { 2: 0.1, 4: 0.1, 1: -0.1, 3: -0.1 }, winChance: 0.5 }),
+    match(3, '2026-10-30', [1, 2], [3, 4], [[6, 0], [6, 0]], { changes: { 1: 0.3, 2: 0.3, 3: -0.3, 4: -0.3 }, winChance: 0.1 }),   // last month
+    match(4, '2026-11-15', [1, 2], [3, 4], [[6, 0], [6, 0]], { rated: false, winChance: 0.6 }),                                  // a friendly
+    match(5, '2026-11-20', [5, 6], [7, 8], [], { kind: 'kc', sessionId: 9, changes: { 5: 0.05, 6: 0.05, 7: -0.05, 8: -0.05 } }),  // a tapped game
+    match(6, '2026-11-29', [1, 2], [3, 4], [[6, 0], [6, 0]], { changes: { 1: 1, 2: 1, 3: -1, 4: -1 }, winChance: 0.05 }),     // after today
+    match(7, '2026-11-16', [1, 2], [3, 4], [[4, 2]], { changes: {} }),                                                         // no finished set: no winner
+  ];
+  const sessions = [
+    { kind: 'kc', slot: '2026-11-20|19', state: { players: [5, 6, 7, 8, 9], games: 6, points: { 5: 3, 6: 3, 7: 1, 8: 0, 9: 0 } } },
+    { kind: 'kc', slot: '2026-11-22|19', state: { players: [5, 7, 8, 9, 10], games: 0, tallied: true, points: { 5: 2, 7: 4, 8: 0, 9: 1, 10: 0 } } },
+    { kind: 'kc', slot: '2026-11-25|19', state: { players: [5, 6, 7, 8, 9], games: 0, points: { 5: 9 } } },                     // never played
+    { kind: 'kc', slot: '2026-10-31|19', state: { players: [5, 6, 7, 8, 9], games: 4, points: { 6: 9 } } },                     // last month
+    { kind: 'match', slot: '2026-11-21|19', state: { players: [1, 2, 3, 4] } },
+  ];
+  const booked = [
+    { slot: '2026-11-10|19', paid_at: 'x', players: '[1,2,3,4]' },
+    { slot: '2026-11-20|19', paid_at: 'x', players: '[1,5,6]' },
+    { slot: '2026-11-29|10', paid_at: 'x', players: '[1]' },                                                                  // after today
+    { slot: '2026-11-12|19', paid_at: null, players: null },                                                                   // not paid
+  ];
+  const b = monthBoards({ matches, sessions, booked, month: '2026-11', today: '2026-11-28' });
+
+  it('climbers: level gained from this month\'s results, feedback included; nobody who went down; ties by who joined first', () => {
+    expect(b.climbers).toEqual([{ id: 2, gain: 0.3 }, { id: 1, gain: 0.15 }, { id: 5, gain: 0.05 }, { id: 6, gain: 0.05 }]);
+  });
+  it('kings of the month: points from tapped and typed-in courts that were played; fewer courts wins a tie', () => {
+    expect(b.kings).toEqual([{ id: 5, points: 5, sessions: 2 }, { id: 7, points: 5, sessions: 2 }, { id: 6, points: 3, sessions: 1 }, { id: 9, points: 1, sessions: 2 }]);
+  });
+  it('match wins and best partnership count every match with a winner, friendlies included', () => {
+    expect(b.wins).toEqual([{ id: 2, won: 3, lost: 0 }, { id: 1, won: 2, lost: 1 }, { id: 4, won: 1, lost: 2 }]);
+    expect(b.partners).toEqual([{ ids: [1, 2], won: 2, played: 2 }, { ids: [2, 4], won: 1, played: 1 }]);
+  });
+  it('giant killers: wins below an even chance, the least likely first; a score from before odds were kept never shows', () => {
+    expect(b.giants).toEqual([{ on: '2026-11-10', win: [1, 2], lose: [3, 4], sets: [[6, 2], [6, 3]], chance: 0.24 }]);
+    expect(monthBoards({ matches: [match(8, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]])], sessions: [], booked: [], month: '2026-11', today: '2026-11-28' }).giants).toEqual([]);
+  });
+  it('turned up most: paid bookings up to today; top five', () => {
+    expect(b.turnedUp).toEqual([{ id: 1, sessions: 2 }, { id: 2, sessions: 1 }, { id: 3, sessions: 1 }, { id: 4, sessions: 1 }, { id: 5, sessions: 1 }]);
+  });
+  it('last month is its own month; an empty month has empty boards', () => {
+    const oct = monthBoards({ matches, sessions, booked, month: '2026-10', today: '2026-11-28' });
+    expect(oct.climbers).toEqual([{ id: 1, gain: 0.3 }, { id: 2, gain: 0.3 }]);
+    expect(oct.kings).toEqual([{ id: 6, points: 9, sessions: 1 }]);
+    expect(oct.giants.map((g) => g.chance)).toEqual([0.1]);
+    expect(monthBoards({ matches: [], sessions: [], booked: [], month: '2026-12', today: '2026-12-01' })).toEqual({ month: '2026-12', climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+    expect(monthBefore('2026-01')).toBe('2025-12');
+    expect(monthBefore('2026-12')).toBe('2026-11');
+    expect(monthLabel('2026-11')).toBe('November 2026');
+  });
+  it('the awards text names who leads each board, everyone on a tie at the top, and is empty for an empty month', () => {
+    const names = { 1: 'Ann', 2: 'Bob', 3: 'Cat', 4: 'Dan', 5: 'Eve', 6: 'Fay', 7: 'Gus', 9: 'Ivy' };
+    expect(awardsText(b, (id) => names[id]).split('\n')).toEqual([
+      'Padel awards, November 2026',
+      'Climber of the month: Bob (+0.30)',
+      'King of the month: Eve and Gus (5 points)',
+      'Most match wins: Bob (3 wins)',
+      'Best partnership: Ann and Bob (2 wins together)',
+      'Giant killer: Ann and Bob won with a 24% chance',
+      'Turned up most: Ann (2 sessions)',
+      'All the boards: https://padel.runpreneur.org.uk',
+    ]);
+    expect(awardsText(monthBoards({ matches: [], sessions: [], booked: [], month: '2026-12', today: '2026-12-01' }), String)).toBe('');
+  });
+  it('a winning streak: match wins in a row up to today, newest first, ended by the latest loss', () => {
+    const levels = [1, 2, 3, 4].map((id) => ({ id, level: 3, level_active_at: '2026-11-01', level_matches: 0 }));
+    const ms = [
+      match(1, '2026-11-01', [1, 3], [2, 4], [[6, 0], [6, 0]]),        // 1 and 3 win
+      match(2, '2026-11-05', [1, 2], [3, 4], [[0, 6], [0, 6]]),        // 3 and 4 win: 1 and 2 lose
+      match(3, '2026-11-08', [1, 2], [3, 4], [[6, 0], [6, 0]]),        // 1 and 2 win
+      match(4, '2026-11-09', [1, 4], [2, 3], [[6, 1], [6, 1]]),        // 1 and 4 win
+      match(5, '2026-11-10', [1, 3], [2, 4], [[6, 1], [6, 1]], { kind: 'kc' }),   // a Kings and challengers row is not a match
+    ];
+    const out = computeLevels({ levels, matches: ms, today: '2026-11-28', nowMs: Date.parse('2026-11-28T12:00:00Z') });
+    expect(Object.fromEntries(out.players.map((p) => [p.id, p.streak]))).toEqual({ 1: 2, 2: 0, 3: 0, 4: 1 });
+  });
+});
+
+describe('league boards on the live database shape (makeRepo SQL on SQLite)', () => {
+  let t;
+  let ids;
+  beforeEach(async () => {
+    t = harness(sqlRepo);
+    t.setNow(Date.parse('2026-11-27T18:00:00Z'));
+    ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five']);
+  });
+  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/admin', { action: 'level', id: ids[i], level: l }, { admin: ADMIN })).status).toBe(200); };
+
+  it('a score keeps the winners\' chance; an underdog win is a giant killer, and the boards read this month and last', async () => {
+    await setAll([2, 2, 3, 3]);
+    const r = await t.call('/api/score', { key: 'key-test-board-1-0000', entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]] });
+    expect(r.status).toBe(200);
+    const stored = (await t.repo.listMatches('2026-11-01'))[0];
+    expect(stored.winChance).toBe(0.24);                                          // a 1.0 gap: the weaker pair had 24%
+    const boards = await t.call('/api/boards');
+    expect(boards.status).toBe(200);
+    expect(boards.json.today).toBe('2026-11-27');
+    const [nov, oct] = boards.json.months;
+    expect(nov.month).toBe('2026-11');
+    expect(oct.month).toBe('2026-10');
+    expect(nov.giants).toEqual([{ on: '2026-11-27', win: [ids[0], ids[1]], lose: [ids[2], ids[3]], sets: [[6, 4], [6, 3]], chance: 0.24 }]);
+    expect(nov.wins.map((w) => [w.id, w.won, w.lost])).toEqual([[ids[0], 1, 0], [ids[1], 1, 0], [ids[2], 0, 1], [ids[3], 0, 1]].filter((w) => w[1] > 0));
+    expect(nov.climbers.map((c) => c.id).sort()).toEqual([ids[0], ids[1]].sort());
+    expect(oct).toMatchObject({ climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+    // The streak shows in the Levels table.
+    const st = (await t.call('/api/state')).json;
+    expect(st.levels.players.find((p) => p.id === ids[0]).streak).toBe(1);
+    expect(st.levels.players.find((p) => p.id === ids[2]).streak).toBe(0);
+  });
+
+  it('the robot\'s awards text: last month\'s winners, its key only; empty when last month had nothing', async () => {
+    await setAll([3, 3, 3, 3]);
+    expect((await t.call('/api/score', { key: 'key-test-board-2-0000', entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]] })).status).toBe(200);
+    expect((await t.call('/api/robot/awards')).status).toBe(401);
+    const nov = await t.call('/api/robot/awards', null, { robot: ROBOT });
+    expect(nov.json).toMatchObject({ ok: true, month: '2026-10', text: '' });      // still November: last month (October) had nothing
+    expect(nov.json.people.sort()).toEqual([...ids].sort());
+    t.setNow(Date.parse('2026-12-01T10:00:00Z'));                               // the 1st: November's winners
+    const dec = await t.call('/api/robot/awards', null, { robot: ROBOT });
+    expect(dec.json.month).toBe('2026-11');
+    expect(dec.json.text.split('\n')[0]).toBe('Padel awards, November 2026');
+    expect(dec.json.text).toContain('Most match wins: Ann One and Bo Two (1 win)');
+    expect(dec.json.text).toContain('Best partnership: Ann One and Bo Two (1 win together)');
   });
 });
 

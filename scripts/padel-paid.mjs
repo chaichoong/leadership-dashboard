@@ -18,6 +18,11 @@
 //      total and who owes what before it counts as done.
 //   2. TEXTS: once that entry is done, one text from Kevin's own number (Messages: iMessage, or
 //      SMS when iMessage does not deliver) to each player except Kevin, with his or her own share.
+//   3. AWARDS (Kevin, 28 Nov 2026): on the 1st to the 3rd of a month, 10:00 to 20:00 London, one text
+//      from Kevin's number to each player on the app's list except Kevin, naming last month's league
+//      winners (the Worker writes the words). Nothing at all when every board was empty. Once per
+//      person per month, by the same ledger as the booking texts; a few per run, so the job never
+//      holds the queue.
 //
 // SAFETY, IN CODE
 // ---------------
@@ -83,6 +88,11 @@ export const EMAILS_DONE_FILE = join(LOG_DIR, 'emails-done.json');  // each book
 export const EMAILS_FRESH_MS = 60 * 60 * 1000;      // an older list means padel-emails.py has stopped: use nothing
 export const EMAIL_HOLD_MS = 30 * 60 * 1000;        // a booking paid from an email waits this long, so Kevin can Change the players
 export const SETUP_URL = 'https://padel.runpreneur.org.uk/api/robot/setup';
+export const AWARDS_URL = 'https://padel.runpreneur.org.uk/api/robot/awards';
+export const AWARDS_FROM = '10:00';                 // the awards text goes out between these London times...
+export const AWARDS_UNTIL = '20:00';
+export const AWARDS_LAST_DAY = 3;                   // ...on the 1st to the 3rd (a Mac asleep on the 1st catches up), never later
+export const AWARDS_PER_RUN = 6;                    // each text waits up to DELIVERY_WAIT_MS: a few a run keeps the job short
 export const SETUP_FILE = join(LOG_DIR, 'setup.json');              // when the setup check last ran, and on which list
 export const SETUP_EVERY_MS = 20 * 3600 * 1000;     // the setup check runs once a day...
 export const SETUP_RETRY_MS = 60 * 60 * 1000;       // ...hourly while a list could not be read or a save failed, and at once when the list changes
@@ -607,10 +617,45 @@ export function makeLedger(file = join(LOG_DIR, 'texts.jsonl')) {
   };
 }
 
+// The monthly awards text (Kevin, 28 Nov 2026). Returns problems for the log, never names or numbers.
+export const awardsDue = (ms) => { const p = londonParts(ms); const c = `${p.hh}:${p.mm}`; return Number(p.date.slice(8, 10)) <= AWARDS_LAST_DAY && c >= AWARDS_FROM && c < AWARDS_UNTIL; };
+export async function awardsStep({ fetchImpl, headers, players, textOne, ledger, now, log }) {
+  if (!awardsDue(now())) return [];
+  const r = await fetchImpl(AWARDS_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
+  if (!r || r.status !== 200) return [`awards: the Worker answered ${r ? r.status : 'nothing'}`];
+  const { month, text, people = [] } = await r.json();
+  if (!text || !/^\d{4}-\d{2}$/.test(String(month))) return [];      // every board empty: nobody is texted
+  if (!players || !players.players) return [`awards: no players file at ${PLAYERS_FILE}`];
+  const slot = `awards-${month}`;
+  const onList = new Set(people.map(Number));
+  let sent = 0;
+  let tried = 0;
+  const problems = [];
+  for (const [id, info] of Object.entries(players.players)) {
+    const person = Number(id);
+    if (info.self || !onList.has(person)) continue;
+    const number = (info.phones || [])[0];
+    if (!number) continue;
+    const last = ledger.last(slot, person);
+    if (last && last.ok !== false) continue;                          // never twice to one person
+    if (tried >= AWARDS_PER_RUN || !awardsDue(now())) break;          // the rest go next run
+    tried++;
+    ledger.add({ at: new Date(now()).toISOString(), slot, person, state: 'sending' });
+    const res = await textOne(number, text);
+    ledger.add({ at: new Date(now()).toISOString(), slot, person, ok: res.ok, via: res.via || null });
+    if (res.ok === false) {
+      problems.push(`awards for ${month}: ${res.why || 'Messages did not send it'}`);
+      if (/permission/i.test(res.why || '')) break;                   // every other text would fail the same way
+    } else sent++;
+  }
+  if (sent) log(`padel-paid: awards for ${month}: ${sent} sent`);
+  return [...new Set(problems)];
+}
+
 export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now = Date.now, log = (l) => process.stdout.write(`${l}\n`),
   key = readKey(), players = readPlayers(), textOne = texted, ledger = makeLedger(), logDir = LOG_DIR,
   delivery = deliveryOf, sendSms = (number, text) => sendMessage(number, text, 'SMS'), whatsapp = readWhatsapp, save = saveLink,
-  emails = readEmails, emailLedger = makeEmailLedger(), setup = setupRun } = {}) {
+  emails = readEmails, emailLedger = makeEmailLedger(), setup = setupRun, awards = awardsStep } = {}) {
   if (!key) { log(`FAILED: padel-paid: no robot key at ${KEY_FILE}`); return 1; }
   const headers = { 'X-Robot-Key': key, 'Content-Type': 'application/json' };
   const problems = [];
@@ -641,6 +686,12 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
     problems.push(...await setup({ fetchImpl, headers, ab, players, whatsapp, save, now, log }));
   } catch (e) {
     problems.push(`setup check stopped: ${e.code || e.name}`);
+  }
+  // The monthly awards text (28 Nov 2026), before the paid list: a run with no booking still sends it.
+  try {
+    problems.push(...await awards({ fetchImpl, headers, players, textOne, ledger, now, log }));
+  } catch (e) {
+    problems.push(`awards stopped: ${e.code || e.name}`);
   }
   const get = await fetchImpl(PAID_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
   if (!get || get.status !== 200) { log(`FAILED: padel-paid: ${[...problems, `the Worker answered ${get ? get.status : 'nothing'}`].join('; ')}`); return 1; }

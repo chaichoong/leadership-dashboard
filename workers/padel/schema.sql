@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS matches (
   feedback_changes TEXT NOT NULL DEFAULT '{}',
   deleted_at TEXT,
   fingerprint TEXT NOT NULL,
-  session_id INTEGER                  -- a Kings and challengers game's session (sql-changes/0007)
+  session_id INTEGER,                 -- a Kings and challengers game's session (sql-changes/0007)
+  win_chance REAL                     -- the winners' chance by the levels at the time (sql-changes/0009)
 );
 CREATE INDEX IF NOT EXISTS matches_played_on ON matches (played_on);
 -- One score per match a day: the same pairs and games (either way round) cannot go in twice, even sent
