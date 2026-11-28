@@ -1283,7 +1283,8 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await openToday(page);
       await page.locator(`[data-md-tally-open="${SLOT()}|1"]`).click();
       await page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`).fill('6');
-      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 3, kings: [2, 1] })] } };          // a swap within the court: same five players
+      // A swap within the court, as the Worker sends it: Ann and Cat change places in every list, players included.
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 3, players: [3, 2, 1, 4, 5], kings: [3, 2], challengers: [1, 4] })] } };
       await page.locator('#check-now').click();
       await expect(page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`)).toHaveValue('6');
       store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 0, players: [1, 2, 3, 4, 6], queue: [6], points: { 1: 0, 2: 0, 3: 0, 4: 0, 6: 0 } })] } };   // new teams: Eve swapped out

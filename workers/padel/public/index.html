@@ -719,7 +719,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // court (another phone's change that leaves them as they are), gone when the line-up changes.
     const tk = slot + '|' + g.no;
     const typing = mdTally.get(tk);
-    const draft = canRun && !g.games && !g.tallied && typing && typing.players === g.players.join(',') ? typing : null;
+    const draft = canRun && !g.games && !g.tallied && typing && typing.players === lineUp(g.players) ? typing : null;
     let btns = '';
     const choose = (q, list, attr) => `<p>${q}</p><div class="md-btns">${list.map((id) => `<button type="button" class="btn small primary" data-${attr}="${esc(slot + '|' + g.no + '|' + id)}"${busy ? ' disabled' : ''}>${esc(fullName(id))}</button>`).join('')}
         <button type="button" class="btn small" data-md-cancel="1">Cancel</button></div>`;
@@ -747,6 +747,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       ${btns}
       <p class="md-tally">${g.tallied ? `Points typed in at the end: ${tally}.` : `Points (a point for every win as king): ${tally || 'none yet'}. ${esc(g.games)} game${g.games === 1 ? '' : 's'} played.`}</p></div>`;
   }
+  const lineUp = (ids) => [...ids].sort((x, y) => x - y).join(',');   // who is on a court, whatever order a swap left them in
   const mdGroup = (slot, no) => (((S.matchday || {})[slot] || {}).groups || []).find((g) => g.no === no);
   function mdSend(body, done) {
     return postAndApply('/api/matchday', { person_id: me, ...body }, done).then((ok) => {
@@ -1365,7 +1366,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       if (g) {
         const was = mdTally.get(t.dataset.mdTallyOpen);
         mdPick = null;
-        mdTally.set(t.dataset.mdTallyOpen, { players: g.players.join(','), points: was && was.players === g.players.join(',') ? was.points : {} });
+        mdTally.set(t.dataset.mdTallyOpen, { players: lineUp(g.players), points: was && was.players === lineUp(g.players) ? was.points : {} });
         keepFocus(renderGrid);
       }
     }
