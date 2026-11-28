@@ -2423,13 +2423,13 @@ describe('league boards (pure)', () => {
     { kind: 'kc', slot: '2026-10-31|19', state: { players: [5, 6, 7, 8, 9], games: 4, points: { 6: 9 } } },                     // last month
     { kind: 'match', slot: '2026-11-21|19', state: { players: [1, 2, 3, 4] } },
   ];
-  const booked = [
-    { slot: '2026-11-10|19', paid_at: 'x', players: '[1,2,3,4]' },
-    { slot: '2026-11-20|19', paid_at: 'x', players: '[1,5,6]' },
-    { slot: '2026-11-29|10', paid_at: 'x', players: '[1]' },                                                                  // after today
-    { slot: '2026-11-12|19', paid_at: null, players: null },                                                                   // not paid
+  const attendance = [
+    ...[1, 2, 3, 4].map((person_id) => ({ slot: '2026-11-10|19', person_id })),
+    ...[1, 5, 6].map((person_id) => ({ slot: '2026-11-20|19', person_id })),
+    { slot: '2026-11-29|10', person_id: 1 },                                                                                   // after today
+    { slot: '2026-10-29|19', person_id: 2 },                                                                                   // last month
   ];
-  const b = monthBoards({ matches, sessions, booked, month: '2026-11', today: '2026-11-28' });
+  const b = monthBoards({ matches, sessions, attendance, month: '2026-11', today: '2026-11-28' });
 
   it('climbers: level gained from this month\'s results, feedback included; nobody who went down; ties by who joined first', () => {
     expect(b.climbers).toEqual([{ id: 2, gain: 0.3 }, { id: 1, gain: 0.15 }, { id: 5, gain: 0.05 }, { id: 6, gain: 0.05 }]);
@@ -2443,17 +2443,18 @@ describe('league boards (pure)', () => {
   });
   it('giant killers: wins below an even chance, the least likely first; a score from before odds were kept never shows', () => {
     expect(b.giants).toEqual([{ on: '2026-11-10', win: [1, 2], lose: [3, 4], sets: [[6, 2], [6, 3]], chance: 0.24 }]);
-    expect(monthBoards({ matches: [match(8, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]])], sessions: [], booked: [], month: '2026-11', today: '2026-11-28' }).giants).toEqual([]);
+    expect(monthBoards({ matches: [match(8, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]])], sessions: [], attendance: [], month: '2026-11', today: '2026-11-28' }).giants).toEqual([]);
   });
   it('turned up most: paid bookings up to today; top five', () => {
     expect(b.turnedUp).toEqual([{ id: 1, sessions: 2 }, { id: 2, sessions: 1 }, { id: 3, sessions: 1 }, { id: 4, sessions: 1 }, { id: 5, sessions: 1 }]);
   });
   it('last month is its own month; an empty month has empty boards', () => {
-    const oct = monthBoards({ matches, sessions, booked, month: '2026-10', today: '2026-11-28' });
+    const oct = monthBoards({ matches, sessions, attendance, month: '2026-10', today: '2026-11-28' });
     expect(oct.climbers).toEqual([{ id: 1, gain: 0.3 }, { id: 2, gain: 0.3 }]);
     expect(oct.kings).toEqual([{ id: 6, points: 9, sessions: 1 }]);
     expect(oct.giants.map((g) => g.chance)).toEqual([0.1]);
-    expect(monthBoards({ matches: [], sessions: [], booked: [], month: '2026-12', today: '2026-12-01' })).toEqual({ month: '2026-12', climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+    expect(oct.turnedUp).toEqual([{ id: 2, sessions: 1 }]);
+    expect(monthBoards({ matches: [], sessions: [], attendance: [], month: '2026-12', today: '2026-12-01' })).toEqual({ month: '2026-12', climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
     expect(monthBefore('2026-01')).toBe('2025-12');
     expect(monthBefore('2026-12')).toBe('2026-11');
     expect(monthLabel('2026-11')).toBe('November 2026');
@@ -2470,7 +2471,7 @@ describe('league boards (pure)', () => {
       'Turned up most: Ann (2 sessions)',
       'All the boards: https://padel.runpreneur.org.uk',
     ]);
-    expect(awardsText(monthBoards({ matches: [], sessions: [], booked: [], month: '2026-12', today: '2026-12-01' }), String)).toBe('');
+    expect(awardsText(monthBoards({ matches: [], sessions: [], attendance: [], month: '2026-12', today: '2026-12-01' }), String)).toBe('');
   });
   it('a winning streak: match wins in a row up to today, newest first, ended by the latest loss', () => {
     const levels = [1, 2, 3, 4].map((id) => ({ id, level: 3, level_active_at: '2026-11-01', level_matches: 0 }));
@@ -2516,6 +2517,29 @@ describe('league boards on the live database shape (makeRepo SQL on SQLite)', ()
     const st = (await t.call('/api/state')).json;
     expect(st.levels.players.find((p) => p.id === ids[0]).streak).toBe(1);
     expect(st.levels.players.find((p) => p.id === ids[2]).streak).toBe(0);
+  });
+
+  it('turned up most survives the prune of old bookings; a change of players, a price taken off and an Undo all follow', async () => {
+    const SLOT1 = '2026-11-27|19';
+    const turned = async () => (await t.call('/api/boards')).json.months[0].turnedUp;
+    expect((await t.call('/api/booked', { slot: SLOT1, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 60 })).status).toBe(200);
+    expect(await turned()).toEqual([]);                                             // booked, not paid: nobody counted yet
+    expect((await t.call('/api/admin', { action: 'paid', slot: SLOT1, price: 40, players: [ids[0], ids[1], ids[2], ids[3]] }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[2], ids[3]]);
+    expect((await t.call('/api/admin', { action: 'paid', slot: SLOT1, price: 30, players: [ids[0], ids[1], ids[4]] }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[4]]);   // Change: Cy and Di out, Ed in
+    // The booking itself goes in the prune a week on; who played stays.
+    await t.repo.prune('2026-12-30');
+    expect(await t.repo.getBooked(SLOT1)).toBeNull();
+    t.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[4]]);
+    // A second booking, paid then Undone (removed): it never counts.
+    const SLOT2 = '2026-11-28|09';
+    await t.call('/api/booked', { slot: SLOT2, person_id: ids[0], venue: 'pdl', booked: true, start: '09:00', minutes: 60 });
+    await t.call('/api/admin', { action: 'paid', slot: SLOT2, price: 20, players: [ids[0], ids[1]] }, { admin: ADMIN });
+    expect((await turned()).find((r) => r.id === ids[0]).sessions).toBe(2);
+    expect((await t.call('/api/booked', { slot: SLOT2, booked: false }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).find((r) => r.id === ids[0]).sessions).toBe(1);
   });
 
   it('the robot\'s awards text: last month\'s winners, its key only; empty when last month had nothing', async () => {

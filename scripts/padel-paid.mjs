@@ -18,11 +18,13 @@
 //      total and who owes what before it counts as done.
 //   2. TEXTS: once that entry is done, one text from Kevin's own number (Messages: iMessage, or
 //      SMS when iMessage does not deliver) to each player except Kevin, with his or her own share.
-//   3. AWARDS (Kevin, 28 Nov 2026): on the 1st to the 3rd of a month, 10:00 to 20:00 London, one text
+//   3. AWARDS (Kevin, 28 Nov 2026): on the 8th to the 10th of a month, 10:00 to 20:00 London, one text
 //      from Kevin's number to each player on the app's list except Kevin, naming last month's league
-//      winners (the Worker writes the words). Nothing at all when every board was empty. Once per
-//      person per month, by the same ledger as the booking texts; a few per run, so the job never
-//      holds the queue.
+//      winners (the Worker writes the words). Not the 1st: a score can go in up to 6 days late and its
+//      feedback a day after that, so a month is final on the 8th. Nothing at all when every board was
+//      empty. Once per person per month, by the same ledger as the booking texts; a few per run, so the
+//      job never holds the queue. A text not confirmed is decided on a later run as the booking texts'
+//      are: delivered, or by SMS when Messages shows the iMessage failed.
 //
 // SAFETY, IN CODE
 // ---------------
@@ -67,7 +69,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK } from '../workers/padel/padel.js';
+import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, monthBefore } from '../workers/padel/padel.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PAID_URL = 'https://padel.runpreneur.org.uk/api/robot/paid';
@@ -91,7 +93,8 @@ export const SETUP_URL = 'https://padel.runpreneur.org.uk/api/robot/setup';
 export const AWARDS_URL = 'https://padel.runpreneur.org.uk/api/robot/awards';
 export const AWARDS_FROM = '10:00';                 // the awards text goes out between these London times...
 export const AWARDS_UNTIL = '20:00';
-export const AWARDS_LAST_DAY = 3;                   // ...on the 1st to the 3rd (a Mac asleep on the 1st catches up), never later
+export const AWARDS_FIRST_DAY = 8;                  // ...on the 8th, when last month is final (scores 6 days late, feedback a day more)...
+export const AWARDS_LAST_DAY = 10;                  // ...to the 10th (a Mac asleep on the 8th catches up), never later
 export const AWARDS_PER_RUN = 6;                    // each text waits up to DELIVERY_WAIT_MS: a few a run keeps the job short
 export const SETUP_FILE = join(LOG_DIR, 'setup.json');              // when the setup check last ran, and on which list
 export const SETUP_EVERY_MS = 20 * 3600 * 1000;     // the setup check runs once a day...
@@ -618,19 +621,42 @@ export function makeLedger(file = join(LOG_DIR, 'texts.jsonl')) {
 }
 
 // The monthly awards text (Kevin, 28 Nov 2026). Returns problems for the log, never names or numbers.
-export const awardsDue = (ms) => { const p = londonParts(ms); const c = `${p.hh}:${p.mm}`; return Number(p.date.slice(8, 10)) <= AWARDS_LAST_DAY && c >= AWARDS_FROM && c < AWARDS_UNTIL; };
-export async function awardsStep({ fetchImpl, headers, players, textOne, ledger, now, log }) {
-  if (!awardsDue(now())) return [];
-  const r = await fetchImpl(AWARDS_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
-  if (!r || r.status !== 200) return [`awards: the Worker answered ${r ? r.status : 'nothing'}`];
-  const { month, text, people = [] } = await r.json();
-  if (!text || !/^\d{4}-\d{2}$/.test(String(month))) return [];      // every board empty: nobody is texted
-  if (!players || !players.players) return [`awards: no players file at ${PLAYERS_FILE}`];
+const londonDay = (ms) => Number(londonParts(ms).date.slice(8, 10));
+export const awardsDue = (ms) => { const d = londonDay(ms); const c = clock(ms); return d >= AWARDS_FIRST_DAY && d <= AWARDS_LAST_DAY && c >= AWARDS_FROM && c < AWARDS_UNTIL; };
+export async function awardsStep({ fetchImpl, headers, players, textOne, ledger, now, log, delivery = deliveryOf, sendSms = (number, text) => sendMessage(number, text, 'SMS') }) {
+  const day = londonDay(now());
+  if (day < AWARDS_FIRST_DAY || day > AWARDS_LAST_DAY + 1 || !textHours(now())) return [];   // a follow-up may fall on the day after
+  const month = monthBefore(londonParts(now()).date.slice(0, 7));
   const slot = `awards-${month}`;
-  const onList = new Set(people.map(Number));
+  if (!players || !players.players) return [`awards: no players file at ${PLAYERS_FILE}`];
+  const problems = [];
+  const line = (person, extra) => ledger.add({ at: new Date(now()).toISOString(), slot, person, ...extra });
+  // First, each text an earlier run could not confirm, decided once as the booking texts' are.
+  let bySms = 0;
+  for (const [id, info] of Object.entries(players.players)) {
+    const person = Number(id);
+    const last = ledger.last(slot, person);
+    if (!last || last.ok !== null || !last.text) continue;
+    const number = ((info && info.phones) || [])[0];
+    const d = number && last.sentAt ? await delivery(number, Date.parse(last.sentAt) - 2000) : { known: false, readable: false };
+    if (d.known && d.delivered && !/did not answer/.test(last.via || '')) { line(person, { ok: true, via: 'iMessage (delivered)' }); continue; }
+    if (!(d.known && d.error)) { line(person, { ok: true, via: 'iMessage (not confirmed)' }); continue; }
+    line(person, { state: 'sending', via: 'SMS' });
+    const r = await sendSms(number, last.text);
+    line(person, { ok: r.code === 0, via: 'SMS (the iMessage failed; not confirmed)' });
+    if (r.code === 0) bySms++; else problems.push(`awards for ${month}: Messages refused the SMS too`);
+  }
+  if (bySms) log(`padel-paid: awards for ${month}: ${bySms} sent again by SMS`);
+  // Then the texts not sent yet, only inside the awards days and hours.
+  if (!awardsDue(now())) return [...new Set(problems)];
+  const r = await fetchImpl(AWARDS_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
+  if (!r || r.status !== 200) return [...new Set([...problems, `awards: the Worker answered ${r ? r.status : 'nothing'}`])];
+  const reply = await r.json();
+  if (reply.month !== month) return [...new Set([...problems, `awards: the Worker named ${reply.month}, not ${month}`])];
+  if (!reply.text) return [...new Set(problems)];                   // every board empty: nobody is texted
+  const onList = new Set((reply.people || []).map(Number));
   let sent = 0;
   let tried = 0;
-  const problems = [];
   for (const [id, info] of Object.entries(players.players)) {
     const person = Number(id);
     if (info.self || !onList.has(person)) continue;
@@ -640,9 +666,11 @@ export async function awardsStep({ fetchImpl, headers, players, textOne, ledger,
     if (last && last.ok !== false) continue;                          // never twice to one person
     if (tried >= AWARDS_PER_RUN || !awardsDue(now())) break;          // the rest go next run
     tried++;
-    ledger.add({ at: new Date(now()).toISOString(), slot, person, state: 'sending' });
-    const res = await textOne(number, text);
-    ledger.add({ at: new Date(now()).toISOString(), slot, person, ok: res.ok, via: res.via || null });
+    const sentAt = new Date(now()).toISOString();
+    line(person, { state: 'sending' });
+    const res = await textOne(number, reply.text);
+    // An unsure line keeps the words and the moment it went, for the follow-up above on a later run.
+    line(person, { ok: res.ok, via: res.via || null, ...(res.ok === null ? { text: reply.text, sentAt } : {}) });
     if (res.ok === false) {
       problems.push(`awards for ${month}: ${res.why || 'Messages did not send it'}`);
       if (/permission/i.test(res.why || '')) break;                   // every other text would fail the same way
@@ -689,7 +717,7 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
   }
   // The monthly awards text (28 Nov 2026), before the paid list: a run with no booking still sends it.
   try {
-    problems.push(...await awards({ fetchImpl, headers, players, textOne, ledger, now, log }));
+    problems.push(...await awards({ fetchImpl, headers, players, textOne, ledger, now, log, delivery, sendSms }));
   } catch (e) {
     problems.push(`awards stopped: ${e.code || e.name}`);
   }

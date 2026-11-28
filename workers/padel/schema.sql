@@ -133,3 +133,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   token TEXT,
   UNIQUE (slot, group_no)
 );
+
+-- Who was on each paid booking (sql-changes/0009, 28 Nov 2026), for the Turned up most board. Written with
+-- every paid save from the booking's own players; the nightly prune of old bookings never touches it.
+CREATE TABLE IF NOT EXISTS attendance (
+  slot TEXT NOT NULL,
+  person_id INTEGER NOT NULL,
+  PRIMARY KEY (slot, person_id)
+);

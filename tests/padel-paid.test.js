@@ -1477,35 +1477,71 @@ describe('the robot carries out each booking email once', () => {
   });
 });
 
-// Kevin, 28 Nov 2026: "Awards text on the 1st": last month's league winners, once to each player.
+// Kevin, 28 Nov 2026: "Awards text on the 1st": last month's league winners, once to each player. Sent from the
+// 8th instead (code review, 28 Nov 2026): a score can go in 6 days late and its feedback a day after, so the month is final then.
 describe('the monthly awards text', () => {
   const TEXT = 'Padel awards, November 2026\nClimber of the month: Test Bob (+0.30)\nAll the boards: https://padel.runpreneur.org.uk';
-  const DEC1 = Date.parse('2026-12-01T10:30:00Z');                    // 10:30 London (GMT), the 1st
+  const DEC1 = Date.parse('2026-12-08T10:30:00Z');                    // 10:30 London (GMT), the 8th
   const awardsWorker = (reply = { ok: true, month: '2026-11', text: TEXT, people: [1, 2, 3, 4] }, status = 200) => {
     const calls = [];
     const fetchImpl = async (url, init = {}) => { calls.push({ url, key: (init.headers || {})['X-Robot-Key'] }); return new Response(JSON.stringify(reply), { status }); };
     return { fetchImpl, calls };
   };
-  const step = (w, { now = DEC1, players = PLAYERS, ledger = makeLedger(join(tmp(), 'texts.jsonl')), ok = () => ({ ok: true, via: 'iMessage' }) } = {}) => {
+  const step = (w, { now = DEC1, players = PLAYERS, ledger = makeLedger(join(tmp(), 'texts.jsonl')), ok = () => ({ ok: true, via: 'iMessage' }), delivery = async () => ({ known: false, readable: false }), smsCode = 0 } = {}) => {
     const sent = [];
+    const sms = [];
     const lines = [];
     const run = () => awardsStep({ fetchImpl: w.fetchImpl, headers: { 'X-Robot-Key': 'robot-key-test' }, players, ledger, now: () => now, log: (l) => lines.push(l),
-      textOne: async (number, text) => { sent.push({ number, text }); return ok(number); } });
-    return { run, sent, lines, ledger };
+      textOne: async (number, text) => { sent.push({ number, text }); return ok(number); },
+      delivery, sendSms: async (number, text) => { sms.push({ number, text }); return { code: smsCode }; } });
+    return { run, sent, sms, lines, ledger };
   };
 
-  it('goes on the 1st to the 3rd, 10:00 to 20:00 London only', () => {
+  it('goes on the 8th to the 10th, 10:00 to 20:00 London only: never on the 1st, when last month can still change', () => {
     expect(awardsDue(DEC1)).toBe(true);
-    expect(awardsDue(Date.parse('2026-12-03T19:59:00Z'))).toBe(true);
-    expect(awardsDue(Date.parse('2026-12-04T12:00:00Z'))).toBe(false);
-    expect(awardsDue(Date.parse('2026-12-01T09:59:00Z'))).toBe(false);
-    expect(awardsDue(Date.parse('2026-12-01T20:00:00Z'))).toBe(false);
-    expect(awardsDue(Date.parse('2026-07-01T09:30:00Z'))).toBe(true);                   // 10:30 London in summer time
+    expect(awardsDue(Date.parse('2026-12-10T19:59:00Z'))).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-01T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-07T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-11T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T09:59:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T20:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-07-08T09:30:00Z'))).toBe(true);                   // 10:30 London in summer time
   });
-  it('outside those hours the Worker is not even asked', async () => {
+  it('outside those days and hours the Worker is not even asked', async () => {
     const w = awardsWorker();
-    expect(await step(w, { now: Date.parse('2026-12-04T12:00:00Z') }).run()).toEqual([]);
+    expect(await step(w, { now: Date.parse('2026-12-01T12:00:00Z') }).run()).toEqual([]);
+    expect(await step(w, { now: Date.parse('2026-12-08T09:00:00Z') }).run()).toEqual([]);
     expect(w.calls).toEqual([]);
+  });
+  it('a Worker naming another month than this robot\'s last month sends nothing', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-10', text: TEXT, people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual(['awards: the Worker named 2026-10, not 2026-11']);
+    expect(s.sent).toEqual([]);
+  });
+  it('a text not confirmed is decided on a later run: delivered, or by SMS when the iMessage failed, never a third time', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    expect(s.sent).toHaveLength(3);
+    const failed = (n) => n.endsWith('03');
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, delivery: async (n) => (failed(n) ? { known: true, readable: true, error: 22 } : { known: true, readable: true, delivered: true }) });
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);                                                    // nobody gets the iMessage again
+    expect(next.sms).toEqual([{ number: '+447700900003', text: TEXT }]);
+    expect(next.lines).toEqual(['padel-paid: awards for 2026-11: 1 sent again by SMS']);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
+  });
+  it('the follow-up still runs on the day after the last awards day, inside the text hours', async () => {
+    const w = awardsWorker();
+    const s = step(w, { now: Date.parse('2026-12-10T19:50:00Z'), ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: Date.parse('2026-12-11T08:00:00Z'), delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await next.run();
+    expect(next.sms).toHaveLength(3);
+    expect(w.calls).toHaveLength(1);                                                  // the day after: no new texts, so no Worker read
   });
   it('one text each to the players on the list with a mobile, never Kevin, never twice', async () => {
     const w = awardsWorker();
@@ -1537,7 +1573,7 @@ describe('the monthly awards text', () => {
     expect(next.sent).toHaveLength(ids.length - AWARDS_PER_RUN);
     expect(new Set([...s.sent, ...next.sent].map((x) => x.number)).size).toBe(ids.length);
   });
-  it('a text Messages refused goes again next run; one not confirmed never does', async () => {
+  it('a text Messages refused goes again next run; one not confirmed is never sent as a new iMessage', async () => {
     const w = awardsWorker();
     const s = step(w, { ok: (n) => (n.endsWith('02') ? { ok: false, why: 'Messages refused both iMessage and SMS' } : n.endsWith('03') ? { ok: null, via: 'iMessage (not yet delivered)' } : { ok: true, via: 'iMessage' }) });
     expect(await s.run()).toEqual(['awards for 2026-11: Messages refused both iMessage and SMS']);

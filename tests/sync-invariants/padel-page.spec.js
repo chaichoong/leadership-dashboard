@@ -1362,7 +1362,21 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await page.locator('#score-form button[type="submit"]').click();
       await expect.poll(() => store.scoreBodies.length).toBe(1);
       await expect.poll(() => store.boardsCalls).toBe(2);
+      // A refresh that fails keeps the boards shown and says they are from earlier.
       await page.route('**/api/boards', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Boards are down' }) }));
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('1');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('1');
+      page.once('dialog', (d) => d.accept());                                        // the same four again today: the page asks first
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(2);
+      await expect(page.locator('#boards')).toContainText("Couldn't refresh the boards: Boards are down These are from earlier.");
+      await expect(page.locator('#boards')).toContainText('November 2026, so far.');
       await page.reload();
       await expect(page.locator('#boards')).toHaveText("Couldn't load the boards: Boards are down");
     });

@@ -625,12 +625,13 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   function renderBoards() {
     for (const b of document.querySelectorAll('[data-board-month]')) b.setAttribute('aria-pressed', String(Number(b.dataset.boardMonth) === boardMonth));
     if (!B) { $('boards').innerHTML = `<p class="note">${esc(boardsWhy || 'Loading the boards...')}</p>`; $('board-winners').hidden = true; return; }
+    const stale = boardsWhy ? `<p class="note">${esc(boardsWhy.replace("Couldn't load", "Couldn't refresh"))} These are from earlier.</p>` : '';
     const [now, last] = B.months;
     const lead = BOARDS.filter((d) => (last[d.key] || []).length).map((d) => d.win(last[d.key][0]));
     $('board-winners').hidden = !lead.length;
     $('board-winners').innerHTML = lead.length ? `<strong>${esc(monthName(last.month))} winners:</strong> ${lead.join(', ')}.` : '';
     const m = boardMonth ? last : now;
-    $('boards').innerHTML = `<p class="note">${esc(monthName(m.month))}${boardMonth ? '' : ', so far'}.</p>` + BOARDS.map((d) => `<div><h3>${esc(d.title)}</h3><ol>${(m[d.key] || []).length
+    $('boards').innerHTML = stale + `<p class="note">${esc(monthName(m.month))}${boardMonth ? '' : ', so far'}.</p>` + BOARDS.map((d) => `<div><h3>${esc(d.title)}</h3><ol>${(m[d.key] || []).length
       ? m[d.key].map((r) => `<li>${d.row(r)}</li>`).join('') : '<li class="empty">Nobody yet.</li>'}</ol></div>`).join('');
   }
   async function loadBoards() {
@@ -1319,7 +1320,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       if (r.data && r.data.days) applyNewest(r); else await load();
       if (done) toast(done);
       // A result moves the boards: read them again (they are not part of the state the page polls).
-      if (['/api/score', '/api/feedback', '/api/matchday'].includes(path) || (path === '/api/admin' && body.action === 'score-delete')) loadBoards();
+      if (['/api/score', '/api/feedback', '/api/matchday', '/api/booked'].includes(path) || (path === '/api/admin' && ['score-delete', 'paid'].includes(body.action))) loadBoards();
       return true;
     } catch (e) {
       toast(e.message);
@@ -1574,6 +1575,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (document.visibilityState === 'hidden') { sendNow(); return; }
     if (!S) return;
     if (hasPending()) { saveTry = 0; save(); } else if (!saving()) load();
+    loadBoards();                                // a page kept open (overnight, into a new month) shows today's boards
   });
   window.addEventListener('pagehide', sendNow);
 

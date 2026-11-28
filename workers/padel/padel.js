@@ -1076,12 +1076,12 @@ export function tallyChanges(points, level) {
 
 // ── League boards (Kevin, 28 Nov 2026: "make it a bit more of a competitive social experience") ──
 // One calendar month (London dates), up to today. Every board is read from what the app already holds:
-// the scores, the Kings and challengers courts, and who was on each paid booking.
+// the scores, the Kings and challengers courts, and who was on each paid booking (attendance).
 export const BOARD_TOP = 5;
 export const GIANT_TOP = 3;
 export const STREAK_BADGE = 3;          // a "3 in a row" badge in the Levels table from this many match wins
 export const monthBefore = (month) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
-export function monthBoards({ matches, sessions, booked, month, today }) {
+export function monthBoards({ matches, sessions, attendance, month, today }) {
   const inMonth = (date) => !!date && date.slice(0, 7) === month && date <= today;
   const add = (map, k, n = 1) => map.set(k, (map.get(k) || 0) + n);
   const rank = (map, key) => [...map].sort((x, y) => y[1] - x[1] || (typeof x[0] === 'number' ? x[0] - y[0] : String(x[0]).localeCompare(String(y[0])))).map(key);
@@ -1118,9 +1118,10 @@ export function monthBoards({ matches, sessions, booked, month, today }) {
   const partners = [...pairWon].sort((x, y) => y[1] - x[1] || pairPlayed.get(x[0]) - pairPlayed.get(y[0]) || x[0].localeCompare(y[0]))
     .map(([k, n]) => ({ ids: k.split('-').map(Number), won: n, played: pairPlayed.get(k) }));
   const giants = upsets.sort((x, y) => x.chance - y.chance || (x.on === y.on ? y.id - x.id : x.on < y.on ? 1 : -1)).map(({ id, ...u }) => u);
-  // Turned up most: the paid bookings each player was on.
+  // Turned up most: the paid bookings each player was on (the attendance table, which the nightly prune
+  // of old bookings never touches).
   const came = new Map();
-  for (const b of booked) if (b.paid_at && inMonth(String(b.slot).slice(0, 10))) for (const id of parseIds(b.players)) add(came, id);
+  for (const a of attendance) if (inMonth(String(a.slot).slice(0, 10))) add(came, a.person_id);
   const turnedUp = rank(came, ([id, n]) => ({ id, sessions: n }));
   return { month, climbers: climbers.slice(0, BOARD_TOP), kings: kings.slice(0, BOARD_TOP), wins: wins.slice(0, BOARD_TOP), partners: partners.slice(0, BOARD_TOP), giants: giants.slice(0, GIANT_TOP), turnedUp: turnedUp.slice(0, BOARD_TOP) };
 }
@@ -1172,6 +1173,15 @@ const toSession = (r) => ({ id: r.id, slot: r.slot, no: r.group_no, kind: r.kind
 // Booked and paid, or a change to it: only while the robot has not started on Splitwise (or it failed).
 const SET_PAID_SQL = `UPDATE booked SET price_pence = ?2, players = ?3, paid_at = ?4, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
   texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ?1 AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`;
+// Who was on each paid booking, kept apart from the booked table (which prune empties after a week) for the
+// Turned up most board (28 Nov 2026). Rewritten from the booking's own players in the same transaction as
+// any paid write, and only if that write took: the booking's paid_at is then this write's own moment.
+const ATTEND_SYNC = [
+  'DELETE FROM attendance WHERE slot = ?1 AND (SELECT paid_at FROM booked WHERE slot = ?1) = ?2',
+  'INSERT OR IGNORE INTO attendance (slot, person_id) SELECT ?1, value FROM json_each((SELECT players FROM booked WHERE slot = ?1)) WHERE (SELECT paid_at FROM booked WHERE slot = ?1) = ?2',
+];
+// After a price comes off or a booking is removed: its attendance goes too, if the booking is no longer paid.
+const ATTEND_CLEAR = 'DELETE FROM attendance WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM booked WHERE slot = ?1 AND paid_at IS NOT NULL)';
 // A booking, or a change to it. A detail left out keeps its stored value; a paid booking changes only by
 // Kevin's phone, and only before the robot starts on Splitwise.
 const SET_BOOKED_SQL = `INSERT INTO booked (slot, person_id, venue, start, minutes, courts, created_at) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 1), ?7)
@@ -1233,12 +1243,18 @@ export function makeRepo(db) {
     // Booked and paid, or a change to it: only while the robot has not started on Splitwise (or it
     // failed), so a price or player change can never race an entry already made.
     async setPaid(slot, pricePence, players, nowIso) {
-      const r = await db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso).run();
+      const [r] = await db.batch([
+        db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     async clearPaid(slot) {
-      const r = await db.prepare(`UPDATE booked SET price_pence = NULL, players = NULL, paid_at = NULL, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
-        texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ? AND paid_at IS NOT NULL AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`).bind(slot).run();
+      const [r] = await db.batch([
+        db.prepare(`UPDATE booked SET price_pence = NULL, players = NULL, paid_at = NULL, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
+          texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ? AND paid_at IS NOT NULL AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`).bind(slot),
+        db.prepare(ATTEND_CLEAR).bind(slot),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     // The robot's steps: claimed from nothing, then done or failed from claimed; Retry clears a failed one.
@@ -1394,6 +1410,7 @@ export function makeRepo(db) {
       const [a, b] = await db.batch([
         db.prepare(SET_BOOKED_SQL).bind(...bookedArgs(slot, personId, venue, nowIso, details, true)),
         db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
       ]);
       return (a.meta?.changes || 0) === 1 && (b.meta?.changes || 0) === 1;
     },
@@ -1406,9 +1423,12 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async payFromEmail(slot, venue, pricePence, players, nowIso) {
-      const r = await db.prepare(`UPDATE booked SET price_pence = ?3, players = ?4, paid_at = ?5 WHERE slot = ?1 AND venue = ?2 AND paid_at IS NULL
-        AND start IS NOT NULL AND minutes IS NOT NULL AND splitwise_state IS NULL AND texts_state IS NULL`)
-        .bind(slot, venue, pricePence, JSON.stringify(players), nowIso).run();
+      const [r] = await db.batch([
+        db.prepare(`UPDATE booked SET price_pence = ?3, players = ?4, paid_at = ?5 WHERE slot = ?1 AND venue = ?2 AND paid_at IS NULL
+          AND start IS NOT NULL AND minutes IS NOT NULL AND splitwise_state IS NULL AND texts_state IS NULL`)
+          .bind(slot, venue, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     // "Booked 2nd court": the court count alone, which the robot never reads, so anyone may set it.
@@ -1417,9 +1437,15 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async clearBooked(slot, admin = false) {
-      const r = await db.prepare(`DELETE FROM booked WHERE slot = ?1 AND (paid_at IS NULL OR (?2 = 1 AND COALESCE(splitwise_state, '') IN ('', 'failed')))`)
-        .bind(slot, admin ? 1 : 0).run();
+      const [r] = await db.batch([
+        db.prepare(`DELETE FROM booked WHERE slot = ?1 AND (paid_at IS NULL OR (?2 = 1 AND COALESCE(splitwise_state, '') IN ('', 'failed')))`).bind(slot, admin ? 1 : 0),
+        db.prepare(ATTEND_CLEAR).bind(slot),
+      ]);
       return (r.meta?.changes || 0) === 1;
+    },
+    async listAttendance(fromDate) {
+      const r = await db.prepare('SELECT slot, person_id FROM attendance WHERE slot >= ? ORDER BY slot, person_id').bind(fromDate).all();
+      return r.results || [];
     },
     // The slots whose DM is done, under way, or given up: every row. A claimed row is final.
     async alertSlots(fromDate) {
@@ -2219,8 +2245,8 @@ async function loadBoards(repo, today) {
   const month = today.slice(0, 7);
   const prev = monthBefore(month);
   const from = `${prev}-01`;
-  const [matches, sessions, booked] = await Promise.all([repo.listMatches(from), repo.listSessionsFrom(from), repo.listBooked(from)]);
-  return [month, prev].map((m) => monthBoards({ matches, sessions, booked, month: m, today }));
+  const [matches, sessions, attendance] = await Promise.all([repo.listMatches(from), repo.listSessionsFrom(from), repo.listAttendance(from)]);
+  return [month, prev].map((m) => monthBoards({ matches, sessions, attendance, month: m, today }));
 }
 async function handleRobotAwards(request, env, repo, nowMs) {
   if (!keyOk(request.headers.get('X-Robot-Key'), env.ROBOT_KEY)) return fail('Robot key needed', 401);
