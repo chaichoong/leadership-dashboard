@@ -238,15 +238,16 @@ gate, Kevin's surfaces and the clocks fit together. The CEO, every head, every w
 ## Deployment
 
 The git repo IS the source of truth. Edit files directly here.
-- Live URL: https://app.operationsdirector.co.uk/ (GitHub Pages custom domain since 8 Sep 2026; the old https://chaichoong.github.io/leadership-dashboard/ redirects)
-- Every push or merge that lands on origin/main auto-deploys in 2-3 minutes
+- Live URL: https://app.operationsdirector.co.uk/
+- **Served by Cloudflare since 28 Nov 2026, not GitHub Pages.** GitHub flagged the chaichoong account after a forced password reset, which hides it from the public and stopped every Pages site and build (the old chaichoong.github.io address is 404). Kevin approved a stand-in: the Cloudflare Worker `od-app` serves main on the route `app.operationsdirector.co.uk/*`, and the launchd job `od-app-mirror` (`scripts/od-app-mirror.sh`, every 5 minutes) redeploys when origin/main moves. Write-up: `docs/incident-lessons.md`
+- Every push or merge that lands on origin/main goes live within about 5 minutes
 - Push promptly after committing
 
 ### Confirm the deploy is live
 
 After every push or merge that lands on origin/main:
 1. Push or merge the code
-2. Poll the GitHub Pages deployment until it completes (use the poll in memory `reference_deploy_poll.md`, Pages workflow 253912194, or `gh run watch`)
+2. Wait until `~/knowledge-os/logs/od-app-mirror/last-deployed-sha` holds your merge commit or a later main that contains it (`git merge-base --is-ancestor <yours> <recorded>` exits 0; a second merge inside 5 minutes means the file never holds yours exactly) (its line in `~/knowledge-os/logs/job-status.jsonl` says `"ok": true`), then curl a changed file from the live URL and compare it with `git show origin/main:<file>`. While the account is flagged, the GitHub Pages workflow 253912194 and memory `reference_deploy_poll.md` never fire: do not wait on them
 3. Only THEN tell the user the work is done and the changes are live
 
 Never say "done" after pushing and leave the user waiting. The task is not complete until the deploy is confirmed live. If the deploy takes longer than expected, keep the user informed with a short status update.
