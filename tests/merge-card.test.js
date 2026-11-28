@@ -546,12 +546,18 @@ open(ma.MIRROR_STATE, "w").write("eee111\\n")
 out["other"] = ma.deploy_state("abc123def4567890", wait=0)
 open(ma.MIRROR_STATE, "w").write("")
 out["empty"] = ma.deploy_state("abc123def4567890", wait=0)
+# A Pages run still decides first: a failed run stays failed even with a matching record (review of PR 1033).
+ma.sh = sh
+GH["deploy"] = "failure"
+open(ma.MIRROR_STATE, "w").write("abc123def4567890\\n")
+out["pagesFirst"] = ma.deploy_state("abc123def4567890", wait=0)
 print(json.dumps(out))`, tmpd());
     expect(r.none).toBe('not confirmed in 0 minutes');
     expect(r.same).toBe('live (Cloudflare stand-in)');
     expect(r.later).toBe('live (Cloudflare stand-in)');   // a later main that contains the merge
     expect(r.other).toBe('not confirmed in 0 minutes');   // a deployed commit that does not contain it
     expect(r.empty).toBe('not confirmed in 0 minutes');
+    expect(r.pagesFirst).toBe('failed (failure)');
   });
 
   it('a PR number that does not exist is written on the card, the card is NOT sent back (the robot retries), and merge-pr.py never runs', () => {

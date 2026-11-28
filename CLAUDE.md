@@ -247,7 +247,7 @@ The git repo IS the source of truth. Edit files directly here.
 
 After every push or merge that lands on origin/main:
 1. Push or merge the code
-2. Wait until `~/knowledge-os/logs/od-app-mirror/last-deployed-sha` holds the new origin/main commit (its line in `~/knowledge-os/logs/job-status.jsonl` says `"ok": true`), then curl a changed file from the live URL and compare it with `git show origin/main:<file>`. While the account is flagged, the GitHub Pages workflow 253912194 and memory `reference_deploy_poll.md` never fire: do not wait on them
+2. Wait until `~/knowledge-os/logs/od-app-mirror/last-deployed-sha` holds your merge commit or a later main that contains it (`git merge-base --is-ancestor <yours> <recorded>` exits 0; a second merge inside 5 minutes means the file never holds yours exactly) (its line in `~/knowledge-os/logs/job-status.jsonl` says `"ok": true`), then curl a changed file from the live URL and compare it with `git show origin/main:<file>`. While the account is flagged, the GitHub Pages workflow 253912194 and memory `reference_deploy_poll.md` never fire: do not wait on them
 3. Only THEN tell the user the work is done and the changes are live
 
 Never say "done" after pushing and leave the user waiting. The task is not complete until the deploy is confirmed live. If the deploy takes longer than expected, keep the user informed with a short status update.
