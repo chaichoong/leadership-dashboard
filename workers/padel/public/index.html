@@ -170,10 +170,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .scores { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .scores > li { padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); }
 .scores .won { font-weight: var(--fw-semibold); }
-.score-form, .level-form { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
-.level-form select, .level-form input { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
-.level-step-text { font-size: var(--fs-sm); color: var(--text-secondary); margin: 0; }
-.score-form select, .level-form select, .level-form input, .score-form .sets input, .fb select, .people .lvl-in { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
+.score-form { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
+.score-form select, .score-form .sets input, .fb select, .people .lvl-in { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
 .score-form .pair { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
 .score-form .pair select { flex: 1 1 40%; min-width: 0; }
 .score-form .sets { display: flex; gap: var(--space-3); flex-wrap: wrap; }
@@ -348,7 +346,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const paidDismissed = new Set();            // booked hours whose price box Kevin closed on this visit, so it does not open itself again
   const peopleDraft = new Map();              // real names typed on the People screen and not saved yet, by person id
   let scoreForm = null;                       // { key, on, a: [id, id], b: [id, id], sets: [[a, b] x3 as typed], friendly } while Add a score is open
-  let levelDraft = null;                      // { step, exact } as picked in Your level and not saved yet
   const fbDraft = new Map();                  // feedback picked and not sent yet: "scoreId|aboutId" -> higher | expected | lower
   const levelDrafts = new Map();              // levels typed on the People screen and not saved yet, by person id
   let mdPick = null;                          // { slot, group, winner } after "Kings won" / "Challengers won", until who lost the last point is tapped
@@ -453,7 +450,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!el || el === document.body || !el.dataset) return null;
     if (el.dataset.bookSlot) return '[data-book-slot="' + CSS.escape(el.dataset.bookSlot) + '"][data-book-venue="' + CSS.escape(el.dataset.bookVenue || '') + '"]';
     for (const k of ['slot', 'day', 'venue', 'person', 'goto', 'unbook', 'mark', 'bookSecond', 'bookCancel', 'bookField', 'bookPlayer', 'bookPrice', 'paidOpen', 'paidPlayer', 'paidPrice', 'retry', 'rename', 'realName',
-      'sf', 'fb', 'levelId', 'levelField', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
+      'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
       'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB']) {
       if (el.dataset[k]) return '[data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) + '="' + CSS.escape(el.dataset[k]) + '"]';
     }
@@ -573,26 +570,16 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   }
   const newKey = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
 
-  // Your level: pick a Playtomic step (or your exact Playtomic level) until a score has moved it.
+  // Your level (Kevin, 28 Nov 2026): everyone starts at 2.5 and nobody picks their own, so nobody can
+  // low-ball it; results move it, and Kevin's phone can change it. Shown with its Playtomic band.
+  const START_LEVEL = 2.5;
+  const stepFor = (x) => [...LEVEL_STEPS].reverse().find(([v]) => x >= v) || LEVEL_STEPS[0];
   function renderLevel() {
-    const mine = levelOf(me) || { level: null, matches: 0, reliability: 0 };
-    const box = $('level-body');
-    if (mine.matches > 0) {
-      box.innerHTML = `<p><strong>${esc(lvlText(mine.level))}</strong> <small>${esc(mine.matches)} rated score${mine.matches === 1 ? '' : 's'}, reliability ${esc(mine.reliability)}%</small></p>
-        <p class="note">Your level moves with your scores now. Kevin can change it if it is wrong.</p>`;
-      return;
-    }
-    const d = levelDraft || { step: mine.level != null && LEVEL_STEPS.some(([v]) => v === mine.level) ? String(mine.level) : '', exact: mine.level != null && !LEVEL_STEPS.some(([v]) => v === mine.level) ? String(mine.level) : '' };
-    const opts = LEVEL_STEPS.map(([v, band, text]) => `<option value="${v}"${String(v) === d.step ? ' selected' : ''}>${esc(v.toFixed(1) + ' ' + band + ': ' + text)}</option>`).join('');
-    box.innerHTML = `${mine.level != null ? `<p>Your level: <strong>${esc(lvlText(mine.level))}</strong>. You can change it until a score moves it.</p>` : '<p class="note">Pick where you start. Your level then moves with your scores.</p>'}
-      <form class="level-form" id="level-form">
-        <label for="level-step">Playtomic level (<a href="${PLAYTOMIC_CHART}" target="_blank" rel="noopener">Playtomic's own chart</a>)</label>
-        <select id="level-step" data-level-field="step"><option value="">Choose a level</option>${opts}</select>
-        <p class="level-step-text" id="level-step-text">${esc((LEVEL_STEPS.find(([v]) => String(v) === d.step) || [null, '', ''])[2])}</p>
-        <label for="level-exact">or your exact Playtomic level, if you have one</label>
-        <input id="level-exact" data-level-field="exact" inputmode="decimal" placeholder="for example 2.37" value="${esc(d.exact)}">
-        <button type="submit" class="btn primary"${busy ? ' disabled' : ''}>Save my level</button>
-      </form>`;
+    const mine = levelOf(me) || { level: START_LEVEL, matches: 0, reliability: 0 };
+    const level = mine.level == null ? START_LEVEL : mine.level;
+    const [, band, text] = stepFor(level);
+    $('level-body').innerHTML = `<p><strong>${esc(lvlText(level))}</strong> <small>${esc(band)}: ${esc(text)}</small></p>
+      <p class="note">Everyone starts at ${START_LEVEL.toFixed(1)}, the bottom of Playtomic's Intermediate band (<a href="${PLAYTOMIC_CHART}" target="_blank" rel="noopener">Playtomic's chart</a>). Your level moves with your scores${mine.matches ? `: ${esc(mine.matches)} so far, reliability ${esc(mine.reliability)}%` : ''}. Kevin can change it if it is wrong.</p>`;
   }
 
   // The league table: everyone with a level, highest first; who has none yet, below it.
@@ -673,16 +660,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     f.sent = true;                                    // an edit after this gets a new id, so a changed score is never taken as this one
     const ok = await postAndApply('/api/score', { key: f.key, entered_by: me, played_on: f.on, team_a: f.a, team_b: f.b, sets, rated: !f.friendly }, f.friendly ? 'Score saved.' : 'Score saved: levels updated.');
     if (ok) { scoreForm = null; keepFocus(renderScores); }
-  }
-  async function saveLevel(ev) {
-    ev.preventDefault();
-    const d = levelDraft || { step: $('level-step').value, exact: $('level-exact').value };
-    // The box changed last wins: picking a step after an exact level was shown sends the step.
-    const order = d.last === 'step' ? [d.step, d.exact] : [d.exact, d.step];
-    const raw = order.map((x) => String(x || '').trim()).find(Boolean) || '';
-    if (!raw) { toast('Choose a level first.'); return; }
-    const ok = await postAndApply('/api/level', { person_id: me, level: raw }, 'Level saved.');
-    if (ok) levelDraft = null;
   }
   function sendFeedback(scoreId) {
     const sc = ((S.levels && S.levels.scores) || []).find((x) => x.id === scoreId);
@@ -1127,7 +1104,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   function setBusy(on) {
     busy = on;
-    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,#level-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score]')) b.disabled = on;
+    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score]')) b.disabled = on;
   }
 
   // A tap decides from what is SHOWN. Untick a shown tick: cancel its pending add if that hour is
@@ -1237,7 +1214,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     render();
   }
   // Someone else on this phone never sees, or saves, the last person's score, level or feedback.
-  function clearLevelDrafts() { scoreForm = null; levelDraft = null; fbDraft.clear(); }
+  function clearLevelDrafts() { scoreForm = null; fbDraft.clear(); }
 
   async function addName(ev) {
     ev.preventDefault();
@@ -1402,7 +1379,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   $('add-form').addEventListener('submit', addName);
   document.addEventListener('submit', (ev) => {
     if (ev.target.id === 'score-form') saveScore(ev);
-    else if (ev.target.id === 'level-form') saveLevel(ev);
   });
   // The Booked picker: Save sends the booking with its details; a change of venue or start redraws the "(free)" hints.
   document.addEventListener('submit', (ev) => {
@@ -1439,8 +1415,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   function keepDraft(el) {
     const ds = el.dataset || {};
     if (ds.levelId) levelDrafts.set(Number(ds.levelId), el.value);
-    if (ds.levelField) { levelDraft = levelDraft || { step: $('level-step').value, exact: $('level-exact').value }; levelDraft[ds.levelField] = el.value; levelDraft.last = ds.levelField; }
-    if (ds.levelField === 'step' && $('level-step-text')) $('level-step-text').textContent = (LEVEL_STEPS.find(([v]) => String(v) === el.value) || [null, '', ''])[2];
     if (ds.fb) fbDraft.set(ds.fb, el.value);
     if (ds.mdSwapA || ds.mdSwapB) { const slot = ds.mdSwapA || ds.mdSwapB; const d = mdSwap.get(slot) || {}; d[ds.mdSwapA ? 'a' : 'b'] = el.value ? Number(el.value) : null; mdSwap.set(slot, d); }
     if (ds.sf && scoreForm) {
