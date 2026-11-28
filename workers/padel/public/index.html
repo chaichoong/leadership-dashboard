@@ -95,6 +95,7 @@ h1 { font-size: var(--fs-2xl); font-weight: var(--fw-bold); margin: 0; }
 h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(--space-3); }
 .who { margin: 0; color: var(--text-secondary); font-size: var(--fs-md); }
 .link { background: none; border: 0; padding: var(--space-2) 0; min-height: var(--tap); color: var(--accent); text-decoration: underline; font-weight: var(--fw-medium); }
+.link.danger { color: var(--danger); margin-left: var(--space-3); }
 .card { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-xl); padding: var(--space-4); margin-bottom: var(--space-4); box-shadow: var(--shadow-sm); }
 .note { color: var(--text-secondary); margin: 0 0 var(--space-3); }
 .btn { min-height: var(--tap); padding: 0 var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--bg-surface); font-weight: var(--fw-semibold); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); }
@@ -284,6 +285,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <p class="note">Only your phone can change these. A real name replaces the name someone picked, with its initials, everywhere on the page.</p>
         <p class="note">To add a player: put them in the Padel WhatsApp group (saved in your contacts under their full name) and the Padel Splitwise group (with their email), then add their full name below. The robot checks everyone once a day and within 15 minutes of a change. <span id="setup-line"></span></p>
         <table class="people"><tbody id="people-rows"></tbody></table>
+        <p id="removed-line" class="note" hidden></p>
         <form id="add-player-form" class="add-player"><input id="add-player" autocomplete="off" placeholder="Add a player, full name" aria-label="Add a player, full name"><button type="submit" class="btn small">Add</button></form>
       </section>
     </section>
@@ -463,6 +465,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     return (w.length > 1 ? w[0][0] + w[w.length - 1][0] : w[0].slice(0, 2)).toUpperCase();
   }
   const person = (id) => (S ? S.people.find((p) => p.id === id) : null);
+  // A removed player (Kevin, 28 Nov 2026) is on no list, but old scores and paid bookings still show their name.
+  const anyone = (id) => person(id) || (S && Array.isArray(S.gone) ? S.gone.find((p) => p.id === id) : null) || null;
   function voters(slot) {
     const ids = ((S && S.votes[slot]) || []).filter((id) => id !== me);
     if (me && mine.has(slot)) ids.push(me);
@@ -587,8 +591,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const signed = (d) => (d > 0 ? '+' : d < 0 ? '−' : '±') + Math.abs(d).toFixed(2);
   const changeSpan = (d) => (d == null ? '' : `<span class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${signed(d)}</span>`);
   const levelOf = (id) => ((S.levels && S.levels.players) || []).find((x) => x.id === id) || null;
-  const initialsOf = (id) => { const p = person(id); return p ? initials(p.name) : '?'; };   // two players can share a first name
-  const fullName = (id) => { const p = person(id); return p ? p.name : 'someone'; };
+  const initialsOf = (id) => { const p = anyone(id); return p ? initials(p.name) : '?'; };   // two players can share a first name
+  const fullName = (id) => { const p = anyone(id); return p ? p.name : 'someone'; };
   function isoAdd(date, n) {
     const [y, m, d] = date.split('-').map(Number);
     return new Date(Date.UTC(y, m - 1, d + n, 12)).toISOString().slice(0, 10);
@@ -737,7 +741,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const md = (S.matchday || {})[slot];
     // Who may run it, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
     const players = b.paid && b.paid.players.length ? b.paid.players
-      : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id ? [b.person_id] : [])];
+      : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])];
     const canRun = isAdmin() || players.includes(me);
     if (!md) {
       if (!canRun) return '';
@@ -959,7 +963,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   // "✓ Booked by Kevin: Cambridge 19:30, 90 min", with Undo; and the second court when 8 or more can play.
   function bookedLine(slot, b) {
-    const who = (person(b.person_id) || {}).name || 'someone';
+    const who = (anyone(b.person_id) || {}).name || 'someone';
     const where = (S.venueInfo[b.venue] || {}).short || b.venue || '?';
     const when = [b.start, b.minutes ? b.minutes + ' min' : ''].filter(Boolean).join(', ');
     const courts = b.courts > 1 ? ', ' + b.courts + ' courts' : '';
@@ -985,7 +989,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const STEP_WORD = { splitwise: { null: 'waiting', claimed: 'adding now', done: 'added', failed: "couldn't add" }, texts: { null: 'waiting', claimed: 'sending now', done: 'sent', failed: "couldn't send" } };
   function paidLine(slot, b) {
     const pd = b.paid;
-    const names = pd.players.map((id) => (person(id) || {}).name).filter(Boolean);
+    const names = pd.players.map((id) => (anyone(id) || {}).name).filter(Boolean);   // a removed player still pays their share
     const each = names.length ? ', ' + money(Math.round(pd.price / names.length)) + ' each' : '';
     const step = (k, label) => {
       const st = pd[k].state;
@@ -1004,7 +1008,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   }
   function paidFormHtml(slot, b) {
     const f = paidForm;
-    const picks = S.people.map((p) => `<button type="button" class="pick" data-paid-player="${esc(p.id)}" aria-pressed="${f.players.has(p.id)}">${esc(p.name)}</button>`).join('');
+    // Everyone on the list, and anyone removed since who is already on this paid booking, so they can be kept or taken off.
+    const onIt = (S.booked[slot] && S.booked[slot].paid ? S.booked[slot].paid.players : []).filter((id) => !person(id)).map(anyone).filter(Boolean);
+    const picks = [...S.people, ...onIt].map((p) => `<button type="button" class="pick" data-paid-player="${esc(p.id)}" aria-pressed="${f.players.has(p.id)}">${esc(p.name)}</button>`).join('');
     return `<form class="book-form" data-paid-form="${esc(slot)}" aria-label="Price and players">
         <label>Total paid (£) <input name="price" type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="${esc(f.price)}" data-paid-price="1"></label>
         <div class="picks" role="group" aria-label="Who is playing">${picks}</div>
@@ -1021,7 +1027,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   // to that venue, and whoever booked it.
   function defaultPlayers(slot, venue, bookerId) {
     const players = new Set((S.votes[slot] || []).filter((id) => { const p = person(id); return p && p.venues.includes(venue); }));
-    if (bookerId) players.add(bookerId);
+    if (bookerId && person(bookerId)) players.add(bookerId);     // a removed booker is not on it, as the Worker has it
     return players;
   }
   function paidDraft(slot) {
@@ -1061,7 +1067,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <td><button type="button" class="btn small" data-rename="${esc(p.id)}"${busy ? ' disabled' : ''}>Save</button></td>
       </tr><tr class="setup"><td colspan="4"><span class="setup-status">${setupLine(setup && setup.people ? setup.people[p.id] : null)}</span>
         <br><label>Level <input class="lvl-in" inputmode="decimal" data-level-id="${esc(p.id)}" value="${esc(levelDrafts.has(p.id) ? levelDrafts.get(p.id) : (levelOf(p.id) && levelOf(p.id).level != null ? levelOf(p.id).level : ''))}" aria-label="Level for ${esc(p.nick || p.name)}"></label>
-        <button type="button" class="btn small" data-set-level="${esc(p.id)}"${busy ? ' disabled' : ''}>Set</button></td></tr>`).join('');
+        <button type="button" class="btn small" data-set-level="${esc(p.id)}"${busy ? ' disabled' : ''}>Set</button>
+        <button type="button" class="link danger" data-remove="${esc(p.id)}"${busy ? ' disabled' : ''}>Remove</button></td></tr>`).join('');
+    const gone = Array.isArray(S.gone) ? S.gone : [];
+    $('removed-line').hidden = !gone.length;
+    $('removed-line').innerHTML = gone.length ? 'Removed: ' + gone.map((p) => `${esc(p.name)} <button type="button" class="link" data-restore="${esc(p.id)}"${busy ? ' disabled' : ''}>Put back</button>`).join(', ') : '';
   }
   // One player's line from the robot's setup check: what a booking would still be missing, in its words.
   function setupLine(s) {
@@ -1183,7 +1193,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   function setBusy(on) {
     busy = on;
-    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
+    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-remove],[data-restore],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
   }
 
   // A tap decides from what is SHOWN. Untick a shown tick: cancel its pending add if that hour is
@@ -1468,6 +1478,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const input = document.querySelector('[data-level-id="' + CSS.escape(t.dataset.setLevel) + '"]');
       postAndApply('/api/admin', { action: 'level', id, level: input ? input.value.trim() : '' }, 'Level set.').then((ok) => { if (ok) { levelDrafts.delete(id); renderPeople(); } });
     }
+    else if (t.dataset.remove) {
+      const p = person(Number(t.dataset.remove));
+      if (p && window.confirm('Remove ' + p.name + ' from the app? Their ticks stop counting and they drop off every list. Their scores, level and Splitwise history stay. Put back (under People) or typing their name brings them back. WhatsApp and Splitwise are not changed.')) postAndApply('/api/admin', { action: 'remove', id: p.id }, p.name + ' removed.');
+    }
+    else if (t.dataset.restore) { const p = anyone(Number(t.dataset.restore)); postAndApply('/api/admin', { action: 'restore', id: Number(t.dataset.restore) }, (p ? p.name : 'They') + ' is back on the list.'); }
     else if (t.dataset.retry) { const [d, hh, step] = t.dataset.retry.split('|'); postAndApply('/api/admin', { action: 'retry', slot: d + '|' + hh, step }, 'The robot will try again within 15 minutes.'); }
     else if (t.dataset.rename) {
       const input = document.querySelector('[data-real-name="' + CSS.escape(t.dataset.rename) + '"]');
@@ -1556,7 +1571,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const r = await api('/api/person', { name });
       input.value = '';
       await load();
-      toast(known.has(r.data.id) ? (r.data.realName || r.data.name) + ' is already on the list.' : name + ' added.');
+      toast(r.data.back ? (r.data.realName || r.data.name) + ' is back on the list.' : known.has(r.data.id) ? (r.data.realName || r.data.name) + ' is already on the list.' : name + ' added.');
     } catch (e) {
       toast(e.message);
     } finally {

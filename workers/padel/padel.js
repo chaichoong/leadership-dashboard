@@ -23,6 +23,9 @@
 //   POST /api/refresh                       -> state + { refreshed }  "Check now" (Pulse only)
 //   POST /api/admin   (X-Admin-Key)         -> state   Kevin's phone only (Kevin, 30 Oct 2026):
 //        { action: 'name', id, real_name }            a player's real name (shown with its initials everywhere)
+//        { action: 'remove', id } / { action: 'restore', id }   take a player off the list, or put them back
+//             (Kevin, 28 Nov 2026). The row stays: old scores and paid bookings keep the name (state.gone);
+//             their ticks stop counting and no picker shows them. Typing their name again also puts them back.
 //        { action: 'paid', slot, price, players }     Booked and paid: the total in pounds and who is playing
 //        { action: 'unpaid', slot }                   take the price off again (before the robot has sent it)
 //        { action: 'retry', slot, step }              let the robot try a failed Splitwise entry or texts again
@@ -96,7 +99,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-11-28.6';
+export const VERSION = '2026-11-28.7';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -1147,9 +1150,13 @@ export function awardsText(b, nameOf) {
 const toPerson = (r) => {
   const p = { id: r.id, name: r.name, venues: splitVenues(r.venues), savedAt: r.votes_at || null };
   if (r.real_name) p.realName = r.real_name;
+  if (r.removed_at) p.removedAt = r.removed_at;
   return p;
 };
-const PEOPLE_COLS = 'id, name, venues, votes_at, real_name';
+const PEOPLE_COLS = 'id, name, venues, votes_at, real_name, removed_at';
+// On the list: a player Kevin's phone removed (28 Nov 2026) keeps their row for old scores and Splitwise
+// names, and is left out of everything a phone can pick, tick or count.
+const ON_LIST = 'removed_at IS NULL';
 const MATCH_COLS = 'id, key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, feedback_changes, deleted_at, fingerprint, session_id, win_chance';
 // A level moved BY an amount, in the database (review of PR #1023: two saves at once must both count,
 // never the second overwriting the first), kept within 0 to 7; the rated-score count moved; the active
@@ -1194,16 +1201,30 @@ const BOOKED_COLS = 'slot, person_id, venue, start, minutes, courts, created_at,
 export function makeRepo(db) {
   return {
     async listPeople() {
+      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE ${ON_LIST} ORDER BY name COLLATE NOCASE`).all();
+      return (r.results || []).map(toPerson);
+    },
+    // Everyone, removed players too (with removedAt): for names on old scores and paid bookings, never for picking.
+    async listAllPeople() {
       const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people ORDER BY name COLLATE NOCASE`).all();
       return (r.results || []).map(toPerson);
     },
     async getPerson(id) {
-      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE id = ?`).bind(id).first();
+      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE id = ? AND ${ON_LIST}`).bind(id).first();
       return r ? toPerson(r) : null;
     },
     async countPeople() {
-      const r = await db.prepare('SELECT COUNT(*) AS n FROM people').first();
+      const r = await db.prepare(`SELECT COUNT(*) AS n FROM people WHERE ${ON_LIST}`).first();
       return Number(r?.n || 0);
+    },
+    async removePerson(id, nowIso) {
+      const r = await db.prepare(`UPDATE people SET removed_at = ?2 WHERE id = ?1 AND ${ON_LIST}`).bind(id, nowIso).run();
+      return (r.meta?.changes || 0) === 1;
+    },
+    // Back on the list only while it has room: the check and the change are one statement.
+    async restorePerson(id) {
+      const r = await db.prepare(`UPDATE people SET removed_at = NULL WHERE id = ?1 AND removed_at IS NOT NULL AND (SELECT COUNT(*) FROM people WHERE ${ON_LIST}) < ?2`).bind(id, MAX_PEOPLE).run();
+      return (r.meta?.changes || 0) === 1;
     },
     async addPerson(name, nowIso) {
       await db.prepare('INSERT INTO people (name, venues, created_at, level) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO NOTHING').bind(name, VENUES.join(','), nowIso, START_LEVEL).run();
@@ -1215,7 +1236,7 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async setVenues(id, venues) {
-      const r = await db.prepare('UPDATE people SET venues = ? WHERE id = ?').bind(venues.join(','), id).run();
+      const r = await db.prepare(`UPDATE people SET venues = ? WHERE id = ? AND ${ON_LIST}`).bind(venues.join(','), id).run();
       return (r.meta?.changes || 0) === 1;
     },
     async listVotes(fromDate) {
@@ -1774,14 +1795,16 @@ export function cleanBooking(body, slot) {
 }
 
 // Booked and paid: a price in pounds (to the penny) and 1 to 16 distinct players who are on the list.
-export function cleanPaid(body, people) {
+// kept: the players already on this paid booking. A player removed since (28 Nov 2026) can stay on it, or be
+// taken off it, but never be added to a booking they were not on.
+export function cleanPaid(body, people, kept = []) {
   const raw = body.price;
   const price = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,4}(\.\d{1,2})?$/.test(raw.trim()) ? Number(raw) : NaN;
   if (!Number.isFinite(price) || Math.round(price * 100) < 1 || price > MAX_PRICE_POUNDS) return { error: `The price is a number of pounds, up to ${MAX_PRICE_POUNDS}` };
   if (!Array.isArray(body.players) || !body.players.length || body.players.length > 16) return { error: 'Pick who is playing (1 to 16 people)' };
   const ids = [...new Set(body.players.map(intId))];
   if (ids.some((id) => !id) || ids.length !== body.players.length) return { error: 'Each player is picked once, from the list' };
-  const known = new Set(people.map((p) => p.id));
+  const known = new Set([...people.map((p) => p.id), ...kept]);
   if (ids.some((id) => !known.has(id))) return { error: 'One of those players is not on the list' };
   return { pricePence: Math.round(price * 100), players: ids };
 }
@@ -2060,11 +2083,23 @@ async function handleAdmin(body, env, repo, nowMs, dates, nowIso) {
       const clean = cleanName(body.real_name);
       if (clean.error) return fail(clean.error, 400);
       realName = clean.name;
-      // Two people shown with one name would also make that name find the wrong one.
+      // Two people shown with one name would also make that name find the wrong one (a removed player too:
+      // typing it would put them back).
       const f = foldName(realName);
-      if ((await repo.listPeople()).some((p) => p.id !== id && (foldName(p.name) === f || (p.realName && foldName(p.realName) === f)))) return fail('Someone else already has that name', 409);
+      const other = (await repo.listAllPeople()).find((p) => p.id !== id && (foldName(p.name) === f || (p.realName && foldName(p.realName) === f)));
+      if (other) return fail(other.removedAt ? 'A removed player has that name: put them back instead' : 'Someone else already has that name', 409);
     }
     await repo.setRealName(id, realName);
+  } else if (body.action === 'remove') {
+    // Off the list (Kevin, 28 Nov 2026): their ticks stop counting and every picker leaves them out; their
+    // row stays, so old scores, levels and paid bookings keep their name.
+    const id = intId(body.id);
+    if (!id || !(await repo.removePerson(id, nowIso))) return fail('That player is not on the list', 404);
+  } else if (body.action === 'restore') {
+    const id = intId(body.id);
+    const p = id ? (await repo.listAllPeople()).find((x) => x.id === id) : null;
+    if (!p || !p.removedAt) return fail('That player is not removed', 404);
+    if (!(await repo.restorePerson(id)) && !(await repo.getPerson(id))) return fail('The group list is full. Remove someone first.', 409);
   } else if (body.action === 'level') {
     const id = intId(body.id);
     if (!id || !(await repo.getPerson(id))) return fail('No such person', 404);
@@ -2086,7 +2121,7 @@ async function handleAdmin(body, env, repo, nowMs, dates, nowIso) {
     const b = await repo.getBooked(slot);
     if (!b || !b.venue || !b.start || !b.minutes) return fail('Mark the hour as booked first, with its venue, start and length', 409);
     if (body.action === 'paid') {
-      const paid = cleanPaid(body, await repo.listPeople());
+      const paid = cleanPaid(body, await repo.listPeople(), b.paid_at ? parseIds(b.players) : []);
       if (paid.error) return fail(paid.error, 400);
       if (!(await repo.setPaid(slot, paid.pricePence, paid.players, nowIso))) return fail('This booking is already with the robot or in Splitwise. Change it in Splitwise.', 409);
     } else if (!(await repo.clearPaid(slot))) {
@@ -2143,7 +2178,7 @@ async function handleRobotPaid(request, env, repo, nowMs) {
   const nowIso = new Date(nowMs).toISOString();
   if (request.method === 'GET') {
     const cfg = venueConfig(env);
-    const people = new Map((await repo.listPeople()).map((p) => [p.id, p]));
+    const people = new Map((await repo.listAllPeople()).map((p) => [p.id, p]));   // a removed player on a paid booking still pays
     const rows = await repo.listPaidPending(addDays(londonDates(nowMs)[0], -PAID_KEEP_DAYS));
     const bookings = rows.map((b) => {
       const [, date] = SLOT_RE.exec(b.slot);
@@ -2222,10 +2257,13 @@ async function earlierPaid(env, repo, today) {
 
 async function loadState(env, repo, nowMs, admin = false) {
   const dates = londonDates(nowMs);
-  const [{ pulse, availability }, people, votes, booked] = await Promise.all([
-    loadAvailability(repo), repo.listPeople(), repo.listVotes(dates[0]), repo.listBooked(dates[0]),
+  const [{ pulse, availability }, everyone, votes, booked] = await Promise.all([
+    loadAvailability(repo), repo.listAllPeople(), repo.listVotes(dates[0]), repo.listBooked(dates[0]),
   ]);
+  const people = everyone.filter((p) => !p.removedAt);
   const state = computeState({ people, votes, booked, availability, dates, nowMs, cfg: venueConfig(env) });
+  // Removed players' names, for old scores, boards and paid bookings only: no phone can pick them.
+  state.gone = everyone.filter((p) => p.removedAt).map((p) => ({ id: p.id, name: p.realName || p.name }));
   state.availability.stale = pulseDue(pulse, nowMs);
   state.earlier = await earlierPaid(env, repo, dates[0]);
   state.levels = await loadLevels(repo, dates[0], nowMs);
@@ -2253,9 +2291,9 @@ async function handleRobotAwards(request, env, repo, nowMs) {
   if (request.method !== 'GET') return fail('Not found', 404);
   const today = londonDates(nowMs)[0];
   const [, last] = await loadBoards(repo, today);
-  const people = await repo.listPeople();
-  const names = new Map(people.map((p) => [p.id, p.realName || p.name]));
-  return json({ ok: true, month: last.month, text: awardsText(last, (id) => names.get(id) || 'someone'), people: people.map((p) => p.id) });
+  const everyone = await repo.listAllPeople();
+  const names = new Map(everyone.map((p) => [p.id, p.realName || p.name]));
+  return json({ ok: true, month: last.month, text: awardsText(last, (id) => names.get(id) || 'someone'), people: everyone.filter((p) => !p.removedAt).map((p) => p.id) });
 }
 
 // Read Pulse (when due), then run the alert check on the fresh state. Never throws: it runs inside
@@ -2408,12 +2446,21 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
       }
       const clean = cleanName(body.name);
       if (clean.error) return fail(clean.error, 400);
-      const people = await repo.listPeople();
+      const everyone = await repo.listAllPeople();
       // The name a player gave themselves, or the real name Kevin set: either finds the same person.
       const fold = foldName(clean.name);
-      const found = people.find((p) => foldName(p.name) === fold || (p.realName && foldName(p.realName) === fold));
+      const named = (p) => foldName(p.name) === fold || (p.realName && foldName(p.realName) === fold);
+      const found = everyone.find((p) => !p.removedAt && named(p));
       if (found) return json(found);
-      if (people.length >= MAX_PEOPLE) return fail('The group list is full. Ask Kevin.', 409);
+      // A removed player typing their name comes back, level and ticks intact (Kevin, 28 Nov 2026).
+      const gone = everyone.find((p) => p.removedAt && named(p));
+      if (gone) {
+        const took = await repo.restorePerson(gone.id);
+        const back = await repo.getPerson(gone.id);              // or another phone put them back a moment ago
+        if (!took && !back) return fail('The group list is full. Ask Kevin.', 409);
+        return json({ ...back, back: true });
+      }
+      if (everyone.filter((p) => !p.removedAt).length >= MAX_PEOPLE) return fail('The group list is full. Ask Kevin.', 409);
       const person = await repo.addPerson(clean.name, nowIso);
       if (!person) return fail('Could not save that name. Try again.', 500);
       return json(person);
@@ -2475,7 +2522,7 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
         // everything). Checked before anything is written, so a bad price never leaves half a save.
         const withPaid = body.price !== undefined || body.players !== undefined;
         if (withPaid && !admin) return fail("The price goes in on Kevin's phone", 403);
-        const paid = withPaid ? cleanPaid(body, await repo.listPeople()) : null;
+        const paid = withPaid ? cleanPaid(body, await repo.listPeople(), existing?.paid_at ? parseIds(existing.players) : []) : null;
         if (paid && paid.error) return fail(paid.error, 400);
         // A price needs the start and the length, as Booked and paid always did: the robot's entry and texts say them.
         if (paid && !((details.start ?? existing?.start) && (details.minutes ?? existing?.minutes))) return fail('Mark the hour as booked with its start and length', 400);
