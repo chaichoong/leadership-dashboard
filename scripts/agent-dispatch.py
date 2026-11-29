@@ -8771,8 +8771,9 @@ def quote_names_date(quote, new_due):
     return any(_MONTH_NUM[w.lower()] == new_due.month for w in _MONTH_WORD.findall(quote))
 
 
-def due_move_problem(fields, new_due, today, quote):
-    """'' when the due date may move to new_due on these words of Kevin's, else why not."""
+def due_status_problem(fields):
+    """'' when this task's STATUS allows its due date to be moved at all, else why not. Shared by both
+    routes (Kevin's quoted words, and a card he approved) so neither can drift from the other."""
     status = sel(fields.get(AF["status"]))
     if status in ("Completed", "Cancelled"):
         return f"the task is {status}"
@@ -8780,6 +8781,55 @@ def due_move_problem(fields, new_due, today, quote):
         return "the task is waiting at Approval in Kevin's queue; his knock-back sets that date"
     if status == "In Progress":
         return "a robot holds the task In Progress; its own lane moves it"
+    return ""
+
+
+def due_on_card_problem(task_id, tf, card_rec, new_due):
+    """'' when a card Kevin approved AS-IS moves THIS task's due date to new_due, else why not.
+
+    A DATE HE APPROVED HAD NO DOOR (findings 20261124-agent-dispatch-1434 and 20261119-agent-dispatch-1376).
+    `due --quote` reads Kevin's own words in the TARGET task's newest note, and a DEADLINE FIX card gives
+    neither: he approves the card as-is with an empty box, and the date belongs to the task the card is
+    ABOUT. On 19 and 24 Nov 2026 two such cards were approved and refused (exit 2, nothing written), one of
+    them to a date already past, which `due` refuses on purpose. Both tasks sat behind a TOOL wall.
+
+    So an approval is authority for the date its own approved words give, on the same terms as
+    `decided --on-card` (on_card_problem): the card carries a REAL approval as it stands, he wrote no words
+    with it (his words decide, through --quote), and ONE LINE of the card's own approved output names THIS
+    task's record id AND this exact date with its year. A past date is allowed on this route only, because
+    he approved that date for a deadline that has already gone by; nothing else about `due` moves."""
+    cf = (card_rec or {}).get("fields", {}) or {}
+    card_id = (card_rec or {}).get("id") or "the card"
+    why = due_status_problem(tf)
+    if why:
+        return why
+    if card_id == task_id and not str(cf.get(AF["agentOutput"]) or "").strip():
+        return f"{card_id} has no Agent Output to read a date from"
+    outcome = sel(cf.get(AF["approvalOutcome"]))
+    if outcome != "Approved as-is":
+        return (f"Kevin has not approved {card_id} as-is (its outcome is {outcome or 'empty'}); only words he "
+                "approved unchanged can set a date, so use --quote or raise a fresh card")
+    evidence = approval_evidence_problem(cf, (card_rec or {}).get("createdTime") or "")
+    if evidence:
+        return f"{card_id} carries no real approval: {evidence}"
+    if str(cf.get(AF["approvalFeedback"]) or "").strip():
+        return (f"Kevin wrote words with his answer on {card_id}; his words decide, so carry them out with "
+                "`due --quote`, never by the card's own text")
+    lines = [ln for ln in str(cf.get(AF["agentOutput"]) or "").splitlines() if task_id in ln]
+    if not lines:
+        return (f"{card_id}'s approved words never name {task_id}, so his answer on it gives this task no "
+                "date; a task NAME is not a record (raise a card that names the record id)")
+    if not any(card_line_names_date(ln, new_due) for ln in lines):
+        return (f"no line of {card_id} names both {task_id} and {new_due.isoformat()} with its year; move it "
+                "to the date his approved words give that record")
+    return ""
+
+
+def due_move_problem(fields, new_due, today, quote):
+    """'' when the due date may move to new_due on these words of Kevin's, else why not."""
+    why = due_status_problem(fields)
+    if why:
+        return why
     if new_due < today:
         return f"{new_due.isoformat()} is in the past"
     q = _norm_words(FEEDBACK_STAMP.sub(" ", quote or ""))
@@ -8861,19 +8911,30 @@ def cmd_due(args):
     why = " ".join(str(args.why or "").split())
     if len(why) < 10:
         sys.exit("ERROR: --why needs Kevin's words or the reason, in a sentence")
+    card = (getattr(args, "on_card", None) or "").strip()
+    quote = " ".join(str(args.quote or "").split())
+    # EXACTLY ONE AUTHORITY. Both would let a weak quote ride on an approval, or the other way about.
+    if bool(card) == bool(quote):
+        sys.exit("ERROR: give EITHER --quote (Kevin's own words on this task) OR --on-card <the card he "
+                 "approved as-is whose own words name this record and this date>, never both and never neither")
     t = get_task(args.task)
     fields = t.get("fields", {}) or {}
     today = datetime.now(LONDON).date()
-    problem = due_move_problem(fields, new_due, today, args.quote)
+    card_rec = get_task(card) if card and card != args.task else (t if card else None)
+    problem = (due_on_card_problem(args.task, fields, card_rec, new_due) if card
+               else due_move_problem(fields, new_due, today, quote))
     if problem:
         print(json.dumps({"refused": args.task, "why": problem}))
         return 2
     old = fields.get(AF["dueDate"]) or "blank"
     status = "Upcoming" if new_due > today else "Today"
     stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
-    quoted = " ".join(str(args.quote).split())
-    note = (f"[{stamp} — agent-dispatch] {DUE_MOVED_MARK} from {old} to {new_due.isoformat()}: {why} "
-            f"(Kevin: \"{quoted}\")")
+    if card:
+        cf = (card_rec or {}).get("fields", {}) or {}
+        said = f"(Kevin approved card {card} as-is on {str(cf.get(AF['approvedAt']) or '')[:10] or 'no date'})"
+    else:
+        said = f"(Kevin: \"{quote}\")"
+    note = f"[{stamp} — agent-dispatch] {DUE_MOVED_MARK} from {old} to {new_due.isoformat()}: {why} {said}"
     patch_task(args.task, {
         AF["dueDate"]: new_due.isoformat(),
         AF["status"]: status,
@@ -17063,9 +17124,12 @@ def main():
     du = sub.add_parser("due",
                         help="move a task's due date on Kevin's word (Upcoming until then)")
     du.add_argument("task")
-    du.add_argument("date", help="YYYY-MM-DD, today or later")
+    du.add_argument("date", help="YYYY-MM-DD; today or later on --quote, any date his card names on --on-card")
     du.add_argument("--why", required=True, help="the reason, in a sentence")
-    du.add_argument("--quote", required=True, help="Kevin's own words from his feedback on the task, verbatim")
+    du.add_argument("--quote", help="Kevin's own words from his feedback on the task, verbatim")
+    du.add_argument("--on-card", dest="on_card", metavar="CARD_ID",
+                    help="the card Kevin approved AS-IS whose own approved words name this record id and "
+                         "this date on one line (due_on_card_problem); the only route to a past date")
 
     rp = sub.add_parser("restore-park",
                         help="put back Kevin's own park (an agent-dispatch 'Parked until' line) that a fold undid")
