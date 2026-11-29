@@ -11,7 +11,10 @@ import { createRequire } from 'node:module';
 import {
   description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, makeLedger, PAID_URL, perPersonShown, deliveryOf,
   matchSplitwise, matchPhone, linkPlayer, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
+  signedOutOfSplitwise, SIGNED_OUT_NOTE, NOTE_MAX, setupStatus, setupRun, SETUP_URL, SETUP_EVERY_MS, SETUP_RETRY_MS, SETUP_FRESH_MS,
+  awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN,
 } from '../scripts/padel-paid.mjs';
+import { SIGNED_OUT_MARK } from '../workers/padel/padel.js';
 
 const require_ = createRequire(import.meta.url);
 const tmp = () => mkdtempSync(join(tmpdir(), 'padel-paid-'));
@@ -52,20 +55,23 @@ function worker(bookings, { refuse = () => false, clock = () => AT } = {}) {
     posts.push(body);
     const b = bookings.find((x) => x.slot === body.slot);
     const cur = b[body.step].state;
-    const ok = !refuse(body) && (body.state === 'claimed' ? cur === null && body.paidAt === b.paidAt && (body.step === 'splitwise' || b.splitwise.state === 'done') : cur === 'claimed');
-    if (ok) b[body.step] = { state: body.state, at: clock(), note: body.note || null };
+    const ok = !refuse(body) && (body.state === 'claimed' ? cur === null && body.paidAt === b.paidAt && (body.step === 'splitwise' || b.splitwise.state === 'done')
+      : body.state === 'resume' ? cur === 'failed' && String(b[body.step].note || '').includes('signed out of Splitwise') : cur === 'claimed');
+    if (ok) b[body.step] = body.state === 'resume' ? { state: null, at: null, note: null } : { state: body.state, at: clock(), note: body.note || null };
     return new Response(JSON.stringify({ ok: true, changed: ok }), { status: 200 });
   };
   return { fetchImpl, posts };
 }
 // A fake Splitwise behind agent-browser: read gives the group and its entries; commit saves the plan's
 // entry with the ticked members owing equal shares (what the real form does), unless told to fail.
-function splitwise({ expenses = [], commitCode = 0, groupReadable = true, savedCost = null, members = MEMBERS.map((id) => ({ id })) } = {}) {
+function splitwise({ expenses = [], commitCode = 0, groupReadable = true, savedCost = null, members = MEMBERS.map((id) => ({ id })), signedOut = [] } = {}) {
   const calls = [];
   const memberIds = () => members.map((m) => m.id);   // read live: a test may add a member between runs
   const ab = async (args) => {
     calls.push(args);
     const page = (obj) => ({ code: 0, stdout: JSON.stringify({ text: JSON.stringify(obj) }), stderr: '' });
+    // Splitwise's real answer to a lapsed sign-in (read 27 Nov 2026), for the pages named in signedOut.
+    if (args[0] === 'read' && signedOut.some((p) => args[2].includes(p))) return page({ error: 'Invalid API Request: you are not logged in' });
     if (args[0] === 'read' && args[2].includes('get_group/')) return groupReadable ? page({ group: { id: GROUP, members } }) : { code: 1, stdout: '', stderr: 'signed out' };
     if (args[0] === 'read' && args[2].includes('get_expenses')) return page({ expenses });
     if (args[0] === 'commit') {
@@ -100,6 +106,8 @@ const go = (w, s, extra = {}) => {
       emails: () => extra.emails || null, emailLedger,
       save: (id, add) => { saved.push([id, add]); return { ...(players.players[String(id)] || {}), ...add }; },
       textOne: async (number, text) => { sent.push({ number, text }); return (extra.textOk || (() => ({ ok: true, via: 'iMessage' })))(number); },
+      setup: async () => [],                              // the setup check has its own tests below
+      awards: async () => [],                             // so has the monthly awards text
       ...extra.opts }),
   };
 };
@@ -296,12 +304,101 @@ describe('a run', () => {
     expect(r.lines[0]).toMatch(/2026-11-03\|19 splitwise: the Worker did not record done/);
   });
 
-  it('a robot signed out of Splitwise: nothing claimed, FAILED, tried again next run', async () => {
+  it('a browser that cannot read the group at all: nothing claimed, FAILED, tried again next run', async () => {
     const w = worker([booking()]);
     const r = go(w, splitwise({ groupReadable: false }));
     expect(await r.run()).toBe(1);
     expect(w.posts).toEqual([]);
     expect(r.lines[0]).toMatch(/^FAILED: padel-paid: 2026-11-03\|19 Splitwise: could not read the Splitwise group/);
+  });
+
+  // 27 Nov 2026: the robot's sign-in lapsed on 23-24 Nov, and the 29 Nov booking showed "waiting" on
+  // Kevin's phone for seven hours while every run logged it where nobody looks.
+  it('Splitwise says the robot is not logged in: the booking says so on Kevin\'s phone, with what to do, and nothing is saved', async () => {
+    const w = worker([booking()]);
+    const s = splitwise({ signedOut: ['get_group/'] });
+    const r = go(w, s);
+    expect(await r.run()).toBe(1);
+    expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
+    expect(w.posts.map((p) => [p.step, p.state, p.note])).toEqual([['splitwise', 'claimed', undefined], ['splitwise', 'failed', SIGNED_OUT_NOTE]]);
+    expect(SIGNED_OUT_NOTE.length).toBeLessThanOrEqual(NOTE_MAX);
+    expect(r.lines[0]).toMatch(/^FAILED: padel-paid: 2026-11-03\|19 Splitwise: the robot is signed out of Splitwise/);
+  });
+
+  it('signed out between the entry and the texts: no text goes, and the texts step says why', async () => {
+    const done = { state: 'done', at: AT, note: 'entry 5000' };
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, splitwise({ signedOut: ['get_expenses'] }));
+    expect(await r.run()).toBe(1);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.map((p) => [p.step, p.state, p.note])).toEqual([['texts', 'claimed', undefined], ['texts', 'failed', `No texts sent: ${SIGNED_OUT_NOTE}`]]);
+    expect(`No texts sent: ${SIGNED_OUT_NOTE}`.length).toBeLessThanOrEqual(NOTE_MAX);
+  });
+
+  // Kevin's part is the sign-in, never a Retry as well (his rule of four things, 16 Oct 2026).
+  it('signed in again: the robot takes the failed step up by itself and the entry is made in the same run', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
+    const s = splitwise();
+    const r = go(w, s);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.map((p) => [p.step, p.state])).toEqual([['splitwise', 'resume'], ['splitwise', 'claimed'], ['splitwise', 'done']]);
+    expect(s.expenses).toHaveLength(1);
+  });
+
+  it('still signed out: nothing is resumed or claimed, and the run says so', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
+    const r = go(w, splitwise({ signedOut: ['get_group/'] }));
+    expect(await r.run()).toBe(1);
+    expect(w.posts).toEqual([]);
+    expect(r.lines[0]).toMatch(/2026-11-03\|19 splitwise: the robot is still signed out of Splitwise/);
+  });
+
+  it('the texts step parked by a sign-out is taken up again and the texts go', async () => {
+    const s = splitwise({ expenses: [entry(5000, 'Tue 3 Nov, Testford, 19:30, 90 min', NINES)] });
+    const w = worker([booking({ splitwise: { state: 'done', at: AT, note: 'entry 5000' }, texts: { state: 'failed', at: AT, note: `No texts sent: ${SIGNED_OUT_NOTE}` } })]);
+    const r = go(w, s);
+    await r.run();
+    expect(w.posts.slice(0, 2).map((p) => [p.step, p.state])).toEqual([['texts', 'resume'], ['texts', 'claimed']]);
+    expect(r.sent).toHaveLength(3);
+  });
+
+  it('a resume the Worker refuses is loud, and nothing is claimed after it', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })], { refuse: (p) => p.state === 'resume' });
+    const s = splitwise();
+    const r = go(w, s);
+    expect(await r.run()).toBe(1);
+    expect(w.posts.map((p) => p.state)).toEqual(['resume']);
+    expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
+    expect(r.lines[0]).toMatch(/2026-11-03\|19 splitwise: the Worker did not record resume/);
+  });
+
+  it('a step that failed for any other reason waits for Kevin\'s Retry, as before', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: 'Test Out: not in the Splitwise group under that name. Fix it, then Retry' } })]);
+    const s = splitwise();
+    const r = go(w, s);
+    expect(await r.run()).toBe(0);
+    expect(w.posts).toEqual([]);
+    expect(s.calls).toEqual([]);
+  });
+
+  it('a parked step is not taken up outside the daytime hours', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
+    const s = splitwise();
+    const r = go(w, s, { opts: { now: () => Date.parse('2026-11-01T22:30:00Z') } });
+    await r.run();
+    expect(w.posts).toEqual([]);
+    expect(s.calls).toEqual([]);
+  });
+
+  it('the sign-out note carries the words the Worker lets the robot resume on', () => {
+    expect(SIGNED_OUT_NOTE).toContain(SIGNED_OUT_MARK);
+  });
+
+  it('only Splitwise\'s not-logged-in answer counts as signed out', () => {
+    expect(signedOutOfSplitwise({ error: 'Invalid API Request: you are not logged in' })).toBe(true);
+    expect(signedOutOfSplitwise({ errors: { base: ['You are not logged in'] } })).toBe(true);
+    for (const r of [null, undefined, {}, { group: { id: GROUP } }, { error: 'Too many requests' }, { errors: { base: ['Group not found'] } }])
+      expect([r, signedOutOfSplitwise(r)]).toEqual([r, false]);
   });
 
   it('a player not in the Splitwise group: the step fails naming the player for Kevin (the log says a count), and nothing is saved', async () => {
@@ -674,6 +771,284 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(w2.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: '2 of 3 sent: no mobile for Test Cat: not in the Padel WhatsApp group under that name. Fix it, then Retry' });
     expect(r2.lines.join('\n')).toMatch(/2 of 3 sent, 1 with no mobile/);
     expect(r2.lines.join('\n')).not.toMatch(/Test Cat/);
+  });
+});
+
+// Kevin, 27 Nov 2026: "How do we add new players to the group? What's the process so that it doesn't
+// cock up every time?" Every name and number here is invented.
+describe('the setup check, and a Splitwise id that changes when an invite is accepted (27 Nov 2026)', () => {
+  const SELF = 99;
+  const base = () => ({ splitwise_group: { id: GROUP, name: 'Padel' }, players: {
+    1: { self: true, splitwise_id: SELF, phones: ['+447700900001'] },
+    2: { page_name: 'Gil Hart', splitwise_id: 31, phones: ['+447700900002'] },        // his "invited" id, saved before he joined
+    3: { page_name: 'Ada Lund', splitwise_id: 33, phones: ['+447700900003'] },
+  } });
+  const MEM = [
+    { id: SELF, first_name: 'Test', last_name: 'Payer' },
+    { id: 41, first_name: 'Gil', last_name: 'Hart' },                                  // the new id he got by accepting
+    { id: 33, first_name: 'Ada', last_name: 'Lund', registration_status: 'invited' },
+  ];
+  const WA2 = [
+    { contact: ['Gil Hart'], pushname: 'Gil', phones: ['+447700900002'] },
+    { contact: ['Ada Lund'], pushname: 'Ada', phones: ['+447700900003'] },
+    { contact: ['Nia Cole'], pushname: 'Nia', phones: ['+447700900007'] },
+  ];
+
+  it('the 20 Nov failure: a saved id that has left the group is matched again by name, and the old id kept', () => {
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members: MEM, whatsapp: WA2, today: '2026-11-27' }))
+      .toEqual({ add: { splitwise_id: 41, splitwise_as: 'Gil Hart', splitwise_was: 31, linked_at: '2026-11-27' }, problems: [] });
+  });
+
+  it('a group read without Kevin in it, or an empty one, changes nothing: a broken read never makes saved ids look stale', () => {
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members: MEM.filter((m) => m.id !== SELF), whatsapp: WA2 })).toEqual({ add: {}, problems: [] });
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members: [], whatsapp: WA2 })).toEqual({ add: {}, problems: [] });
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members: null, whatsapp: WA2 })).toEqual({ add: {}, problems: [] });
+  });
+
+  it('left the group and nobody by that name: one problem saying both, nothing changed', () => {
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members: MEM.filter((m) => m.id !== 41), whatsapp: WA2 }))
+      .toEqual({ add: {}, problems: ['their Splitwise id is no longer in the group, and nobody in it has their full name'] });
+  });
+
+  // Review of PR #1022: someone who left must never pass to a newcomer with a similar name.
+  it('a stale id is matched again by the full name only: a "Gil H" or a "Gil" who joined later is never taken', () => {
+    for (const newcomer of [{ id: 77, first_name: 'Gil', last_name: 'H' }, { id: 77, first_name: 'Gil', last_name: null }, { id: 77, first_name: 'Gilbert', last_name: 'Hart' }]) {
+      const members = [...MEM.filter((m) => m.id !== 41), newcomer];
+      expect(linkPlayer({ id: 2, name: 'Gil Hart' }, base(), { members, whatsapp: WA2 }).add).toEqual({});
+    }
+    const noSelf = base();
+    delete noSelf.players[1].splitwise_id;                                // no id of Kevin's to prove the read whole: nothing is stale
+    expect(linkPlayer({ id: 2, name: 'Gil Hart' }, noSelf, { members: MEM, whatsapp: WA2 })).toEqual({ add: {}, problems: [] });
+    // A one-word name is no full name: a newcomer known only as "Gil" never inherits a stale "Gil".
+    expect(linkPlayer({ id: 2, name: 'Gil' }, base(), { members: [...MEM.filter((m) => m.id !== 41), { id: 77, first_name: 'Gil', last_name: null }], whatsapp: WA2 }).add).toEqual({});
+  });
+
+  it('an entry already in Splitwise under the old id still counts when the Splitwise step is tried again', async () => {
+    const players = structuredClone(PLAYERS);
+    Object.assign(players.players[3], { splitwise_id: 17, splitwise_was: 13 });
+    const members = [...MEMBERS.filter((id) => id !== 13).map((id) => ({ id })), { id: 17, first_name: 'Test', last_name: 'Cat' }];
+    const w = worker([booking()]);
+    const s = splitwise({ members, expenses: [entry(5000, 'Tue 3 Nov, Testford, 19:30, 90 min', NINES)] });   // Test Cat owes as 13 on it
+    expect(await go(w, s, { players }).run()).toBe(0);
+    expect(w.posts.map((p) => [p.state, p.note])).toEqual([['claimed', undefined], ['done', 'already in Splitwise (entry 5000)']]);
+  });
+
+  it('the save replaces the stale id only while the file still holds that id: one Kevin corrected stays', () => {
+    const file = join(tmp(), 'players.json');
+    writeFileSync(file, JSON.stringify(base()));
+    saveLink(2, { splitwise_id: 41, splitwise_as: 'Gil Hart', splitwise_was: 31, linked_at: '2026-11-27' }, file);
+    expect(JSON.parse(readFileSync(file, 'utf8')).players[2])
+      .toEqual({ page_name: 'Gil Hart', splitwise_id: 41, phones: ['+447700900002'], splitwise_as: 'Gil Hart', splitwise_was: 31, linked_at: '2026-11-27' });
+    const fixed = base();
+    fixed.players[3].splitwise_id = 50;                                                // Kevin put the right id in by hand meanwhile
+    writeFileSync(file, JSON.stringify(fixed));
+    saveLink(3, { splitwise_id: 51, splitwise_as: 'Ada Lund', splitwise_was: 33, linked_at: '2026-11-27' }, file);
+    expect(JSON.parse(readFileSync(file, 'utf8')).players[3]).toEqual({ page_name: 'Ada Lund', splitwise_id: 50, phones: ['+447700900003'] });
+  });
+
+  it('a paid booking with a stale id goes through on the new id, and the log names nobody', async () => {
+    const players = structuredClone(PLAYERS);                                          // Test Cat's saved id 13 has left the group
+    const members = [...MEMBERS.filter((id) => id !== 13).map((id) => ({ id })), { id: 17, first_name: 'Test', last_name: 'Cat' }];
+    const w = worker([booking()]);
+    const s = splitwise({ members });
+    const r = go(w, s, { players });
+    expect(await r.run()).toBe(0);
+    expect(r.saved).toEqual([[3, { splitwise_id: 17, splitwise_as: 'Test Cat', splitwise_was: 13, linked_at: '2026-11-01' }]]);
+    expect(w.posts.map((p) => [p.step, p.state])).toEqual([['splitwise', 'claimed'], ['splitwise', 'done']]);
+    expect(s.expenses[0].users.filter((u) => Number(u.owed_share) > 0).map((u) => u.user_id).sort()).toEqual([11, 12, 14, 17]);
+    expect(r.lines).toContain("padel-paid: updated a player's Splitwise id (their old one left the group)");
+    expect(r.lines.join('\n')).not.toMatch(/Test Cat/);
+  });
+
+  it('each player is ready, missing something (in words Kevin can act on), or not fully checked', () => {
+    const pl = base();
+    expect(setupStatus({ id: 1, name: 'Test Payer' }, pl, { members: null, whatsapp: null })).toEqual({ state: 'ready', notes: [] });   // Kevin
+    expect(setupStatus({ id: 3, name: 'Ada Lund' }, pl, { members: MEM, whatsapp: WA2 })).toEqual({ state: 'ready', notes: ['invited to Splitwise, not joined yet'] });
+    expect(setupStatus({ id: 7, name: 'Bo Nobody' }, pl, { members: MEM, whatsapp: WA2 }))
+      .toEqual({ state: 'missing', notes: ['not in the Padel WhatsApp group under that name', 'not in the Splitwise group under that name'] });
+    expect(setupStatus({ id: 3, name: 'Ada Lund' }, pl, { members: null, whatsapp: WA2, membersWhy: 'the robot is signed out of Splitwise' }))
+      .toEqual({ state: 'unchecked', notes: ['Splitwise not checked: the robot is signed out of Splitwise'] });
+    expect(setupStatus({ id: 7, name: 'Bo Nobody' }, pl, { members: MEM, whatsapp: null }))
+      .toEqual({ state: 'missing', notes: ['not in the Splitwise group under that name', "couldn't read the Padel WhatsApp group"] });
+    expect(setupStatus({ id: 8, name: 'Nia' }, pl, { members: MEM, whatsapp: WA2 }).notes).toEqual(['only one name here: add their surname', 'not in the Splitwise group under that name']);
+    // One name, the WhatsApp list unreadable, fine in Splitwise: not checked, and no wrong advice.
+    const inSw = { id: 8, name: 'Nia' };
+    expect(setupStatus(inSw, pl, { members: [...MEM, { id: 61, first_name: 'Nia', last_name: null }], whatsapp: null }))
+      .toEqual({ state: 'unchecked', notes: ["couldn't read the Padel WhatsApp group"] });
+  });
+
+  it('the texts follow a player whose id changed after the Splitwise entry was made', async () => {
+    const players = structuredClone(PLAYERS);
+    Object.assign(players.players[3], { splitwise_id: 17, splitwise_was: 13 });   // moved to 17 by the setup check
+    const s = splitwise({ expenses: [entry(5000, 'Tue 3 Nov, Testford, 19:30, 90 min', NINES)] });   // made earlier, Test Cat still 13
+    const w = worker([booking({ splitwise: { state: 'done', at: AT, note: 'entry 5000' } })]);
+    const r = go(w, s, { players });
+    expect(await r.run()).toBe(0);
+    expect(r.sent.map((x) => [x.number, /£9\.00/.test(x.text)])).toEqual([['+447700900002', true], ['+447700900003', true], ['+447700900004', true]]);
+  });
+
+  // The Worker and Splitwise behind the setup check, as fakes.
+  const setupWorker = (people, { getStatus = 200, postStatus = 200 } = {}) => {
+    const posts = [];
+    const fetchImpl = async (url, init = {}) => {
+      if (url !== SETUP_URL) throw new Error(`unexpected ${url}`);
+      if (!init.method) return new Response(JSON.stringify({ ok: true, people }), { status: getStatus });
+      posts.push(JSON.parse(init.body));
+      return new Response('{"ok":true}', { status: postStatus });
+    };
+    return { fetchImpl, posts };
+  };
+  const groupAb = (state) => {
+    const calls = [];
+    const ab = async (args) => {
+      calls.push(args);
+      if (args[0] !== 'read' || !args[2].includes(`get_group/${GROUP}`)) throw new Error(`unexpected ${args.join(' ')}`);
+      const body = state.signedOut ? { error: 'Invalid API Request: you are not logged in' } : { group: { id: GROUP, members: state.members } };
+      return { code: 0, stdout: JSON.stringify({ text: JSON.stringify(body) }), stderr: '' };
+    };
+    return { ab, calls };
+  };
+  const PEOPLE = [{ id: 1, name: 'Test Payer' }, { id: 2, name: 'Gil Hart' }, { id: 3, name: 'Ada Lund' }, { id: 7, name: 'Nia Cole', nick: 'Nia' }];
+  const setupHarness = (people = PEOPLE, workerOpts = {}) => {
+    const players = base();
+    const lines = [];
+    const saved = [];
+    const file = join(tmp(), 'setup.json');
+    const state = { signedOut: false, members: MEM, now: NOON };
+    const w = setupWorker(people, workerOpts);
+    const g = groupAb(state);
+    const run = (people2) => setupRun({
+      fetchImpl: people2 ? setupWorker(people2).fetchImpl : w.fetchImpl, headers: {}, ab: g.ab, players, whatsapp: () => WA2, now: () => state.now, log: (l) => lines.push(l), file,
+      save: (id, add) => { saved.push([id, add]); return { ...(players.players[String(id)] || {}), ...add }; },
+    });
+    return { players, lines, saved, file, state, w, g, run };
+  };
+
+  it('on a new list it links what it can, posts every player to the Worker, and records the run', async () => {
+    const h = setupHarness();
+    expect(await h.run()).toEqual([]);
+    // Only an existing entry is saved to: Nia's is made at her first paid booking, as before.
+    expect(h.saved).toEqual([[2, { splitwise_id: 41, splitwise_as: 'Gil Hart', splitwise_was: 31, linked_at: '2026-11-01' }]]);
+    expect(h.w.posts).toEqual([{ people: {
+      1: { state: 'ready', notes: [] },
+      2: { state: 'ready', notes: [] },
+      3: { state: 'ready', notes: ['invited to Splitwise, not joined yet'] },
+      7: { state: 'missing', notes: ['not in the Splitwise group under that name'] },
+    } }]);
+    expect(h.lines).toContain('padel-paid: setup check: 3 ready, 1 missing something, 0 not fully checked');
+    expect(h.lines.join('\n')).not.toMatch(/Gil|Hart|Nia|Cole|7700900007/);
+    expect(JSON.parse(readFileSync(h.file, 'utf8'))).toMatchObject({ at: NOON, retry: true });   // Nia is missing something: hourly
+    expect(statSync(h.file).mode & 0o777).toBe(0o600);
+  });
+
+  it('once a day while nothing changes, at once when a name changes, and hourly while Splitwise could not be read', async () => {
+    const h = setupHarness(PEOPLE.slice(0, 3));
+    const groupReads = () => h.g.calls.length;
+    h.state.signedOut = true;
+    await h.run();
+    expect(h.w.posts[0].people[2]).toEqual({ state: 'unchecked', notes: ['Splitwise not checked: the robot is signed out of Splitwise'] });
+    expect(groupReads()).toBe(1);
+    h.state.now = NOON + SETUP_RETRY_MS - 10 * 60000;
+    await h.run();
+    expect(groupReads()).toBe(1);                                          // not yet an hour
+    h.state.now = NOON + SETUP_RETRY_MS;
+    h.state.signedOut = false;
+    await h.run();
+    expect(groupReads()).toBe(2);                                          // an hour on: tried again, and signed in now
+    h.state.now += SETUP_EVERY_MS - 10 * 60000;
+    await h.run();
+    expect(groupReads()).toBe(2);                                          // all checked: left for a day
+    await h.run([PEOPLE[0], PEOPLE[1], { id: 3, name: 'Ada Lund-Hart' }]);
+    expect(groupReads()).toBe(3);                                          // Kevin renamed someone: checked at once
+    h.state.now += SETUP_EVERY_MS;
+    await h.run([PEOPLE[0], PEOPLE[1], { id: 3, name: 'Ada Lund-Hart' }]);
+    expect(groupReads()).toBe(4);                                          // and again the next day
+  });
+
+  it('hourly while anyone is missing something: Kevin may fix it in WhatsApp or Splitwise, which the list does not show', async () => {
+    const h = setupHarness();                                              // Nia is not in Splitwise
+    await h.run();
+    expect(h.w.posts[0].people[7].state).toBe('missing');
+    h.state.now = NOON + SETUP_RETRY_MS - 10 * 60000;
+    await h.run();
+    expect(h.g.calls.length).toBe(1);
+    h.state.now = NOON + SETUP_RETRY_MS;
+    h.state.members = [...MEM, { id: 62, first_name: 'Nia', last_name: 'Cole' }];   // Kevin added her in Splitwise
+    await h.run();
+    expect(h.g.calls.length).toBe(2);
+    expect(h.w.posts[1].people[7]).toEqual({ state: 'ready', notes: [] });
+  });
+
+  it('an entry that cannot be saved reads missing for that player, and the next try is in an hour, not every 15 minutes', async () => {
+    const h = setupHarness();
+    const r = await setupRun({ fetchImpl: h.w.fetchImpl, headers: {}, ab: h.g.ab, players: h.players, whatsapp: () => WA2, now: () => NOON, log: () => {}, file: h.file,
+      save: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } });
+    expect(r).toEqual(["setup check: could not save player 2's entry (EACCES)"]);
+    expect(h.w.posts[0].people[2]).toEqual({ state: 'missing', notes: ['found, but the entry could not be saved'] });
+    expect(JSON.parse(readFileSync(h.file, 'utf8'))).toMatchObject({ at: NOON, retry: true });
+  });
+
+  it('after 48 hours of the same list, a player still missing something is checked daily, not hourly', async () => {
+    const h = setupHarness();                                              // Nia is never set up
+    await h.run();
+    h.state.now = NOON + SETUP_FRESH_MS - SETUP_RETRY_MS;
+    await h.run();
+    expect(h.g.calls.length).toBe(2);                                      // still inside the 48 hours: hourly
+    h.state.now = NOON + SETUP_FRESH_MS + 60000;
+    await h.run();
+    expect(h.g.calls.length).toBe(3);                                      // an hour on, now past 48 hours: this run says daily from here
+    h.state.now += SETUP_RETRY_MS;
+    await h.run();
+    expect(h.g.calls.length).toBe(3);
+    h.state.now += SETUP_EVERY_MS;
+    await h.run();
+    expect(h.g.calls.length).toBe(4);
+  });
+
+  it('the run is timed from its start, so a slow Splitwise read does not push "hourly" to 75 minutes', async () => {
+    const h = setupHarness();
+    h.state.signedOut = true;
+    const slow = async (args) => { h.state.now += 20000; return h.g.ab(args); };   // the read takes 20 seconds
+    const run = () => setupRun({ fetchImpl: h.w.fetchImpl, headers: {}, ab: slow, players: h.players, whatsapp: () => WA2, now: () => h.state.now, log: () => {}, file: h.file, save: (id, add) => add });
+    await run();
+    expect(JSON.parse(readFileSync(h.file, 'utf8')).at).toBe(NOON);
+    h.state.now = NOON + SETUP_RETRY_MS - 2 * 60000;                       // this run started a little early: still the hourly one
+    await run();
+    expect(h.g.calls.length).toBe(2);
+  });
+
+  it('two new names never both read ready on one Splitwise member: the first claims it', async () => {
+    const h = setupHarness([{ id: 1, name: 'Test Payer' }, { id: 8, name: 'Nia Cole' }, { id: 9, name: 'Niamh Cole' }]);
+    h.state.members = [...MEM, { id: 62, first_name: 'Nia', last_name: 'Cole' }];
+    await h.run();
+    expect(h.w.posts[0].people[8].state).toBe('ready');
+    expect(h.w.posts[0].people[9]).toEqual({ state: 'missing', notes: ['not in the Padel WhatsApp group under that name', 'another new name on the list fits the same Splitwise member: check both names'] });
+  });
+
+  it('a group read that does not include Kevin is not trusted: nothing is re-linked and Splitwise reads as not checked', async () => {
+    const h = setupHarness();
+    h.state.members = MEM.filter((m) => m.id !== SELF);
+    await h.run();
+    expect(h.saved.filter(([id]) => id === 2)).toEqual([]);
+    expect(h.w.posts[0].people[2]).toEqual({ state: 'unchecked', notes: ['Splitwise not checked: the Splitwise group read did not include you'] });
+  });
+
+  it('a Worker that does not answer is a problem for the job log; a player missing something is not', async () => {
+    expect(await setupHarness(PEOPLE, { getStatus: 404 }).run()).toEqual(['setup check: the Worker answered 404']);
+    const h = setupHarness(PEOPLE, { postStatus: 500 });
+    expect(await h.run()).toEqual(['setup check: the Worker answered 500 to the results']);
+    expect(() => statSync(h.file)).toThrow();                              // not recorded: the next run tries again
+  });
+
+  it('no players file is reported, and nothing is read', async () => {
+    expect(await setupRun({ fetchImpl: () => { throw new Error('no'); }, players: null })).toEqual([expect.stringMatching(/^setup check: no players file at /)]);
+  });
+
+  it("the run's own setup problems reach the job log even when nothing is paid", async () => {
+    const w = worker([]);
+    const r = go(w, splitwise(), { opts: { setup: async () => ['setup check: the Worker answered 404'] } });
+    expect(await r.run()).toBe(1);
+    expect(r.lines[0]).toBe('FAILED: padel-paid: setup check: the Worker answered 404');
   });
 });
 
@@ -1101,3 +1476,142 @@ describe('the robot carries out each booking email once', () => {
     expect(readEmails(join(tmp(), 'missing.json'), () => NOON)).toBeNull();
   });
 });
+
+// Kevin, 28 Nov 2026: "Awards text on the 1st": last month's league winners, once to each player. Sent from the
+// 8th instead (code review, 28 Nov 2026): a score can go in 6 days late and its feedback a day after, so the month is final then.
+describe('the monthly awards text', () => {
+  const TEXT = 'Padel awards, November 2026\nClimber of the month: Test Bob (+0.30)\nAll the boards: https://padel.runpreneur.org.uk';
+  const DEC1 = Date.parse('2026-12-08T10:30:00Z');                    // 10:30 London (GMT), the 8th
+  const awardsWorker = (reply = { ok: true, month: '2026-11', text: TEXT, people: [1, 2, 3, 4] }, status = 200) => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => { calls.push({ url, key: (init.headers || {})['X-Robot-Key'] }); return new Response(JSON.stringify(reply), { status }); };
+    return { fetchImpl, calls };
+  };
+  const step = (w, { now = DEC1, players = PLAYERS, ledger = makeLedger(join(tmp(), 'texts.jsonl')), ok = () => ({ ok: true, via: 'iMessage' }), delivery = async () => ({ known: false, readable: false }), smsCode = 0 } = {}) => {
+    const sent = [];
+    const sms = [];
+    const lines = [];
+    const run = () => awardsStep({ fetchImpl: w.fetchImpl, headers: { 'X-Robot-Key': 'robot-key-test' }, players, ledger, now: () => now, log: (l) => lines.push(l),
+      textOne: async (number, text) => { sent.push({ number, text }); return ok(number); },
+      delivery, sendSms: async (number, text) => { sms.push({ number, text }); return { code: smsCode }; } });
+    return { run, sent, sms, lines, ledger };
+  };
+
+  it('goes on the 8th to the 10th, 10:00 to 20:00 London only: never on the 1st, when last month can still change', () => {
+    expect(awardsDue(DEC1)).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-10T19:59:00Z'))).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-01T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-07T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-11T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T09:59:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T20:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-07-08T09:30:00Z'))).toBe(true);                   // 10:30 London in summer time
+  });
+  it('outside those days and hours the Worker is not even asked', async () => {
+    const w = awardsWorker();
+    expect(await step(w, { now: Date.parse('2026-12-01T12:00:00Z') }).run()).toEqual([]);
+    expect(await step(w, { now: Date.parse('2026-12-08T09:00:00Z') }).run()).toEqual([]);
+    expect(w.calls).toEqual([]);
+  });
+  it('a Worker naming another month than this robot\'s last month sends nothing', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-10', text: TEXT, people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual(['awards: the Worker named 2026-10, not 2026-11']);
+    expect(s.sent).toEqual([]);
+  });
+  it('a text not confirmed is decided on a later run: delivered, or by SMS when the iMessage failed, never a third time', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    expect(s.sent).toHaveLength(3);
+    const failed = (n) => n.endsWith('03');
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, delivery: async (n) => (failed(n) ? { known: true, readable: true, error: 22 } : { known: true, readable: true, delivered: true }) });
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);                                                    // nobody gets the iMessage again
+    expect(next.sms).toEqual([{ number: '+447700900003', text: TEXT }]);
+    expect(next.lines).toEqual(['padel-paid: awards for 2026-11: 1 sent again by SMS']);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
+  });
+  it('the follow-up still runs on the day after the last awards day, inside the text hours', async () => {
+    const w = awardsWorker();
+    const s = step(w, { now: Date.parse('2026-12-10T19:50:00Z'), ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: Date.parse('2026-12-11T08:00:00Z'), delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await next.run();
+    expect(next.sms).toHaveLength(3);
+    expect(w.calls).toHaveLength(1);                                                  // the day after: no new texts, so no Worker read
+  });
+  it('one text each to the players on the list with a mobile, never Kevin, never twice', async () => {
+    const w = awardsWorker();
+    const s = step(w);
+    expect(await s.run()).toEqual([]);
+    expect(w.calls).toEqual([{ url: AWARDS_URL, key: 'robot-key-test' }]);
+    expect(s.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);   // 9 is not on the list; 1 is Kevin
+    expect(s.sent.every((x) => x.text === TEXT)).toBe(true);
+    expect(s.lines).toEqual(['padel-paid: awards for 2026-11: 3 sent']);
+    const again = step(w, { ledger: s.ledger });
+    expect(await again.run()).toEqual([]);
+    expect(again.sent).toEqual([]);
+  });
+  it('a month with every board empty texts nobody', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-11', text: '', people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+  it('a few a run: the rest go on the next run', async () => {
+    const many = { ...PLAYERS, players: { ...PLAYERS.players } };
+    const ids = [];
+    for (let i = 20; i < 28; i += 1) { many.players[i] = { page_name: `Test ${i}`, phones: [`+4477009000${i}`] }; ids.push(i); }
+    const w = awardsWorker({ ok: true, month: '2026-11', text: TEXT, people: ids });
+    const s = step(w, { players: many });
+    await s.run();
+    expect(s.sent).toHaveLength(AWARDS_PER_RUN);
+    const next = step(w, { players: many, ledger: s.ledger });
+    await next.run();
+    expect(next.sent).toHaveLength(ids.length - AWARDS_PER_RUN);
+    expect(new Set([...s.sent, ...next.sent].map((x) => x.number)).size).toBe(ids.length);
+  });
+  it('once a month per person, whatever happened: a refused text is reported and never tried again', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: (n) => (n.endsWith('02') ? { ok: false, why: 'Messages refused both iMessage and SMS' } : n.endsWith('03') ? { ok: null, via: 'iMessage (not yet delivered)' } : { ok: true, via: 'iMessage' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages refused both iMessage and SMS']);
+    const next = step(w, { ledger: s.ledger });
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);
+  });
+  it('an SMS the follow-up could not send is not followed by a fresh iMessage', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, smsCode: 1, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    expect(await next.run()).toEqual(['awards for 2026-11: Messages refused the SMS too']);
+    expect(next.sms).toHaveLength(3);
+    expect(next.sent).toEqual([]);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
+  });
+  it('Messages without permission stops after the first try, and nobody misses out once it is back; a Worker fault is reported', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages needs permission on the Mac (Privacy, Automation)']);
+    expect(s.sent).toHaveLength(1);
+    const stillOff = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    await stillOff.run();
+    expect(stillOff.sent.map((x) => x.number)).toEqual(['+447700900002']);               // the same first player again, nobody burnt
+    const back = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await back.run();
+    expect(back.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);
+    expect(await step(awardsWorker({ error: 'down' }, 500)).run()).toEqual(['awards: the Worker answered 500']);
+  });
+  it('the run sends the awards even with no booking waiting, and reports their problems', async () => {
+    const w = worker([]);
+    const g = go(w, splitwise(), { opts: { awards: async () => ['awards: the Worker answered 500'] } });
+    expect(await g.run()).toBe(1);
+    expect(g.lines.at(-1)).toBe('FAILED: padel-paid: awards: the Worker answered 500');
+  });
+});
+

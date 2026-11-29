@@ -52,7 +52,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // voteStatuses: one per request in order; 'applied-500' applies the change and then answers 500.
 // The phone key the mock Worker accepts (Kevin's phone, 30 Oct 2026): a request carrying it gets admin: true.
 const ADMIN_KEY = 'test-admin-key-0123456789abcdef';
-async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFrom = null, siFree = null, readyAt = null, crowdAt = null, booked = [], earlier = [] } = {}) {
+async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFrom = null, siFree = null, readyAt = null, crowdAt = null, booked = [], earlier = [], setup = null, levels = { players: [], scores: [] }, matchdaySeq = [], boards = null } = {}) {
   const person = { id: 1, name: 'Test Ann', venues: ['si', 'pdl', 'pp'], savedAt: null };
   const other = { id: 2, name: 'Test Bob', venues: ['si', 'pdl', 'pp'], savedAt: null };
   // readyAt 'HH': two more people, and Bob, Cat and Dan already on tomorrow at that hour, so
@@ -60,7 +60,7 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
   // crowdAt 'HH': six more people, and all eight (Ann too) on tomorrow at that hour: a second court's crowd.
   const PEOPLE = ['Test Cat', 'Test Dan', 'Test Eve', 'Test Fay', 'Test Gus', 'Test Hal'].map((name, i) => ({ id: i + 3, name, venues: ['si', 'pdl', 'pp'], savedAt: null }));
   const extras = crowdAt ? PEOPLE : readyAt ? PEOPLE.slice(0, 2) : [];
-  const store = { votes: new Map(), booked: booked.map((b) => ({ ...b })), bookedBodies: [], adminBodies: [], realNames: new Map(), added: [], headers: [], bodies: [], times: [], stateTimes: [], replyTimes: [], answered: 0, inflight: 0, maxInflight: 0, inflightBy: {}, maxInflightBy: {} };
+  const store = { boards: structuredClone(boards), boardsCalls: 0, matchday: {}, matchdaySeq: structuredClone(matchdaySeq), matchdayBodies: [], levels: structuredClone(levels), levelBodies: [], scoreBodies: [], feedbackBodies: [], votes: new Map(), booked: booked.map((b) => ({ ...b })), bookedBodies: [], adminBodies: [], realNames: new Map(), added: [], headers: [], bodies: [], times: [], stateTimes: [], replyTimes: [], answered: 0, inflight: 0, maxInflight: 0, inflightBy: {}, maxInflightBy: {} };
   if (readyAt) {
     const slot = `${londonDates(Date.now())[1]}|${readyAt}`;
     for (const pid of [2, 3, 4]) store.votes.set(`${pid}|${slot}`, { person_id: pid, slot });
@@ -70,6 +70,7 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
     for (const pid of [1, 2, 3, 4, 5, 6, 7, 8]) store.votes.set(`${pid}|${slot}`, { person_id: pid, slot });
   }
   store.removePerson = () => { store.gone = true; };
+  store.removedIds = new Set();                     // Kevin's phone's Remove (28 Nov 2026), as the Worker keeps it
   // The hours a person has ticked on the server (votes are keyed by person and hour).
   store.ticks = (pid = 1) => [...store.votes.values()].filter((v) => v.person_id === pid).map((v) => v.slot).sort();
   const state = () => {
@@ -84,17 +85,28 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
       { fetchedAt: at, goodAt: at, days: {} },
     );
     const named = (p) => (store.realNames.has(p.id) ? { ...p, realName: store.realNames.get(p.id) } : p);
-    const everyone = (store.gone ? [other, ...extras] : [person, other, ...extras]).concat(store.added);
-    return { ...computeState({ people: everyone.map(named), votes: [...store.votes.values()], booked: store.booked, availability, dates: londonDates(now), nowMs: now }), earlier };
+    const everyone = (store.gone ? [other, ...extras] : [person, other, ...extras]).concat(store.added).map(named);
+    const onList = everyone.filter((p) => !store.removedIds.has(p.id));
+    const gone = everyone.filter((p) => store.removedIds.has(p.id)).map((p) => ({ id: p.id, name: p.realName || p.name }));
+    return { ...computeState({ people: onList, votes: [...store.votes.values()], booked: store.booked, availability, dates: londonDates(now), nowMs: now }), gone, earlier, levels: store.levels, matchday: store.matchday };
   };
   const reply = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/api/**', async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     if (store.offline) return route.abort('internetdisconnected');      // no signal at all
+    // The league boards (28 Nov 2026): read once when the page opens and after a result. Answered before the
+    // request log below, so the save-ordering tests count exactly what they did before.
+    if (path === '/api/boards') {
+      store.boardsCalls++;
+      const today = londonDates(Date.now())[0];
+      const empty = (month) => ({ month, climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+      return reply(route, 200, store.boards || { ok: true, today, months: [empty(today.slice(0, 7)), empty('2000-01')] });
+    }
     store.headers.push(req.headers());
     const admin = req.headers()['x-admin-key'] === ADMIN_KEY;
-    if (path === '/api/state') { store.stateTimes.push(Date.now()); return reply(route, 200, { ...state(), admin }); }
+    // The robot's setup check rides only on Kevin's phone's replies, as the Worker sends it (27 Nov 2026).
+    if (path === '/api/state') { store.stateTimes.push(Date.now()); return reply(route, 200, { ...state(), admin, ...(admin ? { setup } : {}) }); }
     if (path === '/api/refresh') return reply(route, 200, { ...state(), refreshed: false, admin });
     if (path === '/api/admin') {                                         // the Worker's admin route, as far as the page uses it
       if (!admin) return reply(route, 401, { error: "Only Kevin's phone can do that" });
@@ -103,7 +115,35 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
       if (body.action === 'name') { if (body.real_name) store.realNames.set(body.id, body.real_name); else store.realNames.delete(body.id); }
       if (body.action === 'paid') Object.assign(store.booked.find((b) => b.slot === body.slot), { price_pence: Math.round(body.price * 100), players: JSON.stringify(body.players), paid_at: new Date().toISOString() });
       if (body.action === 'retry') { const e = earlier.find((x) => x.slot === body.slot); if (e) e.paid[body.step] = { state: null, at: null, note: null }; }
-      return reply(route, 200, { ...state(), admin: true });
+      if (body.action === 'remove') store.removedIds.add(body.id);
+      if (body.action === 'restore') store.removedIds.delete(body.id);
+      return reply(route, 200, { ...state(), admin: true, setup });
+    }
+    // Stage 2 (27 Nov 2026): the level, score and feedback saves, as far as the page uses them.
+    if (path === '/api/level') {
+      const body = req.postDataJSON();
+      store.levelBodies.push(body);
+      const row = store.levels.players.find((x) => x.id === body.person_id);
+      if (row) row.level = Number(body.level); else store.levels.players.push({ id: body.person_id, level: Number(body.level), matches: 0, reliability: 0, last: null });
+      return reply(route, 200, { ...state(), admin });
+    }
+    if (path === '/api/score') {
+      const body = req.postDataJSON();
+      store.scoreBodies.push(body);
+      store.levels.scores.unshift({ id: 900 + store.scoreBodies.length, on: body.played_on, a: body.team_a, b: body.team_b, sets: body.sets, rated: body.rated, kind: 'match', winner: 'a', finished: true, changes: {}, feedback: {}, enteredBy: body.entered_by, feedbackOpen: body.rated, voted: [] });
+      return reply(route, 200, { ...state(), admin });
+    }
+    if (path === '/api/matchday') {                                      // Stage 3: each POST shows the next state the test lined up
+      store.matchdayBodies.push(req.postDataJSON());
+      if (store.matchdaySeq.length) store.matchday = store.matchdaySeq.shift();
+      return reply(route, 200, { ...state(), admin });
+    }
+    if (path === '/api/feedback') {
+      const body = req.postDataJSON();
+      store.feedbackBodies.push(body);
+      const sc = store.levels.scores.find((x) => x.id === body.match_id);
+      if (sc) sc.voted.push(body.from_id);
+      return reply(route, 200, { ...state(), admin });
     }
     if (path === '/api/person') {                                        // adding a player by name
       const body = req.postDataJSON();
@@ -582,12 +622,29 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
     await row.locator('[data-book-form] select[name="minutes"]').selectOption('90');
     await row.locator('[data-book-form] button[type="submit"]').click();
     await expect(row.locator('.booked-line')).toContainText('Booked by Test Ann: St Ives 19:30, 90 min');
-    expect(store.bookedBodies).toEqual([{ slot: `${tomorrow}|19`, person_id: 1, venue: 'si', start: '19:30', minutes: 90, booked: true }]);
+    expect(store.bookedBodies).toEqual([{ slot: `${tomorrow}|19`, person_id: 1, venue: 'si', start: '19:30', minutes: 90, courts: 1, booked: true }]);
     await expect(page.locator(`[data-day="${tomorrow}"] small`)).toHaveText('Booked ✓');
     await row.locator('[data-unbook]').click();
     await expect(row.locator('.booked-line')).toHaveCount(0);
     await expect(row.locator('[data-mark]')).toHaveCount(1);
     await expect(page.locator(`[data-day="${tomorrow}"] small`)).toHaveText('');
+  });
+
+  // Kevin, 28 Nov 2026: "How do I book two courts on the app?" Two courts booked at once are recorded in one Save.
+  test('the Booked picker takes 1 or 2 courts: "2 (2 free)" when two are free, and Save sends courts: 2', async ({ page }) => {
+    const store = await mockPadel(page, { siClosedFrom: 7, siFree: { '19:00': { courts: 2, min: 60, max: 120 } } });
+    const tomorrow = await openAsTestAnn(page);
+    const row = page.locator('#row-19');
+    await row.locator('[data-mark]').click();
+    const courts = row.locator('[data-book-form] select[name="courts"]');
+    await expect(courts).toHaveValue('1');
+    await expect(courts.locator('option[value="2"]')).toHaveText('2 (2 free)');
+    await courts.selectOption('2');
+    await row.locator('[data-book-form] select[name="minutes"]').selectOption('90');      // another field changed: the choice holds
+    await expect(courts).toHaveValue('2');
+    await row.locator('[data-book-form] button[type="submit"]').click();
+    await expect(row.locator('.booked-line')).toContainText('Booked by Test Ann: St Ives 19:00, 90 min, 2 courts');
+    expect(store.bookedBodies).toEqual([{ slot: `${tomorrow}|19`, person_id: 1, venue: 'si', start: '19:00', minutes: 90, courts: 2, booked: true }]);
   });
 
   test('the Ready line\'s Booked button opens the picker in view, filled from that line', async ({ page }) => {
@@ -723,6 +780,45 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(page.locator('#people-rows')).toContainText('Test Carl');
     });
 
+    // 27 Nov 2026 (Kevin: adding players must not "cock up every time"): under each person, the robot's
+    // setup check says ready, what is missing, or not checked; adding a player needs the full name.
+    test('the People screen shows each player ready, missing something, or not checked, and Add needs a full name', async ({ page }) => {
+      const at = new Date(Date.now() - 5 * 60000).toISOString();
+      const setup = { at, people: {
+        1: { state: 'ready', notes: [] },
+        2: { state: 'missing', notes: ['not in the Padel WhatsApp group under that name', '<b>not bold</b>'] },
+      } };
+      const store = await mockPadel(page, { siClosedFrom: 7, setup });
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await expect(page.locator('#people-card')).toBeVisible();
+      const when = new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+      await expect(page.locator('#setup-line')).toHaveText(`Last check: ${when}.`);
+      const lines = page.locator('#people-rows tr.setup .setup-status');
+      await expect(lines).toHaveCount(2);
+      await expect(lines.nth(0)).toHaveText('✓ Ready for bookings');
+      await expect(lines.nth(1)).toHaveText('Needs: not in the Padel WhatsApp group under that name; <b>not bold</b>');   // shown as text, never as markup
+      await expect(lines.nth(1).locator('b')).toHaveCount(0);
+      // One word is refused before anything is sent; the full name goes through and shows "Not checked yet".
+      await page.locator('#add-player').fill('Carl');
+      await page.locator('#add-player-form button').click();
+      await expect(page.locator('#toast')).toContainText('first name and surname');
+      expect(store.added).toEqual([]);
+      await page.locator('#add-player').fill('Test Carl');
+      await page.locator('#add-player-form button').click();
+      await expect(page.locator('#people-rows')).toContainText('Test Carl');
+      await expect(lines).toHaveCount(3);
+      await expect(lines.nth(2)).toHaveText('Not checked yet');
+    });
+
+    test('before the robot\'s first check the People screen says so', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7 });
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await expect(page.locator('#setup-line')).toHaveText('The robot has not checked yet.');
+      await expect(page.locator('#people-rows tr.setup .setup-status').first()).toHaveText('Not checked yet');
+    });
+
     // 8 Nov 2026: a booking marked at 20:41 sat all night with no price because the price was a second
     // button. On Kevin's phone a booked hour with no price now opens its price box by itself.
     test('a booked hour with no price opens its price box by itself: players ticked, the price splits, and Save sends it', async ({ page }) => {
@@ -771,7 +867,7 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(row.locator('.paid-line')).toContainText('Paid £40.00, 3 playing');
       await expect(row.locator('.paid-line')).toContainText('Splitwise: waiting');
       await expect(row.locator('[data-paid-form]')).toHaveCount(0);       // nothing left to fill in
-      expect(store.bookedBodies).toEqual([{ slot: `${tomorrow}|19`, person_id: 1, venue: 'si', start: '19:00', minutes: 60, booked: true, price: 40, players: [2, 3, 1] }]);
+      expect(store.bookedBodies).toEqual([{ slot: `${tomorrow}|19`, person_id: 1, venue: 'si', start: '19:00', minutes: 60, courts: 1, booked: true, price: 40, players: [2, 3, 1] }]);
       expect(store.adminBodies).toEqual([]);                              // one save, not two
     });
 
@@ -846,6 +942,61 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(page.locator('#row-19 .paid-line')).not.toContainText('entry 5000');
     });
 
+    // Kevin, 28 Nov 2026: "Can I have the option to remove people from the app please?"
+    test('Remove asks first, takes the player off the lists, keeps their share of a paid booking, and Put back returns them', async ({ page }) => {
+      const tomorrow = londonDates(Date.now())[1];
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', booked: [bookedRow(tomorrow, { price_pence: 4000, players: '[1,2,3,4]', paid_at: new Date().toISOString(), splitwise_state: 'done' })] });
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await expect(page.locator('#removed-line')).toBeHidden();
+      page.once('dialog', (d) => d.dismiss());                                     // No: nothing is sent
+      await page.locator('[data-remove="2"]').click();
+      await expect(page.locator('[data-remove="2"]')).toBeVisible();
+      expect(store.adminBodies).toEqual([]);
+      page.once('dialog', (d) => { expect(d.message()).toContain('Remove Test Bob from the app?'); d.accept(); });
+      await page.locator('[data-remove="2"]').click();
+      await expect(page.locator('#toast')).toContainText('Test Bob removed.');
+      expect(store.adminBodies).toEqual([{ action: 'remove', id: 2 }]);
+      await expect(page.locator('[data-remove="2"]')).toHaveCount(0);              // off the People list
+      await expect(page.locator('#removed-line')).toContainText('Removed: Test Bob');
+      await page.locator(`[data-day="${tomorrow}"]`).click();
+      await expect(page.locator('#row-19 .paid-line')).toContainText('Paid £40.00, 4 playing (TA TB TC TD), £10.00 each');   // still his share
+      await expect(page.locator('#row-19 .booked-line')).toContainText('Test Bob');                                          // he booked it
+      await page.locator('[data-restore="2"]').click();
+      await expect(page.locator('#toast')).toContainText('Test Bob is back on the list.');
+      expect(store.adminBodies).toEqual([{ action: 'remove', id: 2 }, { action: 'restore', id: 2 }]);
+      await expect(page.locator('[data-remove="2"]')).toBeVisible();
+      await expect(page.locator('#removed-line')).toBeHidden();
+    });
+
+    // Review of the Remove change: a removed player must never be stuck in a price box he cannot be taken out of.
+    test('the price box after a Remove: a removed booker is not ticked on an unpaid hour; on a paid one he can be kept or taken off', async ({ page }) => {
+      const [, tomorrow, dayAfter] = londonDates(Date.now());
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', booked: [
+        bookedRow(tomorrow),                                                                                    // Bob booked it, no price yet
+        bookedRow(dayAfter, { person_id: 3, price_pence: 4000, players: '[1,2,3,4]', paid_at: new Date().toISOString() }),
+      ] });
+      store.removedIds.add(2);                                                                                 // Bob was removed
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${tomorrow}"]`).click();
+      const form = page.locator('#row-19 [data-paid-form]');
+      await expect(form).toBeVisible();
+      await expect(form.locator('[data-paid-player][aria-pressed="true"]')).toHaveText(['Test Cat', 'Test Dan']);
+      await expect(form.locator('[data-paid-player="2"]')).toHaveCount(0);
+      await expect(form.locator('.note')).toContainText('2 playing.');                                         // not counted out of sight either
+      await form.locator('[data-paid-cancel]').click();
+      await page.locator(`[data-day="${dayAfter}"]`).click();
+      await page.locator('#row-19 [data-paid-open]').click();
+      const paid = page.locator('#row-19 [data-paid-form]');
+      await expect(paid.locator('[data-paid-player="2"]')).toHaveAttribute('aria-pressed', 'true');           // still on it, and shown
+      await paid.locator('[data-paid-player="2"]').click();                                                     // taken off
+      await expect(paid.locator('.note')).toContainText('3 playing, £13.33 each.');
+      await paid.locator('button[type="submit"]').click();
+      await expect(page.locator('#row-19 [data-paid-form]')).toHaveCount(0);
+      expect(store.adminBodies).toEqual([{ action: 'paid', slot: `${dayAfter}|19`, price: 40, players: [1, 3, 4] }]);
+    });
+
     test('a paid booking shows its status to everyone, with no Undo except on Kevin\'s phone', async ({ page }) => {
       const tomorrow = londonDates(Date.now())[1];
       await mockPadel(page, { siClosedFrom: 7, booked: [bookedRow(tomorrow, { price_pence: 3600, players: '[1,2]', paid_at: new Date().toISOString(), splitwise_state: 'done', texts_state: 'failed', texts_note: 'Messages refused' })] });
@@ -879,4 +1030,416 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       expect(await page.evaluate(() => localStorage.getItem('padel.k'))).toBeNull();
     });
   });
+
+  // Stage 2 (Kevin, 27 Nov 2026): levels on Playtomic's 0 to 7 scale, scores, feedback, a league table.
+  test.describe('levels and scores (27 Nov 2026)', () => {
+    const today = () => londonDates(Date.now())[0];
+    const scored = (extra = {}) => ({ id: 7, on: today(), a: [1, 2], b: [3, 4], sets: [[6, 4], [6, 3]], rated: true, kind: 'match', winner: 'a', finished: true,
+      changes: { 1: 0.177, 2: 0.186, 3: -0.177, 4: -0.177 }, feedback: {}, enteredBy: 1, feedbackOpen: true, voted: [], ...extra });
+
+    // Kevin, 28 Nov 2026: "start everyone at 2.5"; no picker, so nobody low-balls their own start.
+    test('Your level shows the 2.5 start with its Playtomic band and no picker', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 2.5, matches: 0, reliability: 0, last: null }], scores: [] } });
+      await openAsTestAnn(page);
+      await expect(page.locator('#level-body strong')).toHaveText('2.50');
+      await expect(page.locator('#level-body')).toContainText('Intermediate: Most shots nearly there');
+      await expect(page.locator('#level-body')).toContainText('Everyone starts at 2.5, the bottom of Playtomic\'s Intermediate band');
+      await expect(page.locator('#level-body a')).toHaveAttribute('href', 'https://playerhelp.playtomic.com/hc/article_attachments/19831794916753');
+      await expect(page.locator('#level-body select, #level-body input, #level-body button')).toHaveCount(0);
+    });
+
+    // 28 Nov 2026, seen on the live page: a long list made the page wider than the phone; the empty league
+    // read "1."; form rows took the hour cards' border.
+    test('on a phone the score form fits the screen, its Save button reads, and the empty league has no number', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      const save = page.locator('#score-form button[type="submit"]');
+      await expect(save).toHaveText('Save score');
+      const box = await save.boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      await expect(page.locator('#league li.empty')).toHaveText('Nobody has picked a level yet.');
+      expect(await page.locator('#score-form .sf-row').first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px');
+    });
+
+    test('once scores have moved a level, the card shows it with the count and reliability', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 3.18, matches: 2, reliability: 10, last: 0.18 }], scores: [] } });
+      await openAsTestAnn(page);
+      await expect(page.locator('#level-body strong')).toHaveText('3.18');
+      await expect(page.locator('#level-body')).toContainText('Intermediate: Comfortable with most shots');
+      await expect(page.locator('#level-body')).toContainText('2 so far, reliability 10%');
+    });
+
+    test('the league table lists levels highest first with the last change, and who has no level yet', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, readyAt: '19', levels: { players: [
+        { id: 2, level: 2.69, matches: 1, reliability: 5, last: 0.186 }, { id: 1, level: 3.18, matches: 1, reliability: 5, last: 0.177 }, { id: 3, level: null, matches: 0, reliability: 0, last: null },
+      ], scores: [] } });
+      await openAsTestAnn(page);
+      await expect(page.locator('#league li')).toHaveText([/^3\.18 Test Ann \+0\.18\s+1 score, reliability 5%$/, /^2\.69 Test Bob \+0\.19\s+1 score, reliability 5%$/]);
+      await expect(page.locator('#no-level')).toHaveText('No level yet: Test Cat, Test Dan.');
+    });
+
+    test('Add a score: two pairs and the games go in one body, and what was typed survives a redraw', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('4');
+      await Promise.all([                                                         // a redraw from a fresh reply, landed before typing on
+        page.waitForResponse((r) => r.url().includes('/api/refresh')),
+        page.locator('#check-now').click(),
+      ]);
+      await expect(page.locator('#check-now')).toBeEnabled();
+      await expect(page.locator('[data-sf="s0a"]')).toHaveValue('6');
+      await expect(page.locator('[data-sf="b1"]')).toHaveValue('4');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#score-form')).toHaveCount(0);
+      expect(store.scoreBodies).toHaveLength(1);
+      expect(store.scoreBodies[0]).toEqual({ key: expect.stringMatching(/^[A-Za-z0-9-]{8,64}$/), entered_by: 1, played_on: today(), team_a: [1, 2], team_b: [3, 4], sets: [[6, 4], [6, 3]], rated: true });
+      await expect(page.locator('#scores li').first()).toContainText('Test Ann + Test Bob 6-4 6-3 Test Cat + Test Dan');
+      // Three players is refused on the page, before anything is sent.
+      await page.locator('[data-score-open]').click();
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#toast')).toContainText('four different players');
+      expect(store.scoreBodies).toHaveLength(1);
+    });
+
+    test('a set with one pair\'s games left blank is refused before anything is sent, and the form is gone for the next person on the phone', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#toast')).toContainText("Put in both pairs' games for set 1");
+      expect(store.scoreBodies).toEqual([]);
+      await page.locator('#switch').click();
+      await page.locator('[data-person="2"]').click();
+      await expect(page.locator('#score-form')).toHaveCount(0);
+    });
+
+    test('a second score for the same four on the same day asks first: No sends nothing, Yes sends it', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', levels: { players: [], scores: [scored({ feedbackOpen: false })] } });
+      await openAsTestAnn(page);
+      const fill = async () => {
+        await page.locator('[data-score-open]').click();
+        await page.locator('[data-sf="a1"]').selectOption('4');
+        await page.locator('[data-sf="b0"]').selectOption('2');
+        await page.locator('[data-sf="b1"]').selectOption('3');
+        await page.locator('[data-sf="s0a"]').fill('6');
+        await page.locator('[data-sf="s0b"]').fill('2');
+      };
+      await fill();
+      page.once('dialog', (d) => d.dismiss());
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#score-form')).toHaveCount(1);
+      expect(store.scoreBodies).toEqual([]);
+      page.once('dialog', (d) => d.accept());
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#score-form')).toHaveCount(0);
+      expect(store.scoreBodies).toHaveLength(1);
+    });
+
+    test('a player in a fresh rated score sees the changes, marks the other three and sends feedback once', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', levels: { players: [], scores: [scored()] } });
+      await openAsTestAnn(page);
+      const li = page.locator('#scores li').first();
+      await expect(li).toContainText('TA +0.18, TB +0.19, TC −0.18, TD −0.18');
+      await expect(li.locator('[data-fb]')).toHaveCount(3);
+      await li.locator('[data-fb="7|3"]').selectOption('higher');
+      await li.locator('[data-fb-send]').click();
+      await expect(page.locator('#scores li').first()).toContainText('your feedback is in');
+      expect(store.feedbackBodies).toEqual([{ match_id: 7, from_id: 1, votes: { 2: 'expected', 3: 'higher', 4: 'expected' } }]);
+    });
+
+    test('a friendly or unfinished score says so; someone who did not play sees no feedback', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, readyAt: '19', levels: { players: [], scores: [
+        scored({ id: 8, rated: false, changes: {}, feedbackOpen: false }), scored({ id: 9, a: [2, 3], b: [4, 5], finished: false, sets: [[6, 4], [3, 2]] }),
+      ] } });
+      await openAsTestAnn(page);
+      await expect(page.locator('#scores li').nth(0)).toContainText('Friendly: no level change.');
+      await expect(page.locator('#scores li').nth(1)).toContainText('Unfinished: half the usual change.');
+      await expect(page.locator('#scores [data-fb]')).toHaveCount(0);
+    });
+
+    test('Kevin\'s phone: Delete asks first, and a level can be set for anyone on the People screen', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', levels: { players: [], scores: [scored({ feedbackOpen: false })] } });
+      await page.addInitScript((k) => { localStorage.setItem('padel.person', '1'); localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await page.goto(PAGE);
+      page.once('dialog', (d) => d.accept());
+      await page.locator('[data-score-delete="7"]').click();
+      await expect.poll(() => store.adminBodies).toEqual([{ action: 'score-delete', id: 7 }]);
+      await page.locator('[data-level-id="2"]').fill('2.5');
+      await page.locator('[data-set-level="2"]').click();
+      await expect.poll(() => store.adminBodies.at(-1)).toEqual({ action: 'level', id: 2, level: '2.5' });
+    });
+  });
+
+  // Stage 3 (Kevin, 28 Nov 2026): match day on today's booked hour.
+  test.describe('match day (28 Nov 2026)', () => {
+    const today = () => londonDates(Date.now())[0];
+    const SLOT = () => `${today()}|19`;
+    // The page's clock at 10:00 today, so today's 19:00 booking shows whatever time the suite runs.
+    const at10 = async (page) => { await page.clock.setFixedTime(new Date(`${today()}T10:00:00Z`)); };
+    const booking = (players) => ({ slot: SLOT(), person_id: 1, venue: 'pdl', start: '19:00', minutes: 90, courts: 1, price_pence: 3000, players: JSON.stringify(players), paid_at: new Date().toISOString() });
+    const kc = (extra = {}) => ({ no: 1, kind: 'kc', version: 0, players: [1, 2, 3, 4, 5], kings: [1, 2], challengers: [3, 4], queue: [5], streak: 0, points: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, games: 0, canUndo: false, mode: 'fair', ...extra });
+    const openToday = async (page) => {
+      await at10(page);
+      await page.addInitScript(() => { localStorage.setItem('padel.person', '1'); });
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${today()}"]`).click();
+    };
+
+    test('a player starts match day; five players get Kings and challengers with the kings, challengers, queue and points shown', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', booked: [], matchdaySeq: [] });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc()] } });
+      await openToday(page);
+      await page.locator(`[data-md-start="${SLOT()}"]`).first().click();
+      await expect(page.locator('.md-court h4')).toHaveText('Court 1: Kings and challengers');
+      expect(store.matchdayBodies).toEqual([{ person_id: 1, slot: SLOT(), action: 'start', mode: 'fair' }]);
+      const court = page.locator('.md-court');
+      await expect(court).toContainText('Kings: Test Ann + Test Bob');
+      await expect(court).toContainText('Challengers: Test Cat + Test Dan');
+      await expect(court).toContainText('Next: Test Eve');
+      await expect(court).toContainText('none yet. 0 games played.');
+    });
+
+    test('Kings won, then who lost the last point: one game sent with the version seen; the tally and Undo follow', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 4 })] } };
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc({ version: 5, challengers: [4, 5], queue: [3], streak: 1, points: { 1: 1, 2: 1, 3: 0, 4: 0, 5: 0 }, games: 1, canUndo: true })] } });
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc({ version: 6 })] } });
+      await openToday(page);
+      await page.locator(`[data-md-win="${SLOT()}|1|kings"]`).click();
+      await expect(page.locator('.md-court')).toContainText('Who lost the last point?');
+      await expect(page.locator('[data-md-lost]')).toHaveText(['Test Cat', 'Test Dan']);   // the challengers lost
+      await page.locator(`[data-md-lost="${SLOT()}|1|3"]`).click();
+      await expect(page.locator('.md-court')).toContainText('Kings: Test Ann + Test Bob (1 in a row)');
+      await expect(page.locator('.md-tally')).toContainText('Test Ann 1, Test Bob 1, Test Cat 0');
+      expect(store.matchdayBodies).toEqual([{ person_id: 1, slot: SLOT(), action: 'kc-game', group: 1, version: 4, winner: 'kings', lost_by: 3 }]);
+      await page.locator(`[data-md-undo="${SLOT()}|1"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'kc-undo', group: 1, version: 5 });
+    });
+
+    // Kevin, 28 Nov 2026: after the kings' third win in a row the next two in line are kings; with five players
+    // the better king stays on as a challenger and the better challenger moves across.
+    test('a third kings\' win with five players asks who played better, king then challenger, and sends both', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 8, streak: 2, games: 2, canUndo: true })] } };
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc({ version: 9, kings: [5, 4], challengers: [3, 1], queue: [2], games: 3, canUndo: true })] } });
+      await openToday(page);
+      await page.locator(`[data-md-win="${SLOT()}|1|kings"]`).click();
+      await expect(page.locator('.md-court')).toContainText('which king played better?');
+      await expect(page.locator('[data-md-stay]')).toHaveText(['Test Ann', 'Test Bob']);
+      await page.locator(`[data-md-stay="${SLOT()}|1|1"]`).click();
+      await expect(page.locator('[data-md-cross]')).toHaveText(['Test Cat', 'Test Dan']);
+      await page.locator(`[data-md-cross="${SLOT()}|1|4"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'kc-game', group: 1, version: 8, winner: 'kings', stay_king: 1, cross: 4 });
+      await expect(page.locator('.md-court')).toContainText('Kings: Test Eve + Test Dan');
+    });
+
+    test('a third kings\' win with six players goes straight in: the two waiting become kings', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5, 6]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null }, { id: 6, name: 'Test Fay', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 3, players: [1, 2, 3, 4, 5, 6], queue: [5, 6], streak: 2, games: 2, canUndo: true, points: { 1: 2, 2: 2, 3: 0, 4: 0, 5: 0, 6: 0 } })] } };
+      await openToday(page);
+      await page.locator(`[data-md-win="${SLOT()}|1|kings"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'kc-game', group: 1, version: 3, winner: 'kings' });
+    });
+
+    test('a match court opens Add a score with its pairs filled in; Swap sends the two players', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4]));
+      store.matchday = { [SLOT()]: { note: '', groups: [{ no: 1, kind: 'match', version: 0, players: [1, 2, 3, 4], a: [1, 4], b: [2, 3], mode: 'fair' }] } };
+      await openToday(page);
+      await expect(page.locator('.md-court')).toContainText('Test Ann + Test Dan v Test Bob + Test Cat');
+      await page.locator(`[data-md-score="${SLOT()}|1"]`).click();
+      await expect(page.locator('[data-sf="a0"]')).toHaveValue('1');
+      await expect(page.locator('[data-sf="a1"]')).toHaveValue('4');
+      await expect(page.locator('[data-sf="b0"]')).toHaveValue('2');
+      await expect(page.locator('[data-sf="b1"]')).toHaveValue('3');
+      await page.locator(`[data-md-swap-a="${SLOT()}"]`).selectOption('1');
+      await page.locator(`[data-md-swap-b="${SLOT()}"]`).selectOption('2');
+      await page.locator(`[data-md-swap="${SLOT()}"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'swap', a: 1, b: 2 });
+    });
+
+    test('a booked hour stays on today\'s list after it has started, so match day is there all game', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4]));
+      await page.clock.setFixedTime(new Date(`${today()}T20:40:00Z`));
+      await page.addInitScript(() => { localStorage.setItem('padel.person', '1'); });
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(page.locator('#row-19')).toBeVisible();
+      await expect(page.locator('#row-18')).toHaveCount(0);
+      await expect(page.locator(`[data-md-start="${SLOT()}"]`)).toBeVisible();
+      await expect(page.locator(`[data-unbook="${SLOT()}"]`)).toHaveCount(0);   // started: no Undo of the booking
+      await page.locator(`[data-slot="${SLOT()}"]`).click();
+      await expect(page.locator('#toast')).toContainText('That hour has started.');
+    });
+
+    test('a clash with another phone shows the latest court instead of sticking; who sits out is named', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: 'Only 12 fit: 1 sit out', sitOut: [5], groups: [kc({ version: 4 })] } };
+      await page.route('**/api/matchday', (route) => { store.matchday = { [SLOT()]: { note: '', sitOut: [], groups: [kc({ version: 9, games: 5, streak: 2 })] } }; return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Someone else just recorded a game: here is the latest' }) }); });
+      await openToday(page);
+      await expect(page.locator('.md')).toContainText('Sitting out: Test Eve');
+      await page.locator(`[data-md-win="${SLOT()}|1|kings"]`).click();
+      await page.locator(`[data-md-lost="${SLOT()}|1|3"]`).click();
+      await expect(page.locator('#toast')).toContainText('Someone else just recorded a game');
+      await expect(page.locator('.md-court')).toContainText('(2 in a row)');                   // the latest, read again
+      await expect(page.locator('.md-tally')).toContainText('5 games played.');
+      await expect(page.locator('[data-md-lost]')).toHaveCount(0);
+    });
+
+    // Kevin, 28 Nov 2026: no phones on court, so the points each player won as king go in at the end.
+    test('no phone on court: the points go in at the end for everyone, numbers only; then Undo the points', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 2 })] } };
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc({ version: 3, tallied: true, canUndo: true, points: { 1: 6, 2: 4, 3: 2, 4: 1, 5: 0 } })] } });
+      store.matchdaySeq.push({ [SLOT()]: { note: '', groups: [kc({ version: 4 })] } });
+      await openToday(page);
+      await page.locator(`[data-md-tally-open="${SLOT()}|1"]`).click();
+      const court = page.locator('.md-court');
+      await expect(court).toContainText('Type the points each player won as king.');
+      await expect(court.locator('[data-md-win]')).toHaveCount(0);                            // the tap buttons step aside
+      await expect(court.locator('.md-points label')).toHaveText(['Test Ann', 'Test Bob', 'Test Cat', 'Test Dan', 'Test Eve']);
+      for (const [id, n] of [[1, '6'], [2, '4'], [3, '2'], [4, '1']]) await page.locator(`[data-md-tally-pt="${SLOT()}|1|${id}"]`).fill(n);
+      await page.locator(`[data-md-tally-save="${SLOT()}|1"]`).click();                         // Eve left blank: refused, nothing sent
+      await expect(page.locator('#toast')).toHaveText('Type a number for everyone: 0 if they won nothing as king.');
+      expect(store.matchdayBodies).toEqual([]);
+      await page.locator('#check-now').click();                                                  // a redraw keeps what was typed
+      await expect(page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`)).toHaveValue('6');
+      await page.locator(`[data-md-tally-pt="${SLOT()}|1|5"]`).fill('0');
+      await page.locator(`[data-md-tally-save="${SLOT()}|1"]`).click();
+      await expect(page.locator('.md-tally')).toHaveText('Points typed in at the end: Test Ann 6, Test Bob 4, Test Cat 2, Test Dan 1, Test Eve 0.');
+      expect(store.matchdayBodies).toEqual([{ person_id: 1, slot: SLOT(), action: 'kc-tally', group: 1, version: 2, points: { 1: 6, 2: 4, 3: 2, 4: 1, 5: 0 } }]);
+      await expect(court.locator('[data-md-win]')).toHaveCount(0);
+      await expect(court.locator('[data-md-tally-open]')).toHaveCount(0);
+      await page.locator(`[data-md-undo="${SLOT()}|1"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'kc-undo', group: 1, version: 3 });
+      await expect(page.locator('#toast')).toHaveText('Points taken back.');
+      await expect(court.locator('[data-md-tally-open]')).toHaveCount(1);                       // back to a court with no game
+    });
+
+    test('typed points survive another phone\'s change to the court while the same players are on it, and go when the line-up changes', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 2 })] } };
+      await openToday(page);
+      await page.locator(`[data-md-tally-open="${SLOT()}|1"]`).click();
+      await page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`).fill('6');
+      // A swap within the court, as the Worker sends it: Ann and Cat change places in every list, players included.
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 3, players: [3, 2, 1, 4, 5], kings: [3, 2], challengers: [1, 4] })] } };
+      await page.locator('#check-now').click();
+      await expect(page.locator(`[data-md-tally-pt="${SLOT()}|1|1"]`)).toHaveValue('6');
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 0, players: [1, 2, 3, 4, 6], queue: [6], points: { 1: 0, 2: 0, 3: 0, 4: 0, 6: 0 } })] } };   // new teams: Eve swapped out
+      await page.locator('#check-now').click();
+      await expect(page.locator('[data-md-tally-pt]')).toHaveCount(0);
+      await expect(page.locator(`[data-md-tally-open="${SLOT()}|1"]`)).toHaveCount(1);
+    });
+
+    test('a court with a game tapped offers no typing in at the end', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4, 5]));
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      store.matchday = { [SLOT()]: { note: '', groups: [kc({ version: 5, games: 1, streak: 1, canUndo: true, points: { 1: 1, 2: 1, 3: 0, 4: 0, 5: 0 } })] } };
+      await openToday(page);
+      await expect(page.locator('[data-md-win]')).toHaveCount(2);
+      await expect(page.locator('[data-md-tally-open]')).toHaveCount(0);
+    });
+  });
+  // Kevin, 28 Nov 2026: league tables "to make it a bit more of a competitive social experience".
+  test.describe('league boards (28 Nov 2026)', () => {
+    const boards = {
+      ok: true, today: '2026-11-28',
+      months: [
+        { month: '2026-11', climbers: [{ id: 2, gain: 0.3 }, { id: 1, gain: 0.15 }], kings: [{ id: 3, points: 7, sessions: 2 }], wins: [{ id: 2, won: 3, lost: 0 }, { id: 1, won: 2, lost: 1 }],
+          partners: [{ ids: [1, 2], won: 2, played: 2 }], giants: [{ on: '2026-11-10', win: [1, 2], lose: [3, 4], sets: [[6, 2], [6, 3]], chance: 0.24 }], turnedUp: [{ id: 1, sessions: 2 }] },
+        { month: '2026-10', climbers: [{ id: 4, gain: 0.42 }], kings: [], wins: [{ id: 3, won: 5, lost: 1 }], partners: [], giants: [], turnedUp: [] },
+      ],
+    };
+    test('the League card shows this month\'s boards, last month\'s winners, and switches month; a 3-win streak gets its badge', async ({ page }) => {
+      const levels = { players: [{ id: 1, level: 3.1, matches: 4, reliability: 20, last: 0.1, streak: 3 }, { id: 2, level: 3.4, matches: 4, reliability: 20, last: 0.2, streak: 2 }], scores: [] };
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', boards, levels });   // readyAt brings Cat (3) and Dan (4)
+      await openAsTestAnn(page);
+      const card = page.locator('#boards-card');
+      await expect(card.locator('#board-winners')).toHaveText('October 2026 winners: Climber: Test Dan (+0.42), Most wins: Test Cat (5).');
+      await expect(card.locator('#boards')).toContainText('November 2026, so far.');
+      await expect(card.locator('.boards h3')).toHaveText(['Climbers', 'Kings of the month', 'Match wins', 'Best partnership', 'Giant killer', 'Turned up most']);
+      await expect(card.locator('.boards ol').nth(0).locator('li')).toHaveText(['Test Bob +0.30', 'Test Ann +0.15']);
+      await expect(card.locator('.boards ol').nth(1).locator('li')).toHaveText(['Test Cat 7 points (2 sessions)']);
+      await expect(card.locator('.boards ol').nth(2).locator('li')).toHaveText(['Test Bob 3 won, 0 lost', 'Test Ann 2 won, 1 lost']);
+      await expect(card.locator('.boards ol').nth(3).locator('li')).toHaveText(['Test Ann + Test Bob 2 wins from 2']);
+      await expect(card.locator('.boards ol').nth(4).locator('li')).toContainText('Test Ann + Test Bob beat Test Cat + Test Dan 6-2 6-3, a 24% chance');
+      await expect(card.locator('.boards ol').nth(5).locator('li')).toHaveText(['Test Ann 2 sessions']);
+      await card.locator('[data-board-month="1"]').click();
+      await expect(card.locator('[data-board-month="1"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(card.locator('#boards')).toContainText('October 2026.');
+      await expect(card.locator('.boards ol').nth(1).locator('li')).toHaveText(['Nobody yet.']);
+      await expect(card.locator('.boards ol').nth(0).locator('li')).toHaveText(['Test Dan +0.42']);
+      // The Levels table: Ann has won 3 in a row, Bob 2 (no badge).
+      await expect(page.locator('#league li', { hasText: 'Test Ann' }).locator('.badge')).toHaveText('3 in a row');
+      await expect(page.locator('#league li', { hasText: 'Test Bob' }).locator('.badge')).toHaveCount(0);
+      expect(store.boardsCalls).toBe(1);                                              // read once when the page opens
+    });
+
+    test('a saved score reads the boards again; a board that cannot be read says so in its card', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19', boards });
+      await openAsTestAnn(page);
+      await expect(page.locator('#boards')).toContainText('November 2026, so far.');
+      await expect.poll(() => store.boardsCalls).toBe(1);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('2');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      await expect.poll(() => store.boardsCalls).toBe(2);
+      // A refresh that fails keeps the boards shown and says they are from earlier.
+      await page.route('**/api/boards', (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Boards are down' }) }));
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('1');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('1');
+      page.once('dialog', (d) => d.accept());                                        // the same four again today: the page asks first
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(2);
+      await expect(page.locator('#boards')).toContainText("Couldn't refresh the boards: Boards are down These are from earlier.");
+      await expect(page.locator('#boards')).toContainText('November 2026, so far.');
+      await page.reload();
+      await expect(page.locator('#boards')).toHaveText("Couldn't load the boards: Boards are down");
+    });
+  });
 });
+

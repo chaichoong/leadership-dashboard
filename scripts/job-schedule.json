@@ -240,7 +240,7 @@
  },
  "apple-notes-bridge": {
   "backgroundSafe": true,
-  "backgroundSafeNote": "15 Oct 2026: may run in the guest lane while content-engine's render is a declared background phase (job-queue.py background). It gave up after 360 minutes behind the render on 14 AND 15 Oct 2026 and never ran either night, while needing about a minute (median 76 s, longest 132 s over 55 runs on the queue log). Light work: osascript reads of the Apple Notes Brain folder and Reminders into the brain inbox. No render, no browser, nothing of the Content Engine's own state.",
+  "backgroundSafeNote": "15 Oct 2026: may run in the guest lane while content-engine's render is a declared background phase (job-queue.py background). It gave up after 360 minutes behind the render on 14 AND 15 Oct 2026 and never ran either night, while needing about a minute (median 76 s, longest 132 s over 55 runs on the queue log). Light work: osascript reads of the Apple Notes Brain folder and Reminders into the brain inbox. No render, no browser, nothing of the Content Engine's own state. 23 Nov 2026: the same slot now also runs scripts/freeform-bridge.py, which opens Freeform hidden for 90 s to 10 min so iCloud can deliver, redraws any changed board with Pillow (about 350 MB on the largest board, 670 MB for a few seconds if it needs a second look) and closes Freeform. First run from launchd took 111 s with no board changed; a full 10-minute wait plus a few changed boards stays inside the 20-minute guest ceiling.",
   "guestMaxRuntimeMinutes": 20,
   "guestMaxRuntimeNote": "20 minutes, used ONLY when this job runs in the guest lane beside the nightly render (review of PR #788, 15 Oct 2026): the render's job waits for a guest still inside before its next step, so a guest's ceiling is time the night can lose. A normal run keeps maxRuntimeMinutes. The longest completed runs of the four guests on the queue log are publish-brain 1,075 s (18 Aug 2026) and compound-brain 951 s (27 Aug 2026).",
   "queueTimeoutMinutes": 360,
@@ -352,7 +352,14 @@
   "maxLateMinutes": 120,
   "mode": "wrapped",
   "queued": false,
-  "note": "reaps preview servers and test browsers that outlived their session. Must run even while a routine holds the queue, since a stuck routine is exactly when strays pile up"
+  "note": "reaps preview servers and test browsers that outlived their session, and since 22 Nov 2026 turns red when memory runs low or one program passes 4 GB (fseventsd reached 14.4 GB and froze the Mac that morning). Must run even while a routine holds the queue, since a stuck routine is exactly when strays pile up"
+ },
+ "monday-restart": {
+  "cron": "25 7 * * 1",
+  "maxLateMinutes": 30,
+  "mode": "wrapped",
+  "queued": false,
+  "note": "Kevin, 22 Nov 2026: a planned weekly restart, to clear slow leaks like the fseventsd one that froze the Mac that morning. Some weeks skip (on the last 8 Mondays the quiet-period rule alone allowed 4), so the hourly memory alarm in mac-guard is the backstop, and two weeks without a restart turns this job red. Starts at Monday 07:25 and restarts once daily-ops and every running job have finished, because FileVault holds every job until Kevin types his password and he is at the Mac by 08:00-08:30 on Mondays. The same launchd job runs at login (RunAtLoad) and re-runs the jobs whose time fell while the Mac waited. Skips on a broken launchd file, someone using the Mac, or work still running at 08:45. OUTSIDE the queue on purpose: it must not wait behind the routines it would restart."
  },
  "magic-battery": {
   "cron": "25 * * * *",
@@ -376,6 +383,10 @@
   "needs": [
    "network"
   ],
+  "signins": [
+   "secure.splitwise.com"
+  ],
+  "signinsNote": "27 Nov 2026: padel-paid.mjs (run by this job) adds each paid booking to Kevin's Padel Splitwise group in the robot's signed-in browser. The robot's Splitwise sign-in lapsed between 23 and 24 Nov; the 06:40 keep-alive saw it signed out four mornings running and raised nothing because no job listed it, so the 29 Nov booking stalled. Listed here, the keep-alive asks Kevin to sign in the first morning it lapses.",
   "retryWhenDeferred": false,
   "retryWhenDeferredNote": "Deliberately OFF, not forgotten. It runs every 15 minutes, so a deferred slot is picked up by the next one; re-firing it would add a duplicate read of Matchi, not rescue a lost day.",
   "note": "Kevin, 27 Oct 2026 (the padel group page, workers/padel): reads which courts are free at St Ives Golf Club and PDL Padel United Cambridge from Matchi (28 pages: 14 days at each, 250 ms apart) and POSTs the parsed days to the padel Worker's /api/courts with the robot key in ~/.config/od/padel_robot_key. On the Mac because Matchi answers every request from Cloudflare with HTTP 429. Quiet outside 06:30 to 23:00 London (decided in the script, so the cron's 06:00 and 06:15 runs exit at once). Outside the queue like home-battery: no model, seconds of work, and a read stuck behind a long render would leave the page showing \"couldn't check\" (the Worker counts a Matchi read for 45 minutes only). Fails loudly when any page cannot be parsed (a Matchi markup change), a venue errors on every day that should be open, an open day has no court cells, or the POST is not 200; a read the Worker refuses as over 10 minutes old fails once with \"did the Mac sleep?\" (the Mac mini does not sleep)."

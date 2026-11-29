@@ -23,6 +23,8 @@ const CHECK = resolve(ROOT, 'tests/helpers/py_undefined_names.py');
 // ["INTRO_LOCAL"]; the repaired file reports [].
 const ESTATE_SCRIPTS = [
   'scripts/content-engine/render.py',
+  // 20 Nov 2026: the build lane (an approved Build card gets built), run by the hand-back runs and the build slot
+  'scripts/build-lane.py',
   // 13 Nov 2026: the clause a slot's "run OK" line carries, called from slot-postrun.sh
   'scripts/slot-tally.py',
   // 18 Nov 2026: the WhatsApp lookup slot-postrun.sh runs outside claude (finding 20261011-agent-dispatch-834)
@@ -34,6 +36,12 @@ const ESTATE_SCRIPTS = [
   'scripts/ai_team_health.py',
   'scripts/session_handbacks.py',
   'scripts/key-register.py',
+  // 21 Nov 2026: the sourcing search through eBay's Browse API (approved build recDPkv36UXe8QDD9)
+  'scripts/ebay-search.py',
+  // 22 Nov 2026: Freeform boards into the brain inbox, third half of the nightly apple-notes-bridge job
+  'scripts/freeform-bridge.py',
+  // 27 Nov 2026: a pen-drawn square on a Freeform board becomes a task (approved build)
+  'scripts/freeform_actions.py',
   'scripts/approval_evidence.py',
   'scripts/adobe_sign_link.py',
   'scripts/calendar-write.py',
@@ -106,6 +114,7 @@ const ESTATE_SCRIPTS = [
   'scripts/private-name-guard.py',
   'scripts/host-move.py',
   'scripts/magic-battery.py',
+  'scripts/mac-nudge.py',
   'scripts/home-battery.py',
   'scripts/uk-gigs.py',
   'scripts/sport-calendar.py',
