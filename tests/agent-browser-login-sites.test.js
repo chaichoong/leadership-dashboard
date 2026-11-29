@@ -418,3 +418,130 @@ describe('the read-only sourcing sites', () => {
     } finally { done(); }
   });
 });
+
+// A site whose sign-in door and app pages sit on different hosts (finding 20261005-agent-dispatch-750,
+// 29 Nov 2026). The robot signed in to Xero at login.xero.com and was then refused every page worth
+// reading: go.xero.com is not a subdomain of login.xero.com, so hostAllowed said "not on the allowlist",
+// while agent-dispatch.py's site_reachable read the same entry as covering it and refused to raise a
+// SITE wall. Ten days with a door neither way. It was papered over on 12 Oct 2026 by hand-added entries
+// in the robot's PRIVATE sites.json, which no checkout carries and a rewrite of that file would drop, so
+// the builtin entry is read here against an EMPTY sites file. An entry's `hosts` list closes it, and the
+// entry stays ONE site, so the sign-in picker and the daily keep-alive are unchanged.
+describe("an entry's app hosts are on the allowlist", () => {
+  const { mkdtempSync, writeFileSync, rmSync } = require_('node:fs');
+  const { tmpdir } = require_('node:os');
+  const modPath = join(ROOT, 'scripts', 'agent-browser.js');
+  const builtinOnly = (fn) => {
+    const dir = mkdtempSync(join(tmpdir(), 'od-xero-sites-'));
+    const file = join(dir, 'sites.json');
+    writeFileSync(file, '{}');
+    const prev = process.env.AGENT_BROWSER_SITES_FILE;
+    process.env.AGENT_BROWSER_SITES_FILE = file;
+    delete require_.cache[require_.resolve(modPath)];
+    try { fn(require_(modPath)); } finally {
+      if (prev === undefined) delete process.env.AGENT_BROWSER_SITES_FILE; else process.env.AGENT_BROWSER_SITES_FILE = prev;
+      delete require_.cache[require_.resolve(modPath)];
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  it.each(['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com'])
+    ('%s is allowed by the builtin list, bare and www.', (host) => {
+      builtinOnly((mod) => {
+        expect(mod.hostAllowed(`https://${host}/Settings/Subscription`)).toBe(true);
+        expect(mod.hostAllowed(`https://www.${host}/`)).toBe(true);
+      });
+    });
+  it('the sign-in door still works and a look-alike is still refused', () => {
+    builtinOnly((mod) => {
+      expect(mod.hostAllowed('https://login.xero.com/identity/user/login')).toBe(true);
+      expect(mod.hostAllowed('https://go.xero.com.evil.example/Settings')).toBe(false);
+      expect(mod.hostAllowed('https://notxero.com/')).toBe(false);
+      expect(mod.hostAllowed('https://xero.com/')).toBe(false);        // the bare domain is not listed
+    });
+  });
+  it('Xero is still one site to the sign-in picker and the keep-alive', () => {
+    builtinOnly((mod) => {
+      const sites = mod.loadSites();
+      expect(Object.keys(sites).filter(h => h === 'xero.com' || h.endsWith('.xero.com'))).toEqual(['login.xero.com']);
+      expect(sites['login.xero.com'].hosts).toContain('go.xero.com');
+      expect(mod.signinTargets(sites).map(t => t.host).filter(h => h.endsWith('.xero.com'))).toEqual(['login.xero.com']);
+    });
+  });
+});
+
+// ROUND 2 of finding 20261005-agent-dispatch-750. The reviewer: "The JS allowlist now honours an
+// entry's `hosts`, but the Python mirror `site_reachable` still resolves only by key and parent domain
+// and ignores `hosts`." That mismatch IS the bug: on 5 Oct the browser refused to read go.xero.com as
+// "not on the allowlist" while agent-dispatch.py read the same entry as covering it and refused to
+// raise a SITE wall, so the task had no door either way for 10 days. Both readers, one answer.
+describe('the two readers of the allowlist give one answer', () => {
+  const { execFileSync } = require_('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = require_('node:fs');
+  const { tmpdir } = require_('node:os');
+  const modPath = join(ROOT, 'scripts', 'agent-browser.js');
+  const fresh = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'od-xero-two-'));
+    const file = join(dir, 'sites.json');
+    writeFileSync(file, '{}');
+    const prev = process.env.AGENT_BROWSER_SITES_FILE;
+    process.env.AGENT_BROWSER_SITES_FILE = file;
+    delete require_.cache[require_.resolve(modPath)];
+    const mod = require_(modPath);
+    return { mod, done: () => {
+      if (prev === undefined) delete process.env.AGENT_BROWSER_SITES_FILE; else process.env.AGENT_BROWSER_SITES_FILE = prev;
+      delete require_.cache[require_.resolve(modPath)];
+      rmSync(dir, { recursive: true, force: true });
+    } };
+  };
+  const pyAnswer = (host, sites) => {
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ad", ${JSON.stringify(join(ROOT, 'scripts', 'agent-dispatch.py'))})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a = json.loads(sys.stdin.read())
+print(json.dumps({"entry": m.site_reachable(a["host"], a["sites"]),
+                  "hosts": m.entry_hosts("login.xero.com", a["sites"]["login.xero.com"])}))
+`], { input: JSON.stringify({ host, sites }), encoding: 'utf8' });
+    return JSON.parse(String(out).trim().split('\n').pop());
+  };
+  const XERO = {
+    'login.xero.com': { label: 'Xero', login: true, loginUrl: 'https://login.xero.com/identity/user/login',
+                        hosts: ['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com'] },
+  };
+
+  it('Python reads the entry\'s app hosts, as the browser does', () => {
+    const r = pyAnswer('go.xero.com', XERO);
+    expect(r.entry).toBe('login.xero.com');                    // reachable through the entry that signs in
+    expect(r.hosts).toContain('reporting.xero.com');
+    expect(r.hosts[0]).toBe('login.xero.com');                 // the key itself is always first
+  });
+
+  it('an app host on a listed entry is never a SITE wall the browser would also refuse', () => {
+    const { mod, done } = fresh();
+    try {
+      for (const host of ['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com']) {
+        // The browser allows the read...
+        expect(mod.hostAllowed(`https://${host}/`)).toBe(true);
+        // ...and Python agrees the entry covers it, so no card asks Kevin to add a site already on the list.
+        expect(pyAnswer(host, XERO).entry).toBe('login.xero.com');
+      }
+    } finally { done(); }
+  });
+
+  it('an entry with no `hosts` list, and a look-alike, behave exactly as before', () => {
+    const plain = { 'app.example.com': { label: 'X', login: true, loginUrl: 'https://app.example.com/in' } };
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ad", ${JSON.stringify(join(ROOT, 'scripts', 'agent-dispatch.py'))})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a = json.loads(sys.stdin.read())
+print(json.dumps({"sub": m.site_reachable("reports.app.example.com", a["plain"]),
+                  "other": m.site_reachable("app.example.com.evil.test", a["plain"]),
+                  "noList": m.entry_hosts("app.example.com", a["plain"]["app.example.com"])}))
+`], { input: JSON.stringify({ plain }), encoding: 'utf8' });
+    const r = JSON.parse(String(out).trim().split('\n').pop());
+    expect(r.sub).toBe('app.example.com');                     // a real sub-domain still reaches its entry
+    expect(r.other).toBe('');                                  // a look-alike still reaches nothing
+    expect(r.noList).toEqual(['app.example.com']);             // no `hosts` list changes nothing
+  });
+});
