@@ -152,6 +152,11 @@ describe('another site\'s sign-in page that holds a return address to the site i
     // With no entry (no start address) the verdict is the old one.
     expect(signedIn(ADOBE_DOOR)).toBe(true);
   });
+  it('one stray % anywhere in the address does not hide the return address', () => {
+    expect(signedIn(ADOBE_DOOR + '&state=%ZZ', ADOBE)).toBe(false);
+    expect(signedIn(ADOBE_DOOR + '&note=100%', ADOBE)).toBe(false);
+    expect(signedIn('https://auth.example/x?bad=%E2%82&redirect_uri=https%3A%2F%2Facrobat.adobe.com%2F', ADOBE)).toBe(false);
+  });
 });
 
 // ── the real `session` command, end to end ──────────────────────────────────

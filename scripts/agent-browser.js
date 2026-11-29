@@ -1183,17 +1183,19 @@ function returnTicketTo(url, start) {
   let here = '', home = '';
   try { here = bareHost(new URL(String(url)).hostname); home = bareHost(new URL(String(start)).hostname); } catch { return ''; }
   if (!here || !home || here === home) return '';
-  // Decoded until it stops changing: Adobe's return address sits inside a callback inside a callback.
+  const re = new RegExp(`(?:^|[?&#])(?:${RETURN_PARAMS})=https?://(?:www\\.)?`
+    + home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[/?#:&]|$)', 'i');
+  // Decoded a layer at a time (Adobe's return address sits inside a callback inside a callback), and
+  // looked for at every layer. Leniently: one stray "%" a strict decode refuses must not hide the rest
+  // of the address (review of this change: "...&state=%ZZ" turned the rule off).
   let s = String(url);
-  for (let i = 0; i < 4; i++) {
-    let next = s;
-    try { next = decodeURIComponent(s); } catch { break; }
+  for (let i = 0; i < 5; i++) {
+    if (re.test(s)) return home;
+    const next = s.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
     if (next === s) break;
     s = next;
   }
-  const re = new RegExp(`(?:^|[?&#])(?:${RETURN_PARAMS})=https?://(?:www\\.)?`
-    + home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[/?#:&]|$)', 'i');
-  return re.test(s) ? home : '';
+  return '';
 }
 function doorLanding(url, site) {
   if (SIGN_OUT_URL_RE.test(String(url || ''))) return 'a sign-out address';

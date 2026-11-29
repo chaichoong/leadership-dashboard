@@ -195,10 +195,16 @@ per wall:
   stuck task, at most three a slot, oldest first. It comes before the same
   wall's 3-day finding escalation, which follows next slot. Unanswered, it
   closes itself when the wall clears or the task closes. Answered, it is in
-  `decided` like any card: an approval with an empty note takes option A (wait
-  for the fix), so complete the card and leave the stuck task on its wall;
-  Request changes with a note is option B, so carry his note out on the stuck
-  task (route it to the agent who can do it another way, or hand it to Roy).
+  `decided` like any card, and its `recommended` says which of two kinds it is.
+  "Wait for the fix" (a fix is on its way): complete the card and leave the
+  stuck task on its wall. "Find another way" (no fix is coming): clear the
+  stuck task's wall with `agent-dispatch.py unblock <stuck task> --evidence
+  "Kevin's answer on <card>: find another way round the missing fix"`, `route`
+  it to its agent with an `annotate` saying the same, then complete the card.
+  Request changes with a note: carry his note out on the stuck task the same
+  way (another way: unblock, route, annotate his words; drop it: unblock, then
+  complete the stuck task as not done), then complete the card. The card's
+  Description names the stuck task (`STUCK WALL: <id>`).
 - **SIGN-IN, 1 day.** Hard Deadline is ticked (the Robot sign-ins panel is the
   first surface; the brief line is the second).
 - **SITE:** no clock. Kevin's "Add a new site" clears it.
