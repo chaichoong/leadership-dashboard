@@ -322,8 +322,12 @@ def strip_label(output, label_re):
 
 
 def parse_email(output):
+    # A standalone SPEND line comes out before the parse, as send-email.py's own paths do (finding
+    # 20261118-agent-dispatch-1363, sibling sweep): these are the same approved cards, and a SPEND
+    # line Kevin declared for himself must not turn the note into "no email found".
     try:
-        return mod("se").parse_output(output, "roy-assistant")
+        se = mod("se")
+        return se.parse_output(se.strip_spend_declaration(output)[0], "roy-assistant")
     except SystemExit:
         return None
 
