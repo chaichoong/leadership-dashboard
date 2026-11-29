@@ -280,7 +280,7 @@ ruling(f"Approved — move {TARGET} well out, whenever suits.")
 q = f"move {TARGET} well out, whenever suits"
 far = due(FAR, q, approved_on=RULING)[1]
 fields(TARGET)[AF["status"]] = {"name": "Approval"}
-appr = due(FUTURE, q, approved_on=RULING)[1]
+appr = due(FUTURE, q)[1]
 fields(TARGET)[AF["status"]] = {"name": "In Progress"}
 prog = due(FUTURE, q, approved_on=RULING)[1]
 fields(TARGET)[AF["status"]] = {"name": "Completed"}
@@ -289,11 +289,39 @@ shortwhy = run(m.cmd_due, task=TARGET, date=FUTURE, why="too short", quote=q, ap
 print(json.dumps({"far": far, "appr": appr, "prog": prog, "done": done, "shortwhy": shortwhy[0],
                   "notes": notes(TARGET)}))`);
     expect(r.far.why).toMatch(/more than 31 days out and Kevin's quoted words do not name its month or date/);
+    // Round 2 of 1028: the PLAIN route still refuses a card waiting in his queue. On the ruling
+    // route it now moves, and the case below proves the card keeps its place while it does.
     expect(r.appr.why).toMatch(/waiting at Approval in Kevin's queue/);
     expect(r.prog.why).toMatch(/a robot holds the task In Progress/);
     expect(r.done.why).toMatch(/the task is Completed/);
     expect(r.shortwhy).toMatch(/--why needs Kevin's words/);
     expect(r.notes).toBe('');
+  });
+
+  // ROUND 2 of finding 20261021-agent-dispatch-1028. The reviewer: "the PR admits it does not cover
+  // the finding's second reason, that `due` refuses Approval-status tasks, so the wall is only partly
+  // removed". Nine of the thirteen tasks his card ruled on were sitting at Approval themselves. They
+  // may now take the date he gave them — and the card must keep its place in his queue while they do,
+  // because Status is what puts it there and he has not answered it yet.
+  it('a target sitting at Approval takes his date and KEEPS its place in his queue', () => {
+    const r = py(`
+rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat())
+fields(TARGET)[AF["status"]] = {"name": "Approval"}
+fields(TARGET)[AF["approvalOutcome"]] = {"name": "Approved as-is"}
+ruling(f"Approved \u2014 move {TARGET} to {FUTURE}.")
+err, out = due(FUTURE, f"move {TARGET} to {FUTURE}", approved_on=RULING)
+print(json.dumps({"err": err, "out": out, "due": fields(TARGET).get(AF["dueDate"]),
+                  "status": m.sel(fields(TARGET).get(AF["status"])),
+                  "outcome": m.sel(fields(TARGET).get(AF["approvalOutcome"])),
+                  "notes": notes(TARGET), "future": FUTURE}))`);
+    expect(r.err).toBe(null);
+    expect(r.due).toBe(r.future);
+    expect(r.status).toBe('Approval');            // his card stays where he answers it
+    expect(r.outcome).toBe('Approved as-is');     // and his verdict is untouched
+    expect(r.out.leftAtApproval).toBe(true);
+    expect(r.out.status).toBe('Approval');
+    expect(r.notes).toContain('The card stays at Approval in his queue');
+    expect(r.notes).toContain('APPROVED ELSEWHERE: due date moved to');
   });
 
   it('CONTROL: the plain route still demands his words on the TARGET task', () => {

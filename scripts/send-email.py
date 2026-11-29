@@ -1898,7 +1898,14 @@ def _resolve_intent(args):
         except SystemExit as exc:
             sys.exit(f"REFUSED: could not read {args.task} to learn which mailbox sent it "
                      f"({str(exc)[:120]}). Nothing was changed.")
-        mail = parse_output(fields.get(AF["agentOutput"], "") or "", args.task)
+        # THE SAME BUG, THE SAME FIX (round 2 of finding 20261118-agent-dispatch-1363). load_approved
+        # strips a standalone SPEND line before it parses; this path did not, so a stripped-SPEND card
+        # refused HERE instead, and the refusal strands a send that may already have gone out. This
+        # parse reads one thing, which mailbox sent it: nothing is composed and nothing is sent from
+        # it, so the line comes out whatever the approval says, and a parse that still refuses keeps
+        # its own refusal.
+        raw = fields.get(AF["agentOutput"], "") or ""
+        mail = parse_output(strip_spend_declaration(raw)[0], args.task)
         sender = (mail.get("from") or PERSONAL_SENDER).strip().lower()
     account = SENT_FOLDER_OF.get(sender, sender)
     try:

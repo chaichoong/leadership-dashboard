@@ -8793,7 +8793,7 @@ def due_move_problem(fields, new_due, today, quote, elsewhere=""):
     status = sel(fields.get(AF["status"]))
     if status in ("Completed", "Cancelled"):
         return f"the task is {status}"
-    if status == "Approval":
+    if status == "Approval" and not elsewhere:
         return "the task is waiting at Approval in Kevin's queue; his knock-back sets that date"
     if status == "In Progress":
         return "a robot holds the task In Progress; its own lane moves it"
@@ -9287,25 +9287,38 @@ def cmd_due(args):
         return 2
     old = fields.get(AF["dueDate"]) or "blank"
     status = "Upcoming" if new_due > today else "Today"
+    # A CARD WAITING ON KEVIN KEEPS ITS PLACE IN HIS QUEUE (round 2 of finding
+    # 20261021-agent-dispatch-1028). His approved card ruled on thirteen tasks, and `due` refused
+    # every one of them that was itself sitting at Approval, so the wall came down only half way.
+    # Those tasks may now take the date he gave them, but the STATUS is left exactly as it is:
+    # Status is what puts a card in his queue, and writing Upcoming or Today over Approval would
+    # take a card he has not answered out of the only place he answers it. His ruling was about the
+    # DATE, never about the card, and nothing moves unless he pressed.
+    at_approval = sel(fields.get(AF["status"])) == "Approval"
     stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
     quoted = " ".join(str(args.quote).split())
     said = f"Kevin on {elsewhere}" if elsewhere else "Kevin"
     note = (f"[{stamp} — agent-dispatch] {DUE_MOVED_MARK} from {old} to {new_due.isoformat()}: {why} "
-            f"({said}: \"{quoted}\")")
+            f"({said}: \"{quoted}\")"
+            + (" The card stays at Approval in his queue: only the date moved." if at_approval else ""))
     # The audit line goes FIRST, so the DUE MOVED line stays the last note (the surfaces that read
     # "the last note" keep reading the move) and the mark is on its own greppable line.
     added = note if not elsewhere else (
         approved_elsewhere_note(stamp, args.task, elsewhere, quoted,
                                 f"due date moved to {new_due.isoformat()}") + "\n\n" + note)
-    patch_task(args.task, {
+    write = {
         AF["dueDate"]: new_due.isoformat(),
-        AF["status"]: status,
         AF["notes"]: cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + added).strip(), task_id=args.task),
-    })
+    }
+    if not at_approval:
+        write[AF["status"]] = status
+    patch_task(args.task, write)
     check = get_task(args.task).get("fields", {}) or {}
     if str(check.get(AF["dueDate"]) or "") != new_due.isoformat():
         sys.exit(f"ERROR: {args.task} reads due {check.get(AF['dueDate'])!r} after writing {new_due.isoformat()}")
-    print(json.dumps({"due": args.task, "from": old, "to": new_due.isoformat(), "status": status,
+    print(json.dumps({"due": args.task, "from": old, "to": new_due.isoformat(),
+                      "status": "Approval" if at_approval else status,
+                      **({"leftAtApproval": True} if at_approval else {}),
                       **({"approvedOn": elsewhere} if elsewhere else {})}))
     return 0
 

@@ -103,6 +103,40 @@ print(json.dumps({"payload": seen["payload"], "patch": seen["patch"], "exit": ex
   return JSON.parse(out.trim().split('\n').pop());
 }
 
+// The real _resolve_intent, with the ledger and the Sent-folder reads replaced. ROUND 2 of this
+// finding: this path read the task's Agent Output to learn which mailbox sent it, and parsed it RAW,
+// so a stripped-SPEND card refused HERE even though the send path itself had been fixed — and a
+// refusal here strands an email that may already have gone out.
+function resolveIntent(fields) {
+  const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys, io, argparse, contextlib
+sys.argv = ["send-email.py"]
+spec = importlib.util.spec_from_file_location("se", ${SCRIPT})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a = json.loads(sys.stdin.read())
+F = {m.AF[k]: v for k, v in a["fields"].items()}
+m.get_task = lambda task_id: {"id": task_id, "createdTime": "2026-11-18T12:00:00.000Z", "fields": F}
+INTENT = {"task": "recTEST", "event": "intent", "kind": "send", "from": "(default)",
+          "to": ["quotes@example.com"], "subject": "EICR quote", "ts": "2026-11-18T13:10:00.000Z"}
+m.already_sent = lambda task: dict(INTENT)
+m.SENT_LEDGER = "/nonexistent/sent-email.jsonl"
+rows = []
+m.ledger_append = lambda row: rows.append(row)
+# A control that sees mail in the last 30 days, and no match for this one: the path then clears
+# the intent, which is the furthest it can get and proves the parse was not refused.
+m.sent_folder_search = lambda q, account: ([{"id": "control-1"}] if "newer_than:30d" in q else [])
+buf = io.StringIO()
+err = ""
+try:
+    with contextlib.redirect_stdout(buf):
+        m._resolve_intent(argparse.Namespace(task="recTEST"))
+except SystemExit as e:
+    err = str(e)
+print(json.dumps({"err": err, "out": buf.getvalue().strip(), "rows": rows}))
+`], { input: JSON.stringify({ fields }), encoding: 'utf8' });
+  return JSON.parse(out.trim().split('\n').pop());
+}
+
 const card = (output) => ({
   name: 'CORRESPONDENCE: EICR quote request',
   approvalOutcome: { name: 'Approved as-is' },
@@ -183,5 +217,29 @@ describe('the leak guard is not weakened', () => {
     const r = load(card(kevinOnly), { requireApproval: false });
     expect(r.sent).toBe(false);
     expect(r.refusal).toMatch(/a KEVIN ONLY line sits inside the email/);
+  });
+});
+
+describe('the unfinished-send recovery reads the same cards (round 2)', () => {
+  it('resolves a stripped-SPEND card instead of refusing it', () => {
+    const r = resolveIntent(card(WITH_SPEND));
+    expect(r.err).toBe('');                                     // it did NOT refuse
+    const out = JSON.parse(r.out);
+    expect(out.resolved).toBe('recTEST');
+    expect(out.went).toBe(false);                               // nothing matching in Sent
+    expect(out.account).toBe('info@agilelets.co.uk');           // the mailbox read off the card
+    expect(r.rows.map((x) => x.event)).toEqual(['intent-cleared']);
+  });
+
+  it('a card with no SPEND line behaves exactly as before', () => {
+    const r = resolveIntent(card(WITHOUT_SPEND));
+    expect(r.err).toBe('');
+    expect(JSON.parse(r.out).account).toBe('info@agilelets.co.uk');
+  });
+
+  it('the leak guard still stands here: spend wording inside a sentence keeps its refusal', () => {
+    const r = resolveIntent(card(INLINE_SPEND));
+    expect(r.err).toMatch(SPEND_REFUSAL);
+    expect(r.rows).toEqual([]);                                 // and nothing is written
   });
 });
