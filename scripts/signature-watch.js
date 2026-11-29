@@ -99,8 +99,16 @@ async function withPage(fn) {
     try { ({ chromium } = require(m)); break; } catch { /* next */ }
   }
   if (!chromium) die('playwright not found. Run npm install in the repo.');
+  // The installed Google Chrome, like every other robot launch (29 Nov 2026). Chrome 157 and later
+  // save sign-ins in a format Playwright's bundled Chromium cannot read, and Chromium deletes what
+  // it cannot read: each run of this watch signed the robot out of every site on its main profile
+  // (Splitwise, Adobe, Xero), four times a day from 24 Nov. Proved on a copy of the profile:
+  // bundled 21 cookies -> 0, Chrome 21 -> 19. Guarded by tests/robot-profile-launch.test.js.
+  const chrome = fs.existsSync('/Applications/Google Chrome.app');
   const ctx = await chromium.launchPersistentContext(PROFILE, {
     headless: true, viewport: { width: 1400, height: 950 }, acceptDownloads: true,
+    channel: chrome ? 'chrome' : undefined,
+    ignoreDefaultArgs: chrome ? ['--enable-automation'] : undefined,
   });
   try { return await fn(ctx.pages()[0] || await ctx.newPage()); }
   finally { await ctx.close().catch(() => {}); }
