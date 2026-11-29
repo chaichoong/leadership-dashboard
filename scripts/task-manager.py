@@ -1662,6 +1662,8 @@ STUCK_CARD_HOURS = 48
 # found 17 approved tasks already stuck 2 to 65 days: three a slot is nine a day, so a backlog clears in
 # days without putting a stack of cards on Kevin in one go.
 STUCK_CARD_CAP = 3
+# Attempts per slot, apart from cards made: a run of refusals (cancelled at once) never churns the board.
+STUCK_CARD_TRIES = 5
 STUCK_CARD_MARK = "STUCK CARD"
 STUCK_CARD_PREFIX = "STUCK: "
 STUCK_CLOSED_MARK = "STUCK CARD CLOSED"
@@ -1836,18 +1838,22 @@ def _for_days(hours):
 # nothing will clear it (agent-dispatch.py tool_wall_state's words). Deferred, rejected, tasked, unfiled
 # or out of every fixer's reach: no fix is coming, so the card must never recommend waiting (review of
 # this change: the oldest stuck task's finding was deferred under a ruling to drop the work).
-FIX_COMING_STATUSES = ("open", "claimed", "pending")
-NO_FIX_RE = re.compile(r"nothing will clear|no fixer can reach|deferred|rejected|moved to task", re.I)
+FIX_COMING_STATUSES = ("open", "claimed", "pending", "tasked")
+NO_FIX_RE = re.compile(r"nothing will clear|no fixer can reach|rejected", re.I)
 # The line cmd_escalate stamps on a card it put in Kevin's queue.
 ESCALATED_MARK = "Escalated to Kevin as a decision card"
 
 
 def fix_coming(dec):
-    return (bool(dec.get("finding")) and dec.get("findingStatus") in FIX_COMING_STATUSES
-            and not NO_FIX_RE.search(str(dec.get("tool") or "")))
+    """A finding moved to a task clears when that task does; one deferred TO A DATE comes back open on it
+    (tool_wall_state's "deferred until"). Both are a fix on its way. A plain deferral is final."""
+    tool = str(dec.get("tool") or "")
+    status = dec.get("findingStatus")
+    on_way = status in FIX_COMING_STATUSES or (status == "deferred" and "deferred until" in tool.lower())
+    return bool(dec.get("finding")) and on_way and not NO_FIX_RE.search(tool)
 
 
-def stuck_decision(row, f, now, d):
+def stuck_decision(row, f, now, d, findings_error=""):
     """The stuck card for one open wall, or None when the wall is not approved work stuck on a code fix.
     Pure. Stuck since the LATER of the wall's opening and Kevin's approval: work he approved after it met
     the wall has only been stuck, for him, since he approved it."""
@@ -1884,6 +1890,10 @@ def stuck_decision(row, f, now, d):
         str(f.get("Created Time") or ""))
     if out["marker"] in notes:
         out["why"], out["already"] = "the one card for this wall was made already", True
+    elif findings_error:
+        # Every finding reads as unknown then, so the card would say no fix is coming when one may be.
+        # Once made, a card is never remade, so a wrong one would stand (second review of this change).
+        out["why"] = "the findings queue could not be read (%s), so no card this slot" % findings_error[:120]
     elif evidence:
         out["why"] = "its approval carries no real approval marks (%s), so no card can be raised under it" % evidence
     elif parked_on_purpose(f, now):
@@ -1974,8 +1984,21 @@ def stuck_cards_for(parent, key):
     children only, so a card the Operations Manager closed before the marker landed would otherwise be
     made a second time (review of this change)."""
     needle = "STUCK WALL: %s (TOOL wall since %s)" % (parent, key)
-    return query_all(TASKS_TABLE, 'FIND("%s", {Description})' % needle.replace('"', ""),
-                     ["Task Name", "Status", "Approval Outcome", "Notes"], "stuck card lookup")
+    records, offset = [], None
+    while True:
+        params = [("pageSize", "100"), ("filterByFormula", 'FIND("%s", {Description})' % needle.replace('"', ""))]
+        params += [("fields[]", f) for f in ("Task Name", "Status", "Approval Outcome", "Notes")]
+        if offset:
+            params.append(("offset", offset))
+        page = airtable_request("GET", "%s?%s" % (TASKS_TABLE, urllib.parse.urlencode(params)), None,
+                                "stuck card lookup")
+        if not isinstance(page.get("records"), list):
+            # CLAUDE.md: a reply with no records key is an error, never "no card yet" (that makes a second card).
+            raise RuntimeError("the stuck card lookup came back with no records list")
+        records += page["records"]
+        offset = page.get("offset")
+        if not offset:
+            return records
 
 
 def _write_stuck_marker(dec, now, card, notes_before):
@@ -2049,7 +2072,14 @@ def apply_stuck_card(dec, now, d):
                  "slot tries again. Gate said: %s" % (STUCK_CARD_MARK, why[:160]))).strip()[-90000:]})
         raise RuntimeError("agent-dispatch.py escalate did not put card %s in Kevin's queue (exit %d), so it was "
                            "cancelled: %s" % (card, rc, why))
-    if not _write_stuck_marker(dec, now, card, notes):
+    # The card is in his queue from here on: a failed marker write must not read as "nothing made" (it
+    # would free a place under the cap). The next slot finds the card through stuck_cards_for and marks it.
+    try:
+        marked = _write_stuck_marker(dec, now, card, notes)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — said on the move, and the next slot repairs it
+        return {"done": "card %s is in Kevin's queue; the marker was not written (%s)" % (card, str(exc)[:120]),
+                "card": card}
+    if not marked:
         return {"done": "card %s is in Kevin's queue; the marker was not written: Notes read blank" % card,
                 "card": card}
     return {"done": "card %s is in Kevin's queue" % card, "card": card}
@@ -2396,7 +2426,7 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
     stuck = []
     for row in walls.get("open") or []:
         f = by_id.get(row.get("task"))
-        s = stuck_decision(row, f, now, d) if f is not None else None
+        s = stuck_decision(row, f, now, d, findings_error) if f is not None else None
         if s:
             stuck.append(s)
     # Oldest first (an undated one counts as oldest), so the per-slot cap takes the longest waits.
@@ -2429,7 +2459,7 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
     decisions += [c for c in (stuck_close_decision(r, by_id, now, d) for r in recs) if c]
     rr = None
     moved = set()
-    budget = {"royNotify": ROY_NOTIFY_CAP, "stuckCards": STUCK_CARD_CAP}
+    budget = {"royNotify": ROY_NOTIFY_CAP, "stuckCards": STUCK_CARD_CAP, "stuckTries": STUCK_CARD_TRIES}
     for dec in decisions:
         if not dec.get("action"):
             continue
@@ -2437,13 +2467,13 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
             dec["why"], dec["action"] = "one move per task per slot: already moved this slot", None
             continue
         if dec["action"] == "stuck_card":
-            if budget["stuckCards"] <= 0:
-                dec["why"], dec["action"] = ("over this slot's cap of %d stuck cards; the next slot makes it"
-                                             % STUCK_CARD_CAP), None
+            if budget["stuckCards"] <= 0 or budget["stuckTries"] <= 0:
+                dec["why"], dec["action"] = ("over this slot's cap of %d stuck cards (or %d attempts); the next "
+                                             "slot makes it" % (STUCK_CARD_CAP, STUCK_CARD_TRIES)), None
                 continue
-            # Spent before the attempt (a failure part way may have made the card task already), and in a
-            # dry run too, so the dry run shows the cap.
-            budget["stuckCards"] -= 1
+            budget["stuckTries"] -= 1
+            if not apply:
+                budget["stuckCards"] -= 1      # a dry run shows the cap as a real slot would meet it
         if not apply:
             dec["done"] = "dry run: would %s" % dec["action"]
             continue
@@ -2464,10 +2494,10 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
                 res = apply_roy(dec, now, d, rr, budget)
         except (Exception, SystemExit) as exc:  # noqa: BLE001 — every failure is in clock.json and fails verify
             dec["failed"] = ("%s: %s" % (type(exc).__name__, exc))[:300]
-            continue
+            continue                           # no card reached Kevin: the attempt is spent, the card place is not
         dec.update(res)
-        if dec["action"] == "stuck_card" and not res.get("done"):
-            budget["stuckCards"] += 1          # nothing was made: the place goes to the next card
+        if dec["action"] == "stuck_card" and res.get("done"):
+            budget["stuckCards"] -= 1          # a card reached Kevin this slot
         if res.get("done"):
             moved.add(dec["task"])
     return {"at": now.isoformat(), "walls": len(walls.get("open") or []), "tasksRead": len(recs),

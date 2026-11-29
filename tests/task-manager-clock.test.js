@@ -42,8 +42,8 @@ function liveOf(t) {
     [TF.maintenance]: f['Maintenance Ticket'] || false };
 }
 
-function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null, cards = {} }) {
-  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks, cards,
+function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null, cards = {}, patchFail = [] }) {
+  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks, cards, patchFail,
     live: Object.fromEntries(tasks.map((t) => [t.id, { ...liveOf(t), ...(live[t.id] || {}) }])),
     runs, apply, now: NOW };
   const out = execFileSync('python3', ['-c', `
@@ -56,6 +56,8 @@ store, patches, calls = a["live"], [], []
 def get(tid):
     return dict(store.get(tid) or {})
 def patch(tid, fields):
+    if tid in a.get("patchFail", []):
+        raise SystemExit(1)
     patches.append({"task": tid, "fields": fields}); store.setdefault(tid, {}).update(fields)
 def run(cmd):
     calls.append(cmd[2:])
@@ -726,6 +728,40 @@ print(json.dumps({"ask": ask, "problems": [d.decision_brief_problem(a["brief"], 
       expect(g.brief).not.toMatch(/Wait for the fix/);
       expect(g.approve).toMatch(/goes back to its agent today/);
     }
+  });
+
+  it('a findings queue that could not be read makes no stuck card that slot (it would say no fix is coming)', () => {
+    const r = clock({ walls: [{ ...row('recS28'), findingStatus: '' }], tasks: [stuck('recS28', daysAgo(2.5), daysAgo(2.6))],
+      runs: OK, findingsError: 'disk gone' });
+    expect(r.calls).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS28' && x.kind === 'STUCK').why).toMatch(/could not be read \(disk gone\)/);
+  });
+
+  it('a finding deferred to a date, or moved to a task, is a fix on its way: the card recommends waiting', () => {
+    for (const [status, tool] of [['deferred', 'deferred until 2026-12-05; it comes back open on that date'],
+      ['tasked', 'moved to task recX: this wall clears when that task is Completed']]) {
+      const r = clock({ walls: [{ ...row('recS29'), findingStatus: status, tool }], tasks: [stuck('recS29', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+      expect(arg(r.calls[1], '--reason'), status).toMatch(/^Leave it with the fixer/);
+    }
+  });
+
+  it('a refused card holds no card place, but attempts stop at five a slot, so refusals never churn the board', () => {
+    const ages = { recS31: 9, recS32: 8, recS33: 7, recS34: 6, recS35: 5.5, recS36: 5, recS37: 4.5 };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)),
+      tasks: Object.entries(ages).map(([id, a]) => stuck(id, daysAgo(a), daysAgo(a + 0.1))),
+      runs: { ...OK, 'agent-dispatch.py': [1, 'REFUSED: not ready'] } });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(5);
+    expect(r.res.summary.STUCK.failed).toBe(5);
+    expect(r.res.decisions.find((x) => x.task === 'recS37' && x.kind === 'STUCK').why).toMatch(/5 attempts/);
+  });
+
+  it('a card that reached Kevin counts under the cap even when its marker could not be written', () => {
+    const ages = { recS41: 9, recS42: 8, recS43: 7, recS44: 6 };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)), runs: OK, patchFail: ['recS41'],
+      tasks: Object.entries(ages).map(([id, a]) => stuck(id, daysAgo(a), daysAgo(a + 0.1))) });
+    expect(r.calls.filter((c) => c[0] === 'create').map((c) => arg(c, '--parent'))).toEqual(['recS41', 'recS42', 'recS43']);
+    expect(dec(r, 'recS41').done).toMatch(/is in Kevin's queue; the marker was not written/);
+    expect(dec(r, 'recS41').failed).toBeUndefined();
   });
 
   it('a card made before for this wall is never made again: answered or escalated, only the marker is written', () => {
