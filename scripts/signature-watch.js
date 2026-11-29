@@ -51,7 +51,10 @@ const path = require('path');
 const os = require('os');
 
 const REPO = path.resolve(__dirname, '..');
-const PROFILE = path.join(os.homedir(), '.config', 'od', 'agent-browser', 'default');
+// The same root agent-browser.js and session-keepalive.py read (29 Nov 2026): the tests point it at a
+// temp folder, because a test that opened the live profile ran on every npm test and every merge.
+const PROFILE = path.join(process.env.AGENT_BROWSER_PROFILE_ROOT ||
+  path.join(os.homedir(), '.config', 'od', 'agent-browser'), 'default');
 const LEDGER = process.env.SIGNATURE_WATCH_LEDGER ||
   path.join(os.homedir(), 'knowledge-os', 'logs', 'signature-watch', 'watch.jsonl');
 const OUT_DIR = path.join(os.homedir(), 'knowledge-os', 'attachments');

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -18,7 +18,9 @@ let dir, ledger;
 function run(args, env = {}) {
   try {
     return { ok: true, out: execFileSync('node', [WATCH, ...args],
-      { encoding: 'utf8', env: { ...process.env, SIGNATURE_WATCH_LEDGER: ledger, ...env } }) };
+      { encoding: 'utf8', env: { ...process.env, SIGNATURE_WATCH_LEDGER: ledger,
+        // Never the robot's live profile (29 Nov 2026): a poll here opens a browser on it.
+        AGENT_BROWSER_PROFILE_ROOT: join(dir, 'profiles'), ...env } }) };
   } catch (e) {
     return { ok: false, out: (e.stdout || '') + (e.stderr || '') };
   }
@@ -70,6 +72,8 @@ describe('signature-watch', () => {
     expect(r.out).toMatch(/did not render/);
     expect(r.out, 'the refusal must not read as "nothing signed yet"')
       .toMatch(/NOT "nothing signed yet"/);
+    // The browser opened in the test's own folder, not ~/.config/od/agent-browser/default.
+    expect(existsSync(join(dir, 'profiles', 'default', 'Default'))).toBe(true);
   }, 60000);
 
   // Adobe is the record; the email is a notification. Guard the decision so a
