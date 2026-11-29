@@ -6940,8 +6940,10 @@ def cost_line_problem(creditor, name, output, plain_approve):
             return (f"it says the cost record changes (\"{s[:160]}\") with no line to write it. Every report reads "
                     "the Costs table, so the change goes on the same card as the line cost-record.py writes: "
                     "RECORD NEW COST: <name> | <amount> | <frequency> | due <day> | first <YYYY-MM-DD> | ends "
-                    "<YYYY-MM-DD> (or | no end date), or RECORD CHANGE: <cost id> <field> = <value>. If no cost "
-                    "changes after all, say why: NO COST CHANGE: <why> (on an email card, in the closing line)")
+                    "<YYYY-MM-DD> (or | no end date), or RECORD CHANGE: <cost id> <field> = <value>. <day> is a "
+                    "day of the month (1 to 31), or a WEEKDAY in words on a Weekly, Fortnightly or 4-Weekly cost "
+                    "(\"due Friday\"). If no cost changes after all, say why: NO COST CHANGE: <why> (on an email "
+                    "card, in the closing line)")
     return ""
 
 
@@ -12037,15 +12039,34 @@ def retired_refusal(host, r):
     return f"{host} came off the robot on {r['since']} (Kevin): {clip(r['why'])}. Instead: {clip(r['instead'])}."
 
 
+def entry_hosts(host_key, entry):
+    """The entry's own key plus every host on its `hosts` list, lower-cased.
+
+    ONE SITE, TWO HOSTS (round 2 of finding 20261005-agent-dispatch-750). agent-browser.js lets an
+    entry list the app hosts its sign-in lands on (`hosts` on the Xero entry: the door is
+    login.xero.com, the pages worth reading are on go.xero.com), and hostAllowed reads them. This is
+    the mirror of that read: without it the JS allowlist and this file disagree about what is listed,
+    which is the very shape of the bug — the browser refused the read while this file called the host
+    covered and refused the SITE wall, so the task had no door either way."""
+    out = [str(host_key or "").strip().lower()]
+    listed = (entry or {}).get("hosts") if isinstance(entry, dict) else None
+    if isinstance(listed, list):
+        out += [a.strip().lower() for a in listed if isinstance(a, str) and a.strip()]
+    return [h for h in out if h]
+
+
 def site_reachable(host, sites):
     """The allowlist entry that lets the robot sign in to HOST, or ''. Its own
     entry or the nearest parent, and it must hold a login with a sign-in page:
     TopCashback sat on the list from 7 Sep with no page, so no session check
     or sign-in window could ever open it."""
-    best = ""
-    for h in sites:
-        if (host == h or host.endswith("." + h)) and len(h) > len(best):
-            best = h
+    best, matched = "", ""
+    for h, entry in (sites or {}).items():
+        # The longest MATCH decides, and the ENTRY is what comes back: a match on one of the entry's
+        # app hosts is a match on that entry, whose sign-in page is the door.
+        for d in entry_hosts(h, entry):
+            if (host == d or host.endswith("." + d)) and len(d) > len(matched):
+                best, matched = h, d
     if not best:
         best = signin_site_for("", "https://" + host + "/", sites) or ""
     v = sites.get(best) or {}

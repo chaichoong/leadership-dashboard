@@ -74,7 +74,9 @@ These apply to every agent in this estate, in every lane, on every run. They are
   letter, a purchase, a renewal, a cancellation, a decision Kevin approved. The card you send him
   carries the exact lines, each on its own line:
   `RECORD NEW COST: <name> | <amount> | <frequency> | due <day> | first <YYYY-MM-DD> | ends <YYYY-MM-DD>`
-  (or `| no end date`), `RECORD CHANGE: <cost id> End Date = <YYYY-MM-DD>`,
+  (or `| no end date`), where `<day>` is a day of the month (1 to 31) or, on a Weekly, Fortnightly or
+  4-Weekly cost, a WEEKDAY in words (`due Friday`; the day of the month written on the record is then
+  the first payment's, and the weekday is kept in words), `RECORD CHANGE: <cost id> End Date = <YYYY-MM-DD>`,
   `RECORD CHANGE: <cost id> Payment Status = Inactive`, `RECORD CHANGE: <cost id> Expected Cost = <amount>`.
   End Date is the date of the LAST payment. A new cost that replaces an old one retires the old one on
   the same card. After his approval, write each line with `python3 scripts/cost-record.py` and nothing
