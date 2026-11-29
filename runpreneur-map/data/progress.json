@@ -21,20 +21,20 @@
   "United States": "United States of America",
   "Singapore": "Singapore"
  },
- "days": 2372,
- "total_km": 18150.33,
+ "days": 2373,
+ "total_km": 18155.36,
  "lap_km": 40075.0,
- "lap_pct": 45.29,
- "km_left": 21924.67,
+ "lap_pct": 45.3,
+ "km_left": 21919.64,
  "raised": 76840.0,
  "raise_target": 1000000,
  "avg_km_per_day": 7.65,
- "runs_counted": 2470,
+ "runs_counted": 2471,
  "countries_count": 19,
  "countries": [
   {
    "name": "United Kingdom",
-   "runs": 2241
+   "runs": 2242
   },
   {
    "name": "Spain",
@@ -115,13 +115,13 @@
  },
  "equivalent": "Cambridge to Tasmania",
  "next_km_milestone": 19000,
- "days_to_next_km_milestone": 112,
+ "days_to_next_km_milestone": 111,
  "next_day_milestone": 2400,
- "date_of_next_day_milestone": "2026-12-27",
+ "date_of_next_day_milestone": "2026-12-26",
  "lap_finish_estimate": "2034-10-04",
  "marker": {
-  "lat": -39.9609,
-  "lon": 160.6106,
+  "lat": -39.947,
+  "lon": 160.6738,
   "leg": "Hobart, Tasmania to Auckland"
  },
  "route": [
