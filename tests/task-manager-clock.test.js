@@ -42,8 +42,8 @@ function liveOf(t) {
     [TF.maintenance]: f['Maintenance Ticket'] || false };
 }
 
-function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null }) {
-  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks,
+function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null, cards = {}, patchFail = [] }) {
+  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks, cards, patchFail,
     live: Object.fromEntries(tasks.map((t) => [t.id, { ...liveOf(t), ...(live[t.id] || {}) }])),
     runs, apply, now: NOW };
   const out = execFileSync('python3', ['-c', `
@@ -54,15 +54,18 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 a = json.loads(sys.stdin.read())
 store, patches, calls = a["live"], [], []
 def get(tid):
-    return dict(store[tid])
+    return dict(store.get(tid) or {})
 def patch(tid, fields):
-    patches.append({"task": tid, "fields": fields}); store[tid].update(fields)
+    if tid in a.get("patchFail", []):
+        raise SystemExit(1)
+    patches.append({"task": tid, "fields": fields}); store.setdefault(tid, {}).update(fields)
 def run(cmd):
     calls.append(cmd[2:])
     tool = cmd[1].rsplit("/", 1)[-1]
     rc, out = a["runs"].get(tool, [0, "{}"])
     return rc, out, "" if rc == 0 else out
 m.clock_get, m.clock_patch, m.clock_run = get, patch, run
+m.stuck_cards_for = lambda parent, key: a["cards"].get(parent, [])
 d = m._load_dispatch()
 res = m.run_clock(a["walls"], a["recs"], datetime.fromisoformat(a["now"]), set(), d, apply=a["apply"])
 print("---JSON---"); print(json.dumps({"res": res, "patches": patches, "calls": calls, "md": m.clock_markdown(res)}))
@@ -553,5 +556,275 @@ print(json.dumps({"bucket": b, "blocker": v.get("blocker"), "plain": plain.get("
     expect(skill).toMatch(/[Ll]eave is not a move on a blocked task/);
     expect(skill).toMatch(/\*\*Clock:\*\* paste `\$TASK_MANAGER_SCRATCH\/clock\.md`/);
     expect(skill).toMatch(/SIGN-IN, 1 day/);
+  });
+});
+
+// THE STUCK CARD (29 Nov 2026). A tenancy pack approved on 22 Nov met a TOOL wall the same hour: the Adobe
+// send door refused robots until a code fix landed. The wall went to the fixer alone, this clock raised its
+// finding to critical on day 3, the fix landed on day 7, and no card ever reached Kevin: the no-card rule
+// leaves a walled task to this clock, and this clock only spoke to the fixer about a TOOL wall. Now
+// approved work stuck 48 hours on a TOOL wall gets ONE decision card for Kevin. Back-test: take the
+// stuck_decision loop out of run_clock and seven cases here fail; take stuck_close_decision out and the last one does. The fixture is invented: no
+// real tenant, house or record.
+describe('STUCK: approved work on a code-fix wall for 48 hours gets one card for Kevin', () => {
+  const DESC = 'fldRGhBQViKZKtkQ6';
+  const OUTCOME = 'fldrHBSr6qoUfaKuZ';
+  const FID = '20261122-agent-dispatch-9999';
+  const CARD = 'recCARD0000000001';
+  const stuck = (id, since, approvedAt, extra = {}) => task(id, {
+    name: 'TENANCY PACK: Jane Testwood, 5 Example Road (agreement)', status: 'Today',
+    notes: wall('TOOL', 'the send door', since, ` [finding ${FID}]`),
+    extra: { 'Team Member': [AGENT], 'Sent For Approval By': [AGENT], 'Approval Outcome': 'Approved as-is',
+      'Approved At': approvedAt, ...extra } });
+  const row = (id, subject = 'the send door') => ({ task: id, kind: 'TOOL', subject, finding: FID, findingStatus: 'open',
+    tool: 'no fixer has taken it' });
+  const OK = { 'create-agent-task.py': [0, `{"action": "created", "taskId": "${CARD}"}`],
+    'agent-dispatch.py': [0, `{"escalated": "${CARD}", "card": true}`],
+    'findings.py': [0, '{"changed": true}'] };
+  const arg = (call, flag) => call[call.indexOf(flag) + 1];
+
+  it('48 hours in: the card is a child of the stuck task, escalated to Kevin, and the task is marked once', () => {
+    const r = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+    expect(r.calls).toHaveLength(2);
+    const [create, escalate] = r.calls;
+    expect(create[0]).toBe('create');
+    expect(arg(create, '--parent')).toBe('recS1');
+    const fields = JSON.parse(arg(create, '--fields-json'));
+    expect(fields.fldgFjGBw6bTKJFCD).toBe('STUCK: TENANCY PACK: Jane Testwood, 5 Example Road (agreement)');
+    expect(fields[DESC]).toMatch(/STUCK WALL: recS1 \(TOOL wall since 2026-10-04T21:20:00\.000Z\)/);
+    expect(escalate.slice(0, 2)).toEqual(['escalate', CARD]);
+    expect(escalate).toContain('--no-gmail');
+    expect(r.patches).toHaveLength(1);
+    expect(r.patches[0].task).toBe('recS1');
+    expect(r.patches[0].fields[TF.notes]).toMatch(/STUCK CARD \(TOOL wall since 2026-10-04T21:20:00\.000Z\): approved work stuck 2 days on a code fix, so one card went to Kevin: recCARD0000000001\./);
+    expect(dec(r, 'recS1').done).toMatch(/is in Kevin's queue/);
+    // The 3-day clock on the same wall is not due yet, so the fixer is not called.
+    expect(r.calls.some((c) => c[0] === 'escalate' && c[1] === FID)).toBe(false);
+    expect(r.md).toMatch(/Approved work stuck on a code fix \(48 hours: one card for Kevin\): 1 judged, 1 past the clock: 1 done/);
+  });
+
+  it('the card passes the decision-card gate\'s own checks (brief, plain lines, If you approve)', () => {
+    const r = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+    const esc = r.calls[1];
+    const input = { brief: fs.readFileSync(arg(esc, '--brief-file'), 'utf8'), reason: arg(esc, '--reason'),
+      plainTask: arg(esc, '--plain-task'), plainApprove: arg(esc, '--plain-approve'),
+      name: 'STUCK: TENANCY PACK: Jane Testwood, 5 Example Road (agreement)' };
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ad", ${JSON.stringify(path.join(root, 'scripts/agent-dispatch.py'))})
+d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+a = json.loads(sys.stdin.read())
+ask = d.escalate_ask(a["reason"])
+print(json.dumps({"ask": ask, "brief": d.decision_brief_problem(a["brief"], ask, a["name"]),
+  "plain": d.plain_summary_problem(a["plainTask"], a["plainApprove"]),
+  "step": d.approve_line_step_problem(a["plainApprove"]), "noop": d.approve_line_noop(a["plainApprove"])}))
+`], { input: JSON.stringify(input), encoding: 'utf8' });
+    const g = JSON.parse(out.trim().split('\n').pop());
+    expect(g.ask).toMatch(/^DECIDE: Leave it with the fixer, or have it done another way\?/);
+    expect(g).toMatchObject({ brief: '', plain: '', step: '', noop: '' });
+    expect(input.brief).toMatch(/A\. Wait for the fix\./);
+    expect(input.brief).toMatch(/B\. Have it done another way today\./);
+    expect(input.brief).toMatch(new RegExp(`finding ${FID}|as ${FID}`));
+  });
+
+  it('inside 48 hours: no card, nothing written', () => {
+    const r = clock({ walls: [row('recS2')], tasks: [stuck('recS2', daysAgo(1.5), daysAgo(1.6))], runs: OK });
+    expect(r.calls).toHaveLength(0);
+    expect(r.patches).toHaveLength(0);
+    expect(dec(r, 'recS2').past).toBe(false);
+  });
+
+  it('approved after the wall opened: stuck is counted from his approval, and the old wall\'s own clock still runs', () => {
+    const r = clock({ walls: [row('recS3')], tasks: [stuck('recS3', daysAgo(5), daysAgo(1))], runs: OK });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS3' && x.kind === 'STUCK').past).toBe(false);
+    // The wall itself is 5 days old, so the fixer's 3-day escalation goes ahead as before.
+    expect(r.calls).toEqual([expect.arrayContaining(['escalate', FID, '--severity', 'critical'])]);
+  });
+
+  it('the next slot finds its marker and makes no second card', () => {
+    const first = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+    const t = stuck('recS1', daysAgo(2.5), daysAgo(2.6));
+    t.fields.Notes = first.patches[0].fields[TF.notes];
+    const again = clock({ walls: [row('recS1')], tasks: [t], runs: OK });
+    expect(again.calls).toHaveLength(0);
+    expect(again.patches).toHaveLength(0);
+    expect(dec(again, 'recS1').already).toBe(true);
+  });
+
+  it('past 3 days as well: the card comes first, and the finding goes critical the next slot', () => {
+    const r = clock({ walls: [row('recS4')], tasks: [stuck('recS4', daysAgo(4), daysAgo(4.1))], runs: OK });
+    expect(r.calls.map((c) => c[0])).toEqual(['create', 'escalate']);
+    expect(r.calls[1][1]).toBe(CARD);
+    expect(r.res.decisions.find((x) => x.task === 'recS4' && x.kind === 'TOOL').why).toMatch(/one move per task per slot/);
+    const t = stuck('recS4', daysAgo(4), daysAgo(4.1));
+    t.fields.Notes = r.patches[0].fields[TF.notes];
+    const next = clock({ walls: [row('recS4')], tasks: [t], runs: OK });
+    expect(next.calls).toHaveLength(1);
+    expect(next.calls[0].slice(0, 2)).toEqual(['escalate', FID]);
+  });
+
+  it('no card for work not approved, for an approved build waiting its turn, or for a task parked on purpose', () => {
+    const unapproved = stuck('recS5', daysAgo(3.5), null, { 'Approval Outcome': null });
+    const build = task('recS6', { name: 'BUILD: a weekly report', notes: wall('TOOL', 'approved build', daysAgo(6), ' [finding 20261120-build-lane-1]'),
+      extra: { 'Team Member': [AGENT], 'Approval Outcome': 'Approved as-is', 'Approved At': daysAgo(6) } });
+    const parked = stuck('recS7', daysAgo(2.5), daysAgo(2.6), { 'Some Day': true });
+    const r = clock({ walls: [row('recS5'), { task: 'recS6', kind: 'TOOL', subject: 'approved build', finding: '20261120-build-lane-1', findingStatus: 'open' }, row('recS7')],
+      tasks: [unapproved, build, parked], runs: OK });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS5' && x.kind === 'STUCK')).toBeUndefined();
+    expect(r.res.decisions.find((x) => x.task === 'recS6' && x.kind === 'STUCK')).toBeUndefined();
+    expect(r.res.decisions.find((x) => x.task === 'recS7' && x.kind === 'STUCK').why).toMatch(/parked on purpose/);
+  });
+
+  it('a card the decision gate refuses is cancelled, a failed move with no marker, so the next slot tries again', () => {
+    const r = clock({ walls: [row('recS8')], tasks: [stuck('recS8', daysAgo(2.5), daysAgo(2.6))],
+      runs: { ...OK, 'agent-dispatch.py': [1, 'REFUSED: recCARD0000000001 is not ready for Kevin'] } });
+    expect(dec(r, 'recS8').failed).toMatch(/did not put card recCARD0000000001 in Kevin's queue \(exit 1\), so it was cancelled/);
+    // The card is cancelled at once, so no robot holds it as work, and the stuck task gets no marker.
+    expect(r.patches).toHaveLength(1);
+    expect(r.patches[0].task).toBe(CARD);
+    expect(r.patches[0].fields[TF.status]).toBe('Cancelled');
+    expect(r.res.summary.STUCK.failed).toBe(1);
+  });
+
+  it('at most three stuck cards a slot, oldest first: the rest wait for the next slot, said in the report', () => {
+    const ages = { recS11: 3, recS12: 9, recS13: 2.5, recS14: 6 };
+    const tasks = Object.entries(ages).map(([id, n]) => stuck(id, daysAgo(n), daysAgo(n + 0.1)));
+    const runs = { ...OK, 'findings.py': [0, '{"changed": true}'] };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)), tasks, runs });
+    const parents = r.calls.filter((c) => c[0] === 'create').map((c) => arg(c, '--parent'));
+    expect(parents).toEqual(['recS12', 'recS14', 'recS11']);
+    const youngest = r.res.decisions.find((x) => x.task === 'recS13' && x.kind === 'STUCK');
+    expect(youngest.why).toMatch(/over this slot's cap of 3 stuck cards/);
+    expect(youngest.failed).toBeUndefined();
+  });
+
+  it('no fix coming (deferred, out of reach, unfiled): the card never recommends waiting, and still passes the gate', () => {
+    const gate = (esc, name) => {
+      const input = { brief: fs.readFileSync(arg(esc, '--brief-file'), 'utf8'), reason: arg(esc, '--reason'),
+        plainTask: arg(esc, '--plain-task'), plainApprove: arg(esc, '--plain-approve'), name };
+      const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ad", ${JSON.stringify(path.join(root, 'scripts/agent-dispatch.py'))})
+d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
+a = json.loads(sys.stdin.read())
+ask = d.escalate_ask(a["reason"])
+print(json.dumps({"ask": ask, "problems": [d.decision_brief_problem(a["brief"], ask, a["name"]),
+  d.plain_summary_problem(a["plainTask"], a["plainApprove"]), d.approve_line_step_problem(a["plainApprove"]),
+  d.approve_line_noop(a["plainApprove"])]}))
+`], { input: JSON.stringify(input), encoding: 'utf8' });
+      return { ...JSON.parse(out.trim().split('\n').pop()), brief: input.brief, approve: input.plainApprove };
+    };
+    const NAME = 'STUCK: TENANCY PACK: Jane Testwood, 5 Example Road (agreement)';
+    for (const [status, tool] of [['deferred', 'the fixer deferred it, so nothing will clear this wall'],
+      ['open', 'no fixer can reach it (protected file: scripts/x.py)'], ['', '']]) {
+      const w = { ...row('recS9'), findingStatus: status, tool, finding: status || tool ? FID : '' };
+      const r = clock({ walls: [w], tasks: [stuck('recS9', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+      const g = gate(r.calls[1], NAME);
+      expect(g.problems, status || 'unfiled').toEqual(['', '', '', '']);
+      expect(g.ask).toMatch(/^DECIDE: Find another way, or drop it\?/);
+      expect(g.brief).toMatch(/RECOMMENDED: A, because no code fix is coming/);
+      expect(g.brief).not.toMatch(/Wait for the fix/);
+      expect(g.approve).toMatch(/goes back to its agent today/);
+    }
+  });
+
+  it('a findings queue that could not be read makes no stuck card that slot (it would say no fix is coming)', () => {
+    const r = clock({ walls: [{ ...row('recS28'), findingStatus: '' }], tasks: [stuck('recS28', daysAgo(2.5), daysAgo(2.6))],
+      runs: OK, findingsError: 'disk gone' });
+    expect(r.calls).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS28' && x.kind === 'STUCK').why).toMatch(/could not be read \(disk gone\)/);
+  });
+
+  it('a finding deferred to a date, or moved to a task, is a fix on its way: the card recommends waiting', () => {
+    for (const [status, tool] of [['deferred', 'deferred until 2026-12-05; it comes back open on that date'],
+      ['tasked', 'moved to task recX: this wall clears when that task is Completed']]) {
+      const r = clock({ walls: [{ ...row('recS29'), findingStatus: status, tool }], tasks: [stuck('recS29', daysAgo(2.5), daysAgo(2.6))], runs: OK });
+      expect(arg(r.calls[1], '--reason'), status).toMatch(/^Leave it with the fixer/);
+    }
+  });
+
+  it('a refused card holds no card place, but attempts stop at five a slot, so refusals never churn the board', () => {
+    const ages = { recS31: 9, recS32: 8, recS33: 7, recS34: 6, recS35: 5.5, recS36: 5, recS37: 4.5 };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)),
+      tasks: Object.entries(ages).map(([id, a]) => stuck(id, daysAgo(a), daysAgo(a + 0.1))),
+      runs: { ...OK, 'agent-dispatch.py': [1, 'REFUSED: not ready'] } });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(5);
+    expect(r.res.summary.STUCK.failed).toBe(5);
+    expect(r.res.decisions.find((x) => x.task === 'recS37' && x.kind === 'STUCK').why).toMatch(/5 attempts/);
+  });
+
+  it('a card that reached Kevin counts under the cap even when its marker could not be written', () => {
+    const ages = { recS41: 9, recS42: 8, recS43: 7, recS44: 6 };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)), runs: OK, patchFail: ['recS41'],
+      tasks: Object.entries(ages).map(([id, a]) => stuck(id, daysAgo(a), daysAgo(a + 0.1))) });
+    expect(r.calls.filter((c) => c[0] === 'create').map((c) => arg(c, '--parent'))).toEqual(['recS41', 'recS42', 'recS43']);
+    expect(dec(r, 'recS41').done).toMatch(/is in Kevin's queue; the marker was not written/);
+    expect(dec(r, 'recS41').failed).toBeUndefined();
+  });
+
+  it('a card made before for this wall is never made again: answered or escalated, only the marker is written', () => {
+    const before = { id: 'recCARD0000000009', fields: { 'Task Name': 'STUCK: x', Status: 'Completed', 'Approval Outcome': 'Approved as-is',
+      Notes: '[25 Nov 2026 — agent-dispatch] Escalated to Kevin as a decision card (holder rec1): DECIDE: x' } };
+    const r = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(2.5), daysAgo(2.6))], runs: OK,
+      cards: { recS1: [before] } });
+    expect(r.calls).toHaveLength(0);
+    expect(r.patches).toHaveLength(1);
+    expect(r.patches[0].fields[TF.notes]).toMatch(/one card went to Kevin: recCARD0000000009\./);
+    expect(dec(r, 'recS1').already).toBe(true);
+    // A card left open and never escalated (a crash between the two steps) is escalated, not remade.
+    const spare = { id: 'recCARD0000000008', fields: { 'Task Name': 'STUCK: x', Status: 'Today', Notes: '' } };
+    const again = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(2.5), daysAgo(2.6))], runs: OK,
+      cards: { recS1: [spare] } });
+    expect(again.calls.map((c) => c.slice(0, 2))).toEqual([['escalate', 'recCARD0000000008']]);
+  });
+
+  it('a card made before uses no place under the cap', () => {
+    const before = { id: 'recCARD0000000009', fields: { 'Task Name': 'STUCK: x', Status: 'Approval',
+      Notes: 'Escalated to Kevin as a decision card (holder rec1): DECIDE: x' } };
+    const ages = { recS21: 9, recS22: 8, recS23: 7, recS24: 6 };
+    const r = clock({ walls: Object.keys(ages).map((id) => row(id)), runs: OK, cards: { recS21: [before] },
+      tasks: Object.entries(ages).map(([id, n]) => stuck(id, daysAgo(n), daysAgo(n + 0.1))) });
+    expect(r.calls.filter((c) => c[0] === 'create').map((c) => arg(c, '--parent'))).toEqual(['recS22', 'recS23', 'recS24']);
+  });
+
+  it('no card under an approval with no real approval marks: the creation gate would refuse it every slot', () => {
+    const forged = stuck('recS25', daysAgo(3), daysAgo(3.1), { 'Sent For Approval By': null });
+    const early = stuck('recS26', daysAgo(3), daysAgo(40));      // approved before the task existed
+    const r = clock({ walls: [row('recS25'), row('recS26')], tasks: [forged, early], runs: OK });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS25' && x.kind === 'STUCK').why).toMatch(/no real approval marks.*approval gate/);
+    expect(r.res.decisions.find((x) => x.task === 'recS26' && x.kind === 'STUCK').why).toMatch(/no real approval marks/);
+  });
+
+  it('a stuck task named like a machine alert gets a plain card name, so the alert sweep never takes the card off Kevin', () => {
+    const t = stuck('recS27', daysAgo(2.5), daysAgo(2.6));
+    t.fields['Task Name'] = 'Fix the Apps Script that copies the Gmail quota report';
+    const r = clock({ walls: [row('recS27')], tasks: [t], runs: OK });
+    const name = JSON.parse(arg(r.calls[0], '--fields-json')).fldgFjGBw6bTKJFCD;
+    expect(name).toMatch(/^STUCK: work you approved on \d+ \w{3} 2026, waiting on a code fix$/);
+  });
+
+  it('the card closes itself once its wall clears or its task closes, never once Kevin has answered it', () => {
+    const KEY = '2026-10-04T21:20:00.000Z';
+    // Real-length ids: the card names its stuck task by a full record id.
+    const [P1, P2, P3] = ['recP0000000000001', 'recP0000000000002', 'recP0000000000003'];
+    const card = (id, parent, extra = {}) => task(id, { name: 'STUCK: TENANCY PACK: Jane Testwood', status: 'Approval',
+      extra: { Description: `CHILD OF ${parent} (an approved task)\n\nSTUCK WALL: ${parent} (TOOL wall since ${KEY})`, ...extra } });
+    const cleared = task(P1, { notes: `${wall('TOOL', 'the send door', KEY)}\n\n[29 Nov 2026 10:00 — agent-dispatch] BLOCKER CLEARED (TOOL the send door): the fix landed.` });
+    const walled = task(P2, { notes: wall('TOOL', 'the send door', KEY) });
+    const done = task(P3, { status: 'Completed', notes: wall('TOOL', 'the send door', KEY) });
+    const tasks = [card('recC1', P1), card('recC2', P2), card('recC3', P3),
+      card('recC4', P1, { 'Approval Outcome': 'Approved as-is' }), cleared, walled, done];
+    const live = Object.fromEntries(tasks.filter((t) => t.id.startsWith('recC')).map((t) =>
+      [t.id, { [DESC]: t.fields.Description, [OUTCOME]: t.fields['Approval Outcome'] || null }]));
+    const r = clock({ tasks, live });
+    const closed = Object.fromEntries(r.patches.map((p) => [p.task, p.fields]));
+    expect(Object.keys(closed).sort()).toEqual(['recC1', 'recC3']);
+    expect(closed.recC1[TF.status]).toBe('Completed');
+    expect(closed.recC1[TF.notes]).toMatch(/STUCK CARD CLOSED: the wall it was about has cleared/);
+    expect(closed.recC3[TF.notes]).toMatch(/STUCK CARD CLOSED: its task is closed/);
+    expect(r.calls).toHaveLength(0);
   });
 });
