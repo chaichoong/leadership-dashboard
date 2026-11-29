@@ -190,6 +190,15 @@ per wall:
   (`findings.py escalate`) so the fixer takes it first, with one line on the
   task. Claimed, waiting on a PR or a MERGE card, or deferred: reported with
   who holds it.
+- **Approved work on a TOOL wall, 48 hours** (29 Nov 2026, Kevin's no-silent-parking
+  rule). ONE decision card for Kevin, named `STUCK: <the task>`, a child of the
+  stuck task, at most three a slot, oldest first. It comes before the same
+  wall's 3-day finding escalation, which follows next slot. Unanswered, it
+  closes itself when the wall clears or the task closes. Answered, it is in
+  `decided` like any card: an approval with an empty note takes option A (wait
+  for the fix), so complete the card and leave the stuck task on its wall;
+  Request changes with a note is option B, so carry his note out on the stuck
+  task (route it to the agent who can do it another way, or hand it to Roy).
 - **SIGN-IN, 1 day.** Hard Deadline is ticked (the Robot sign-ins panel is the
   first surface; the brief line is the second).
 - **SITE:** no clock. Kevin's "Add a new site" clears it.

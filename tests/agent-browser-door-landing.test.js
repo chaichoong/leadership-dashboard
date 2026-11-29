@@ -105,6 +105,55 @@ describe('the session verdict reads a door that shows no password box', () => {
   });
 });
 
+// ANOTHER SITE'S SIGN-IN PAGE, HOLDING A TICKET BACK (29 Nov 2026). From 24 to 29 Nov every check of
+// acrobat.adobe.com landed on auth.services.adobe.com, Adobe's own sign-in page: an email box first, so
+// no password box, no /login in the path, none of the passwordless words. All 29 checks read "signed
+// in". The Robot sign-in app believed them, so Kevin's Sign in at 12:17 and 12:21 on 29 Nov opened no
+// window and the wall was written cleared, twice, on a session that had lapsed. Read off every session
+// line in the ledger to 29 Nov: a landing on another host whose address names the host the check began
+// on as where to come back to was a sign-in page every time (Adobe, Google, Spotify, Atlassian).
+// Back-test: take the return-address rule out of doorLanding and the first case here fails.
+const ADOBE = { label: 'Adobe Acrobat Sign', login: true, loginUrl: 'https://acrobat.adobe.com/link/documents/agreements/' };
+const SPOTIFY = { label: 'Spotify for Creators', login: true, loginUrl: 'https://creators.spotify.com/pod/dashboard' };
+const ATLASSIAN = { label: 'Atlassian admin', login: true, loginUrl: 'https://admin.atlassian.com/' };
+const XERO = { label: 'Xero', login: true, loginUrl: 'https://login.xero.com/identity/user/login' };
+const LOOM = { label: 'Loom', login: true, loginUrl: 'https://www.loom.com/looms/videos' };
+// The landing exactly as the ledger holds it (29 Nov 2026 12:21:40Z), cut after the return address.
+const ADOBE_DOOR = 'https://auth.services.adobe.com/en_GB/index.html?callback=https%3A%2F%2Fims-na1.adobelogin.com'
+  + '%2Fims%2Fadobeid%2Fdc-prod-virgoweb%2FAdobeID%2Ftoken%3Fredirect_uri%3Dhttps%253A%252F%252Facrobat.adobe.com'
+  + '%252Flink%252Fdocuments%252Fagreements%252F%2523old_hash%253D%2526from_ims%253Dtrue%253Fclient_id%253Ddc-prod-virgoweb';
+describe('another site\'s sign-in page that holds a return address to the site is a door', () => {
+  it('Adobe\'s sign-in page reads signed out, and the sign-in app is told it is the sign-in page', () => {
+    const page = 'Sign in\nEmail address\nContinue\nOr\nContinue with Google\nContinue with Apple\nCreate an account';
+    const v = b.sessionVerdict(ADOBE_DOOR, 0, page, 'Sign in', walk(ADOBE));
+    expect(v.signedIn).toBe(false);
+    expect(v.atDoor).toBe(true);
+    expect(v.door).toMatch(/return address to acrobat\.adobe\.com/);
+    expect(b.onSigninPage(ADOBE_DOOR, 0, page, 'Sign in', walk(ADOBE))).toBe(true);
+  });
+  it('the same shape on Spotify and Atlassian reads signed out too', () => {
+    expect(signedIn('https://accounts.spotify.com/en-GB/login?continue=https%3A%2F%2Fcreators.spotify.com%2Fapi%2Fshell'
+      + '%2Fgateway%3FcreateAccountIfNecessary%3Dfalse', SPOTIFY)).toBe(false);
+    expect(signedIn('https://id.atlassian.com/login?continue=https%3A%2F%2Fadmin.atlassian.com%2F%3Fare%3Daid', ATLASSIAN)).toBe(false);
+  });
+
+  // CONTROLS. The cost of a false "signed out" is one sign-in prompt for a live session, so the rule
+  // needs another host AND a return address naming this site's own host.
+  it('a signed-in landing on another host, with no return address, still reads signed in', () => {
+    expect(signedIn('https://go.xero.com/app/!BPWNb/homepage', XERO)).toBe(true);
+    expect(signedIn('https://acrobat.adobe.com/link/documents/agreements/#agreement_state=draft', ADOBE)).toBe(true);
+    expect(signedIn('https://www.loom.com/looms/videos', LOOM)).toBe(true);
+  });
+  it('a return address to some OTHER site, or one on the site\'s own host, is not this rule', () => {
+    expect(signedIn('https://share.example/view?continue=https%3A%2F%2Fother.example%2Fhome', ADOBE)).toBe(true);
+    expect(signedIn('https://acrobat.adobe.com/link/home?next=https%3A%2F%2Facrobat.adobe.com%2Flink', ADOBE)).toBe(true);
+    // A longer host that only starts with the site's name is another site.
+    expect(signedIn('https://auth.example/x?redirect_uri=https%3A%2F%2Facrobat.adobe.com.evil.example%2F', ADOBE)).toBe(true);
+    // With no entry (no start address) the verdict is the old one.
+    expect(signedIn(ADOBE_DOOR)).toBe(true);
+  });
+});
+
 // ── the real `session` command, end to end ──────────────────────────────────
 let server, port, signedInNow = false;
 const made = [];

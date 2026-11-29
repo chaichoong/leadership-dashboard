@@ -1168,6 +1168,33 @@ function hostAndPath(u) {
     return x.hostname.toLowerCase().replace(/^www\./, '') + x.pathname.replace(/\/+$/, '').toLowerCase();
   } catch { return ''; }
 }
+// ANOTHER SITE'S SIGN-IN PAGE, HOLDING A TICKET BACK (29 Nov 2026). From 24 to 29 Nov every check of
+// acrobat.adobe.com landed on auth.services.adobe.com/en_GB/index.html?callback=...redirect_uri=
+// https://acrobat.adobe.com/...: Adobe's sign-in page, an email box first. No password box, no /login in
+// the path, none of the passwordless words, so all 29 checks read "signed in". The Robot sign-in app
+// believed them: Kevin's Sign in at 12:17 and 12:21 on 29 Nov opened no window, and the wall was written
+// cleared on a session that had lapsed. A landing on ANOTHER host whose address names the host the check
+// began on as the place to come back to is that other host's sign-in page: the site sent the robot away
+// to sign in and is waiting for it to return. Read off every session line in the ledger to 29 Nov: each
+// such landing (Adobe, Google, Spotify, Atlassian) was a sign-in page, and no signed-in landing had one.
+const RETURN_PARAMS = 'redirect_uri|redirect_url|return_to|returnto|return_url|returnurl|continue|callback|next|goto|service|relaystate';
+function bareHost(h) { return String(h || '').toLowerCase().replace(/^www\./, ''); }
+function returnTicketTo(url, start) {
+  let here = '', home = '';
+  try { here = bareHost(new URL(String(url)).hostname); home = bareHost(new URL(String(start)).hostname); } catch { return ''; }
+  if (!here || !home || here === home) return '';
+  // Decoded until it stops changing: Adobe's return address sits inside a callback inside a callback.
+  let s = String(url);
+  for (let i = 0; i < 4; i++) {
+    let next = s;
+    try { next = decodeURIComponent(s); } catch { break; }
+    if (next === s) break;
+    s = next;
+  }
+  const re = new RegExp(`(?:^|[?&#])(?:${RETURN_PARAMS})=https?://(?:www\\.)?`
+    + home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[/?#:&]|$)', 'i');
+  return re.test(s) ? home : '';
+}
 function doorLanding(url, site) {
   if (SIGN_OUT_URL_RE.test(String(url || ''))) return 'a sign-out address';
   const here = hostAndPath(url);
@@ -1176,6 +1203,8 @@ function doorLanding(url, site) {
   if ((Array.isArray(entry.doorUrls) ? entry.doorUrls : []).some(d => hostAndPath(d) === here)) return "one of the site's doorUrls";
   const login = entry.loginUrl ? hostAndPath(entry.loginUrl) : '';
   if (login && site && site.start && hostAndPath(site.start) !== login && here === login) return "the site's own sign-in page";
+  const back = site && site.start ? returnTicketTo(url, site.start) : '';
+  if (back) return `another site's sign-in page, holding a return address to ${back}`;
   return '';
 }
 // PROOF, NOT THE ABSENCE OF A PASSWORD BOX (finding 20261116-agent-dispatch-1331, 18 Nov 2026).
