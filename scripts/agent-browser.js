@@ -343,8 +343,16 @@ const BUILTIN_SITES = {
   // hand-back poll visits these while they are in use (session-keepalive.py warm). Xero: 60 minutes,
   // Xero's staff on its product ideas forum; seen 14 Oct 2026, the last read at 10:18, signed out at
   // 11:20, Kevin signed in again at 11:26, while reads 55 and 57 minutes apart on 13 Oct held.
+  // `hosts` (29 Nov 2026, finding 20261005-agent-dispatch-750): the app hosts the sign-in lands on.
+  // The sign-in door is login.xero.com, but every page worth reading afterwards (the subscription
+  // page, the reports) is on go.xero.com, so a read of go.xero.com was refused as "not on the
+  // allowlist" while agent-dispatch.py's site_reachable read the entry as covering it and refused
+  // the SITE wall too: a task with no door either way (task recW01dJGmEpNmdpZ, 10 days). They sit
+  // under the sign-in entry rather than as entries of their own, so the sign-in picker, the daily
+  // keep-alive and signinTargets still see ONE Xero.
   'login.xero.com':             { label: 'Xero', login: true,
-                                  loginUrl: 'https://login.xero.com/identity/user/login', idleMinutes: 60 },
+                                  loginUrl: 'https://login.xero.com/identity/user/login', idleMinutes: 60,
+                                  hosts: ['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com'] },
   // The Acturis insurance portal for AXA. AXA showed "Sorry, your session has timed out" an hour after
   // Kevin's sign-in on 7 Oct 2026; Acturis publishes no limit, so 60 is the longest it can be.
   // Swinton's Acturis portal sat here too until 15 Nov 2026, when Kevin took it off the robot: it is
@@ -509,7 +517,14 @@ function hostAllowed(url) {
   try { h = new URL(url).hostname.toLowerCase(); } catch { return false; }
   // AND, never OR: a retired host is refused even under a parent the list still holds (acturis.com).
   if (retiredSite(url)) return false;
-  return Object.keys(loadSites()).some(d => h === d || h.endsWith('.' + d));
+  // An entry's own key, plus any host on its `hosts` list: one site whose sign-in door and app pages
+  // sit on different hosts is ONE entry (Xero signs in at login.xero.com and works at go.xero.com).
+  // Matched the same way as a key, so www. and a sub-domain of a listed app host count too.
+  return Object.entries(loadSites()).some(([d, entry]) =>
+    h === d || h.endsWith('.' + d) ||
+    (Array.isArray(entry && entry.hosts) &&
+     entry.hosts.some(a => typeof a === 'string' && a.trim() !== '' &&
+       (h === a.trim().toLowerCase() || h.endsWith('.' + a.trim().toLowerCase())))));
 }
 
 // sites.json as written, without the builtins merged in. A missing file is an

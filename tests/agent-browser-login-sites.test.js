@@ -418,3 +418,53 @@ describe('the read-only sourcing sites', () => {
     } finally { done(); }
   });
 });
+
+// A site whose sign-in door and app pages sit on different hosts (finding 20261005-agent-dispatch-750,
+// 29 Nov 2026). The robot signed in to Xero at login.xero.com and was then refused every page worth
+// reading: go.xero.com is not a subdomain of login.xero.com, so hostAllowed said "not on the allowlist",
+// while agent-dispatch.py's site_reachable read the same entry as covering it and refused to raise a
+// SITE wall. Ten days with a door neither way. It was papered over on 12 Oct 2026 by hand-added entries
+// in the robot's PRIVATE sites.json, which no checkout carries and a rewrite of that file would drop, so
+// the builtin entry is read here against an EMPTY sites file. An entry's `hosts` list closes it, and the
+// entry stays ONE site, so the sign-in picker and the daily keep-alive are unchanged.
+describe("an entry's app hosts are on the allowlist", () => {
+  const { mkdtempSync, writeFileSync, rmSync } = require_('node:fs');
+  const { tmpdir } = require_('node:os');
+  const modPath = join(ROOT, 'scripts', 'agent-browser.js');
+  const builtinOnly = (fn) => {
+    const dir = mkdtempSync(join(tmpdir(), 'od-xero-sites-'));
+    const file = join(dir, 'sites.json');
+    writeFileSync(file, '{}');
+    const prev = process.env.AGENT_BROWSER_SITES_FILE;
+    process.env.AGENT_BROWSER_SITES_FILE = file;
+    delete require_.cache[require_.resolve(modPath)];
+    try { fn(require_(modPath)); } finally {
+      if (prev === undefined) delete process.env.AGENT_BROWSER_SITES_FILE; else process.env.AGENT_BROWSER_SITES_FILE = prev;
+      delete require_.cache[require_.resolve(modPath)];
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  it.each(['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com'])
+    ('%s is allowed by the builtin list, bare and www.', (host) => {
+      builtinOnly((mod) => {
+        expect(mod.hostAllowed(`https://${host}/Settings/Subscription`)).toBe(true);
+        expect(mod.hostAllowed(`https://www.${host}/`)).toBe(true);
+      });
+    });
+  it('the sign-in door still works and a look-alike is still refused', () => {
+    builtinOnly((mod) => {
+      expect(mod.hostAllowed('https://login.xero.com/identity/user/login')).toBe(true);
+      expect(mod.hostAllowed('https://go.xero.com.evil.example/Settings')).toBe(false);
+      expect(mod.hostAllowed('https://notxero.com/')).toBe(false);
+      expect(mod.hostAllowed('https://xero.com/')).toBe(false);        // the bare domain is not listed
+    });
+  });
+  it('Xero is still one site to the sign-in picker and the keep-alive', () => {
+    builtinOnly((mod) => {
+      const sites = mod.loadSites();
+      expect(Object.keys(sites).filter(h => h === 'xero.com' || h.endsWith('.xero.com'))).toEqual(['login.xero.com']);
+      expect(sites['login.xero.com'].hosts).toContain('go.xero.com');
+      expect(mod.signinTargets(sites).map(t => t.host).filter(h => h.endsWith('.xero.com'))).toEqual(['login.xero.com']);
+    });
+  });
+});
