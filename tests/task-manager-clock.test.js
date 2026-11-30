@@ -42,8 +42,8 @@ function liveOf(t) {
     [TF.maintenance]: f['Maintenance Ticket'] || false };
 }
 
-function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null, cards = {}, patchFail = [] }) {
-  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks, cards, patchFail,
+function clock({ walls = [], tasks = [], live = {}, runs = {}, apply = true, findingsError = '', env = null, cards = {}, patchFail = [], stuckOn = true }) {
+  const input = { walls: { openTasksRead: 1, open: walls, findingsError }, recs: tasks, cards, patchFail, stuckOn,
     live: Object.fromEntries(tasks.map((t) => [t.id, { ...liveOf(t), ...(live[t.id] || {}) }])),
     runs, apply, now: NOW };
   const out = execFileSync('python3', ['-c', `
@@ -66,6 +66,8 @@ def run(cmd):
     return rc, out, "" if rc == 0 else out
 m.clock_get, m.clock_patch, m.clock_run = get, patch, run
 m.stuck_cards_for = lambda parent, key: a["cards"].get(parent, [])
+if a["stuckOn"] is not None:
+    m.STUCK_CARDS_ON = a["stuckOn"]
 d = m._load_dispatch()
 res = m.run_clock(a["walls"], a["recs"], datetime.fromisoformat(a["now"]), set(), d, apply=a["apply"])
 print("---JSON---"); print(json.dumps({"res": res, "patches": patches, "calls": calls, "md": m.clock_markdown(res)}))
@@ -625,6 +627,15 @@ print(json.dumps({"ask": ask, "brief": d.decision_brief_problem(a["brief"], ask,
     expect(input.brief).toMatch(/A\. Wait for the fix\./);
     expect(input.brief).toMatch(/B\. Have it done another way today\./);
     expect(input.brief).toMatch(new RegExp(`finding ${FID}|as ${FID}`));
+  });
+
+  it('PAUSED as shipped (Kevin, 30 Nov 2026): no card and no write, while the finding escalation still runs', () => {
+    // stuckOn null leaves the shipped value alone, so this fails the day someone turns the cards back on
+    // without changing this test on purpose.
+    const r = clock({ walls: [row('recS1')], tasks: [stuck('recS1', daysAgo(4), daysAgo(4.1))], runs: OK, stuckOn: null });
+    expect(r.calls.filter((c) => c[0] === 'create')).toHaveLength(0);
+    expect(r.res.decisions.find((x) => x.task === 'recS1' && x.kind === 'STUCK').why).toMatch(/paused/);
+    expect(r.calls).toEqual([expect.arrayContaining(['escalate', FID, '--severity', 'critical'])]);
   });
 
   it('inside 48 hours: no card, nothing written', () => {

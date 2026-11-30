@@ -1658,6 +1658,12 @@ CLOCK_FIELDS = [
 # queue through agent-dispatch.py escalate, the one decision-card door. The card closes itself when its
 # wall clears or its task closes, unless he has answered it (then it is the Operations Manager's).
 STUCK_CARD_HOURS = 48
+# PAUSED (Kevin, 30 Nov 2026, "Yes, pause them"). The first three cards gave wrong advice: an OPEN finding
+# was called "a fix on its way" when no fixer had claimed it in 3 to 23 days, approving "wait" closed the
+# card for good, and one card recommended reviving work Kevin had already ruled dropped. While this is
+# False no card is made; unanswered ones still close themselves. Kevin sees the corrected card before this
+# goes back to True.
+STUCK_CARDS_ON = False
 # Stuck cards per slot, oldest first (the Roy reminder cap's pattern). The first live dry run, 29 Nov 2026,
 # found 17 approved tasks already stuck 2 to 65 days: three a slot is nine a day, so a backlog clears in
 # days without putting a stack of cards on Kevin in one go.
@@ -1894,6 +1900,8 @@ def stuck_decision(row, f, now, d, findings_error=""):
         # Every finding reads as unknown then, so the card would say no fix is coming when one may be.
         # Once made, a card is never remade, so a wrong one would stand (second review of this change).
         out["why"] = "the findings queue could not be read (%s), so no card this slot" % findings_error[:120]
+    elif not STUCK_CARDS_ON:
+        out["why"] = "stuck cards are paused (Kevin, 30 Nov 2026): no card"
     elif evidence:
         out["why"] = "its approval carries no real approval marks (%s), so no card can be raised under it" % evidence
     elif parked_on_purpose(f, now):
