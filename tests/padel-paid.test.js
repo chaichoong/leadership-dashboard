@@ -879,6 +879,63 @@ describe('a match that has started: nobody is texted about it', () => {
     expect(w.posts.at(-1).note).toMatch(/new: /);
   });
 
+  it('a claim with an unreadable time never stops the run, and the next booking is still carried out', async () => {
+    for (const bad of [null, '', 'garbage']) {
+      const w = worker([booking({ splitwise: done, texts: { state: 'claimed', at: bad, note: null } }),
+        booking({ slot: '2026-11-10|19', date: '2026-11-10', day: 'Tue 10 Nov' })]);
+      const r = go(w, splitwise(), { opts: { ...at('2026-11-03T20:00:00Z'), delivery: async () => ({ known: false, readable: true }) } });
+      unsureLine(r, 2);
+      await r.run();
+      expect(w.posts.filter((p) => p.slot === '2026-11-10|19').map((p) => p.state)).toEqual(['claimed', 'done']);
+    }
+  });
+
+  it('the Worker and the Mac a second apart at the start: the ones kept back still say why', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T19:29:59.900Z' });
+    const r = go(w, held(), { opts: { ...at('2026-11-03T19:30:00.500Z'), delivery: async () => ({ known: false, readable: true }) } });
+    unsureLine(r, 2);
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `1 of 3 sent (1 not confirmed); 2 ${LATE}` });
+  });
+
+  it('kept back inside one send, next to a text still unconfirmed: the follow-up knows why', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T19:29:00.000Z' });
+    let n = 0;
+    const r = go(w, held(), { opts: { now: () => Date.parse(n > 1 ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z'), delivery: async () => SMS_REFUSED,
+      textOne: async () => (++n === 1 ? { ok: null, via: 'iMessage (checked on the next run)' } : { ok: false, late: true, why: LATE }) } });
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('refused before the start, retried after it beside an unconfirmed text: not sent, and not a fault', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T20:30:00.000Z' });
+    const r = go(w, held(), { opts: { ...at('2026-11-03T20:30:00Z'), delivery: async () => SMS_REFUSED } });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 2, ok: false, via: null });
+    unsureLine(r, 3);
+    unsureLine(r, 4);
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('a second Retry after the match changes nothing and adds no more lines', async () => {
+    const b = booking({ splitwise: done });
+    const w = worker([b]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    let added = 0;
+    const add = r.ledger.add;
+    r.ledger.add = (l) => { added++; return add.call(r.ledger, l); };
+    await r.run();
+    expect(added).toBe(3);
+    b.texts = { state: null, at: null, note: null };                                 // Kevin's Retry
+    expect(await r.run()).toBe(0);
+    expect(added).toBe(3);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
   it('a start that is not a real time counts as the start of its day', () => {
     for (const start of ['99:99', '24:00', '19:60']) expect(matchStarted(booking({ start }), Date.parse('2026-11-03T08:00:00Z'))).toBe(true);
   });

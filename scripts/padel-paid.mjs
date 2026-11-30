@@ -894,7 +894,12 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link 
 // whose outcome is not known yet leaves the step open, and the follow-up (next run) decides it.
 async function textsTooLate(b, { players, mark, ledger, now }) {
   if (!(await mark(b, 'texts', 'claimed'))) return null;
-  const last = b.players.filter((p) => !players.players[String(p.id)]?.self).map((p) => ledger.last(b.slot, p.id));
+  // Each one kept back is written down first, so the follow-up knows why without trusting any clock.
+  const last = b.players.filter((p) => !players.players[String(p.id)]?.self).map((p) => {
+    const l = ledger.last(b.slot, p.id);
+    if ((!l || l.ok === false) && l?.via !== TOO_LATE) ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ok: false, via: TOO_LATE });
+    return l;
+  });
   if (last.some((l) => l && l.ok !== true && l.ok !== false)) return null;
   const sent = last.filter((l) => l && l.ok === true).length;
   const unsure = last.filter((l) => l && l.ok === true && /not confirmed/.test(l.via || '')).length;
@@ -984,9 +989,9 @@ async function textsFollowUp(b, { players, mark, ledger, now, delivery, sendSms 
     if (info && info.self) continue;
     due++;
     const last = ledger.last(b.slot, p.id);
-    // The start kept this one back only if the ledger says so or the claim itself came after it: a run
-    // that died, or a refusal, before the start is a fault and stays one.
-    if (!last || last.ok === false) { if (last?.via === TOO_LATE || matchStarted(b, Date.parse(b.texts.at))) missed++; continue; }
+    // The start kept this one back only if the ledger says so: a run that died, or a refusal, before
+    // the start is a fault and stays one.
+    if (!last || last.ok === false) { if (last?.via === TOO_LATE) missed++; continue; }
     const line = (extra) => ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ...extra });
     if (last.ok === true) { sent++; if (/not confirmed/.test(last.via || '')) unsure++; if (/^SMS/.test(last.via || '')) bySms++; continue; }   // decided already
     const number = ((info && info.phones) || [])[0];
