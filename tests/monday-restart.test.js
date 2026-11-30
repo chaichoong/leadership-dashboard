@@ -192,6 +192,13 @@ describe('monday-restart: dry runs change nothing', () => {
     encoding: 'utf8', env: { ...process.env, HOME: home, ...env },
   });
 
+  // A folder whose `sysctl` answers kern.boottime with the given second, as macOS words it.
+  const bootedAt = (sec) => {
+    const bin = mkdtempSync(join(home, 'bin-'));
+    writeFileSync(join(bin, 'sysctl'), `#!/bin/bash\n[ "$*" = "-n kern.boottime" ] && echo "{ sec = ${sec}, usec = 618988 } pretend" && exit 0\nexec /usr/sbin/sysctl "$@"\n`, { mode: 0o755 });
+    return bin;
+  };
+
   it('on Monday 07:25 says what it would do, and writes nothing', () => {
     const r = run({ MONDAY_RESTART_DOW: '1', MONDAY_RESTART_HM: '0725' });
     expect(r.status).toBe(0);
@@ -202,10 +209,13 @@ describe('monday-restart: dry runs change nothing', () => {
   });
 
   it('after a restart, lists the held-up jobs it would re-run and leaves the marker', () => {
-    const boot = Number(execFileSync('sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8' }).match(/^\{ sec = (\d+)/)[1]);
+    // A pretend boot, never this Mac's (30 Nov 2026): the Mac restarted at 08:12, between rent-check's
+    // two daily times, so nothing had come due since and every merge was red until 12:30. A boot 26
+    // hours ago always has a rent-check time after it.
+    const boot = Math.floor(Date.now() / 1000) - 26 * 3600;
     const state = join(home, 'knowledge-os', 'logs', 'monday-restart.state');
     writeFileSync(state, String(boot - 600));   // a restart asked for 10 minutes before this boot
-    const r = run({ MONDAY_RESTART_STATE: state });
+    const r = run({ MONDAY_RESTART_STATE: state, PATH: `${bootedAt(boot)}:${process.env.PATH}` });
     expect(r.stdout).toMatch(/RESTARTED/);
     expect(r.stdout).toMatch(/WOULD RUN   rent-check \(was due at \d\d:\d\d\)/);
     expect(r.stdout).not.toMatch(/^\s+RAN /m);
