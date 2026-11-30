@@ -76,6 +76,13 @@ describe('monday-restart: readings and guard rails', () => {
     expect(out).toBe('1795350274');
   });
 
+  // The one test of the real reading: the dry runs below are given a pretend boot (30 Nov 2026).
+  it('reads this Mac\'s own boot time, the second macOS gives', () => {
+    const out = execFileSync('bash', ['-c', `${pick(/boot_epoch \(\) \{[^\n]*\}/)}\nboot_epoch`], { encoding: 'utf8' }).trim();
+    expect(out).toMatch(/^\d{10}$/);
+    expect(out).toBe(execFileSync('sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8' }).match(/^\{ sec = (\d+)/)[1]);
+  });
+
   // Review, 22 Nov 2026: daily-ops runs inside the Claude app, so a process check misses it,
   // and it was still running at 07:25 on each of the last four Mondays.
   describe('what counts as busy', () => {
