@@ -2739,7 +2739,7 @@ function apvAskLine(t){
         if(m && m[1].trim()){ line = m[1].trim().slice(0,400); }
         else if(signIn) line = `Waiting on a sign-in: ${signIn.site}. Not a decision.`;
         else if(/^\s*CLOSE PROPOSAL:/i.test(work)) line = `Close this task. ${work.replace(/^\s*CLOSE PROPOSAL:\s*/i,'').split('\n')[0].slice(0,160)}`;
-        else if(work) line = `${t.taskType ? t.taskType + ': ' : ''}${work.split('\n').map(l=>l.trim()).filter(l=>l && !/^(TO|FROM|CC|SUBJECT|CHECKED|TEXT TO|TEXT):/i.test(l) && !/(:rotating_light:|\u{1F6A8})/u.test(l) && !/^\W*tier 1\b/i.test(l))[0]||t.name}`.slice(0,220);
+        else if(work) line = `${t.taskType ? t.taskType + ': ' : ''}${work.split('\n').map(l=>l.trim()).filter(l=>l && !/^(TO|FROM|CC|SUBJECT|CHECKED|TEXT TO|TEXT|FOLLOW-UP TO):/i.test(l) && !/(:rotating_light:|\u{1F6A8})/u.test(l) && !/^\W*tier 1\b/i.test(l))[0]||t.name}`.slice(0,220);
         else line = t.name;
     }
     return { askLine: line, isAction: isAction || (!summary && /carrying this out will involve/i.test(work)), summary, signIn, work };
@@ -2802,11 +2802,34 @@ function apvThenStep(output){
     return { kind, text: `${what}. This comes back to you as its own card once you approve: you do it there and add the proof.` };
 }
 
+// A DECLARED FOLLOW-UP (1 Dec 2026). A second email to the same people on one task is sent only when the
+// card carries "FOLLOW-UP TO: <time>" above the `---`, naming the newest earlier send (UTC, as the send
+// ledger stamps it; scripts/send-email.py second_send_problem). Kevin approves it knowing the first one
+// went, so the card says so first, in plain words and UK time, never as the raw machine line.
+const APV_FOLLOW_UP_RE = /^[ \t]*FOLLOW-UP TO[ \t]*:[ \t]*(.*?)[ \t]*$/im;
+function apvFollowUp(output){
+    const text = String(output||'').replace(/\r\n?/g,'\n');
+    const sep = text.search(/^---[ \t]*$/m);
+    const head = sep === -1 ? '' : text.slice(0, sep);
+    const m = APV_FOLLOW_UP_RE.exec(head);
+    if(!m) return null;
+    const raw = m[1];
+    const iso = raw.replace(/ UTC$/i, 'Z').replace(' ', 'T');
+    const when = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(iso) ? new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z') : null;
+    if(!when || isNaN(when)){
+        return { ok:false, text:`The agent says this follows an earlier email on this job, but the time it gave ("${raw}") cannot be read, so it will not send. Request changes.` };
+    }
+    const day = when.toLocaleDateString('en-GB', { timeZone:'Europe/London', day:'numeric', month:'short' });
+    const time = when.toLocaleTimeString('en-GB', { timeZone:'Europe/London', hour:'2-digit', minute:'2-digit', hour12:false });
+    return { ok:true, text:`An earlier email on this job already went to these people on ${day} at ${time} (UK time). This is a further email to them. Approve only if they should get a second one.` };
+}
+
 function apvCardHtml(t){
     const ys = apvYourStep(t);
     if(ys) return apvStepCardHtml(t, ys);
     const plain = apvPlain(t);
     const then = apvThenStep(t.agentOutput);
+    const followUp = apvFollowUp(t.agentOutput);
     const askBits = apvAskLine(t);
     const isAction = askBits.isAction;
     const summary = askBits.summary;
@@ -2826,6 +2849,7 @@ function apvCardHtml(t){
     const kindText = t.taskType ? esc(t.taskType) : '<span style="color:var(--danger)">not set</span>';
     return `<div class="apv-card${_apvSelected.has(t.id)?' apv-selected':''}" data-apv-card="${t.id}">
         <div class="apv-plain" data-apv-plain="${plain.written?'written':'fallback'}">
+            ${followUp ? `<span class="apv-plain-label apv-plain-then">Follow-up</span><span class="apv-plain-text" data-apv-follow-up="${followUp.ok?'ok':'unreadable'}">${esc(followUp.text)}</span>` : ''}
             <span class="apv-plain-label">The task</span><span class="apv-plain-text" data-apv-plain-task>${esc(plain.task)}</span>
             ${plain.approve ? `<span class="apv-plain-label">If you approve</span><span class="apv-plain-text" data-apv-plain-approve>${esc(plain.approve)}</span>` : ''}
             ${then ? `<span class="apv-plain-label apv-plain-then">Then your step</span><span class="apv-plain-text" data-apv-then-step="${esc(then.kind)}">${esc(then.text)}</span>` : ''}

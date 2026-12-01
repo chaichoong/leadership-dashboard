@@ -96,6 +96,7 @@ from adobe_audit import audit_problem  # noqa: E402
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
     TRIAL_STAMP,
+    FOLLOW_UP_HEADER,
     EmailFormatError,
     parse_output as parse_email_output,
     parse_text,
@@ -358,7 +359,16 @@ def second_send_problem(task_id, mail):
     not an email already sent on this task. "The same email" is the same subject (reply prefixes
     aside) to any of the same people (TO or CC, our own mailboxes aside), whatever the body: a minor edit to a card that already went never sends it again, and a
     real chase changes its subject (review, 8 Oct 2026). A row that cannot be compared (no subject,
-    no event) counts as the same email: a missed email is recoverable, a second copy is not."""
+    no event) counts as the same email: a missed email is recoverable, a second copy is not.
+
+    1 Dec 2026: the subject rule refused approved replies in the thread, and the agents got past it by
+    changing only the subject, so Kevin approved the same words twice. Now, after the approval check:
+    (1) a body whose whole-body hash matches an earlier send to any of the same people is refused under
+    any subject; (2) a card carrying "FOLLOW-UP TO: <time>" that names the newest earlier send to these
+    people (UTC, to the minute) may go, same subject or not, and any other time is refused; (3) otherwise
+    the subject rule above, whose refusal prints the exact line to put on the card. No other text is
+    compared: a second email to the same people goes only when Kevin approved a card that told him the
+    first one went."""
     rows = []
     try:
         with open(SENT_LEDGER) as fh:
@@ -391,6 +401,52 @@ def second_send_problem(task_id, mail):
     def people(to, cc):
         return {str(a).lower() for a in (to or []) + (cc or [])}
     mine_all = people(mail.get("to"), mail.get("cc"))
+
+    def shared(r):
+        theirs_all = people(r.get("to"), r.get("cc"))
+        mine, theirs = mine_all - own, theirs_all - own
+        if not mine or not theirs:
+            mine, theirs = mine_all, theirs_all
+        return bool(mine & theirs)
+    to_them = [r for r in rows if shared(r)]
+    # 1. THE EXACT EMAIL AGAIN (1 Dec 2026): the same body to any of the same people never goes twice,
+    # whatever its subject and whatever the card says. The whole-body hash is the only text compared.
+    whole = body_hash(mail.get("body"))
+    newest = max(to_them, key=lambda r: str(r.get("ts") or "")) if to_them else None
+    newest_minute = _minute_utc(newest.get("ts")) if newest else None
+    for r in to_them:
+        if r.get("event") is not None and r.get("bodyHash") and r["bodyHash"] == whole:
+            return (f"this exact email already went at {r.get('ts')} to {', '.join(r.get('to') or [])} "
+                    f"(subject \"{r.get('subject') or 'no subject recorded'}\"). If nothing new is needed, record "
+                    "that it already went and close the card. If it must go again, the email has to say in its own "
+                    "words what is different (one line, for example that the right attachment is now enclosed) and "
+                    f"the card must carry this line, so Kevin approves it knowing: {FOLLOW_UP_HEADER}: {newest_minute}. "
+                    "Never change the subject to get past this")
+    # 2. A DECLARED FOLLOW-UP (1 Dec 2026): Kevin approved a card that named the newest send to these
+    # people, so he knew the first one went. The time must be that send's, to the minute, in UTC.
+    declared = mail.get("followUpTo")
+    if declared is not None:
+        named = _minute_utc(declared)
+        if not newest:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but nothing has been sent on this task to "
+                    "these people. Take the line off: it is not a follow-up")
+        if named != newest_minute:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but the newest send on this task to these "
+                    f"people went at {newest_minute} (UTC, {', '.join(newest.get('to') or [])}, "
+                    f"\"{newest.get('subject') or 'no subject recorded'}\"). Kevin must approve a card that names "
+                    "that send, so he knows it went")
+        # The line counts only if it was on the card WHEN Kevin approved (1 Dec 2026): a card written after
+        # Approved At is not the card he approved, whatever it says now.
+        try:
+            changed = card_changed_since_approval(task_id)
+        except (RuntimeError, ValueError, SystemExit) as exc:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but it could not be proved the line was on the "
+                    f"card when Kevin approved it ({exc}). Nothing was sent; try again later")
+        if changed:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but the card text changed after Kevin approved "
+                    "it, so he did not approve these words. The card must be submitted again for his approval")
+        return ""
+    # 3. Otherwise the subject rule, unchanged.
     for r in rows:
         # The same email is the same subject to ANY of the same people, on TO or CC on either side: a
         # minor edit that adds a CC, a second TO, or moves the first person to CC never sends them a
@@ -404,7 +460,11 @@ def second_send_problem(task_id, mail):
         row_subject = subject_key(r.get("subject"))
         if mine & theirs and (not row_subject or row_subject == subject or r.get("event") is None):
             return (f"this email (to {', '.join(r.get('to') or [])}, \"{r.get('subject') or 'no subject recorded'}\") "
-                    f"already went at {r.get('ts')}. Refusing to send it twice")
+                    f"already went at {r.get('ts')}. Refusing to send it twice. If this is a further message in "
+                    "the thread, the card must say so. Put this line on the card and submit it, so Kevin approves "
+                    "it knowing the first one went: "
+                    f"{FOLLOW_UP_HEADER}: {newest_minute or _minute_utc(r.get('ts')) or r.get('ts')}. "
+                    "Never change the subject to get past this")
     return ""
 
 
@@ -459,10 +519,34 @@ def parse_output(output, task_id):
         # The TEXT lines first (review, 4 Oct 2026): an edit after approval could move them below the
         # headers, and they would go out in the tenant's email with the number in it.
         parse_text(output)
+        # A FOLLOW-UP TO line above the headers comes back as "followUpTo", never in the email (1 Dec 2026).
         return parse_email_output(output)
     except EmailFormatError as exc:
         sys.exit(f"ERROR: task {task_id} {exc} "
                  "See the format in this script's docstring.")
+
+
+def card_changed_since_approval(task_id):
+    """True when the Agent Output was written after Approved At: the card being sent is not the card
+    Kevin approved. The same two reads as agent-dispatch.py approved_text_changed(), each the other's
+    control (exactly one must match), done here with this script's own paginated reader because
+    send-email.py does not import agent-dispatch.py. Raises when Airtable cannot tell."""
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", task_id or ""):
+        raise ValueError(f"not a record id: {task_id!r}")
+    test = "IS_AFTER(LAST_MODIFIED_TIME({Agent Output}), {Approved At})"
+    after = _all_rows(TASKS, {"filterByFormula": f"AND(RECORD_ID()='{task_id}', {test})", "fields[]": [AF["name"]]})
+    before = _all_rows(TASKS, {"filterByFormula": f"AND(RECORD_ID()='{task_id}', NOT({test}))", "fields[]": [AF["name"]]})
+    if len(after) + len(before) != 1:
+        raise RuntimeError(f"could not tell when {task_id}'s card text last changed "
+                           f"({len(after)} + {len(before)} matches, expected exactly 1)")
+    return bool(after)
+
+
+def _minute_utc(value):
+    """A time as 'YYYY-MM-DDTHH:MMZ' in UTC, or None. A time with no zone is read as UTC, as the ledger
+    writes it."""
+    t = _ts(str(value or "").strip().replace(" UTC", "Z").replace(" ", "T"))
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ") if t else None
 
 
 # ─── A SPEND LINE INSIDE AN ALREADY-APPROVED EMAIL ───────────────────

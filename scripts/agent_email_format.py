@@ -90,6 +90,43 @@ PLAN_FOR_HEADER = "PLAN FOR"
 PLAN_MAX = 12
 PLAN_LINE_RE = re.compile(r"^PLAN: (\d{4}-\d{2}-\d{2}) £(\d{1,5}(?:\.\d{2})?)$")
 PLAN_FOR_RE = re.compile(r"^PLAN FOR: (rec[A-Za-z0-9]{14})$")
+# A DECLARED FOLLOW-UP (1 Dec 2026). One line above the headers, "FOLLOW-UP TO: <time>", naming the newest
+# earlier send on the task to these people (UTC, to the minute), so Kevin approves a second email knowing
+# the first one went. It is Kevin's, never the email's: parse_output skips it and returns it as
+# "followUpTo"; send-email.py's second-send gate is the reader. Two lines, or one below the `---` (where
+# the recipient would read it), are refused.
+FOLLOW_UP_HEADER = "FOLLOW-UP TO"
+# The machine shape only: the exact capitals and a date-shaped time. An ordinary sentence in the email
+# ("Follow-up to: our call on Monday") is prose and is left alone (review of PR 1050).
+FOLLOW_UP_LINE_RE = re.compile(
+    r"^[ \t]*FOLLOW-UP TO:[ \t]*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?)[ \t]*$",
+    re.M)
+
+
+def parse_follow_up(output):
+    """The value of the card's one FOLLOW-UP TO line above the `---`, or None. Raises EmailFormatError on
+    two lines, a FOLLOW-UP TO head line whose time is not date-shaped, or the machine line below the `---`."""
+    text = strip_track_record(strip_tier1_banner(str(output or "").replace("\r\n", "\n").replace("\r", "\n")))
+    sep = re.search(r"^---[ \t]*$", text, re.M)
+    cut = sep.start() if sep else len(text)
+    head, body = text[:cut], text[cut:]
+    if FOLLOW_UP_LINE_RE.search(body):
+        raise EmailFormatError(f"the {FOLLOW_UP_HEADER} line sits inside the email, where the recipient would "
+                               "read it. It goes above the `---` line, beside the headers")
+    values = []
+    for line in head.splitlines():
+        key, colon, _ = line.partition(":")
+        if not colon or key.strip().upper() != FOLLOW_UP_HEADER:
+            continue
+        m = FOLLOW_UP_LINE_RE.match(line)
+        if not m:
+            raise EmailFormatError(f"write the follow-up line exactly as \"{FOLLOW_UP_HEADER}: YYYY-MM-DDTHH:MMZ\", "
+                                   f"in capitals, with the time of the newest send: not {line.strip()[:60]!r}")
+        values.append(m.group(1))
+    if len(values) > 1:
+        raise EmailFormatError(f"the card carries {len(values)} {FOLLOW_UP_HEADER} lines; a card declares one "
+                               "follow-up, to the newest send")
+    return values[0] if values else None
 
 # A mail-out card lists every address; past this many the card stops being
 # something Kevin can read before approving, so the sender splits the list.
@@ -461,6 +498,7 @@ def parse_output(output):
 
     Raises EmailFormatError on anything that would not send cleanly.
     """
+    follow_up = parse_follow_up(output)
     raw = strip_tier1_banner(str(output or "").replace("\r\n", "\n").replace("\r", "\n"))
     sep = SEPARATOR_LINE_RE.search(raw)
     cut = (sep.start(), sep.end()) if sep else ((raw.find("---"), raw.find("---") + 3) if "---" in raw else None)
@@ -487,8 +525,8 @@ def parse_output(output):
             raise EmailFormatError(
                 f"header line is not `KEY: value`: {line.strip()!r}"
             )
-        if key.strip().upper() in TEXT_HEADERS or key.strip().upper() in (PLAN_HEADER, PLAN_FOR_HEADER):
-            continue                                   # the text's and the plan's lines: never part of the email
+        if key.strip().upper() in TEXT_HEADERS or key.strip().upper() in (PLAN_HEADER, PLAN_FOR_HEADER, FOLLOW_UP_HEADER):
+            continue                                   # the text's, plan's and follow-up lines: never part of the email
         headers[key.strip().upper()] = val.strip()
 
     unknown = set(headers) - ALLOWED_HEADERS
@@ -586,7 +624,7 @@ def parse_output(output):
     if not body:
         raise EmailFormatError("empty body")
     return {"to": to, "cc": cc, "from": sender, "subject": subject,
-            "body": body, "attach": attach, "toEach": to_each}
+            "body": body, "attach": attach, "toEach": to_each, "followUpTo": follow_up}
 
 
 # ─── SENDER IDENTITY AND SIGN-OFF: THE TWO MISSING DEFAULTS ──────────
