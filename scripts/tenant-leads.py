@@ -18,7 +18,7 @@ THE CHAIN (one daily run, in this order)
                  separately (TO-EACH), every 14 days while a room is vacant and ready, 28 with none.
                  Every number of rooms anyone outside is told counts ONLY rooms vacant and ready
                  today, never rooms in works or room moves (FREE_NOW, Kevin, 14 Oct to 11 Nov 2026)
-  4. adverts     one task for Roy per town with a room ready: SpareRoom, OpenRent, Gumtree, Find My
+  4. adverts     one task for Roy per town with a room ready: OpenRent, Gumtree, DSS Move, Find My
                  Move and Facebook copy, each with its own form link so the channel is recorded
   5. referral    one card per town with a room ready, every 28 days: current UC tenants aged 35+
                  hear about the £50 bonus
@@ -194,7 +194,7 @@ KEEPWARM_AFTER_DAYS, ARCHIVE_AFTER_DAYS = 30, 180
 # asked for consent: "They gave us this information to be a potential tenant", and only those whose date
 # of birth puts them at 35 or over). One card of up to TO_EACH_MAX a week while rooms are open.
 PAST_EMAIL_EVERY_DAYS = 7
-# Adverts are posted in a session from info@'s SpareRoom and OpenRent accounts, not by Roy (Kevin, 30 Sep
+# Adverts are posted in a session from info@'s OpenRent and Gumtree accounts, not by Roy (Kevin, 30 Sep
 # 2026: "We need to do the adverts"). Each live advert is recorded on a TENANT ADVERTS task as a line
 # "ADVERT LIVE: <site> <url> FROM <date> UNTIL <date>" (the dates are optional: SpareRoom's free ad stops
 # after 28 days), and every run checks each page still offers the room. A taken-down page still opens and
@@ -1418,19 +1418,17 @@ def keepwarm_card(data, day):
 #   * "Universal Credit welcome" is lawful (Renters' Rights Act 2025 s.34 bans "No DSS");
 #   * never "no children" (s.33): a room "suits one adult".
 ADVERT_CHANNELS = (
-    ("SpareRoom", "SpareRoom (free ad, 28 days, then renew it free. Post it once and leave it live: people who do not "
-                  "pay SpareRoom can only reply after its first 7 days, so posting it again can restart that wait. It "
-                  "bans links and contact details in the text, and its rent box takes whole pounds: put {box}, because "
-                  "a box lower than the exact rent would break the rent law. Contact name Roy. Turn the email alerts "
-                  "off)", True),
     ("OpenRent", "OpenRent (free listing; turn on 'DSS Preferred'. It bans links in the text, and the landlord tick on "
                  "its last page is Kevin's yes. Contact name Roy)", True),
-    ("Gumtree", "Gumtree (Flats and Houses, rooms to rent; free)", True),
+    ("Gumtree", "Gumtree (Flats and Houses, rooms to rent; free, from the info@ account. A link in the text is a paid "
+                "extra, so this version has none. If the price box takes whole pounds only, put {box}. Contact name "
+                "Roy)", True),
     ("Other", "Find My Move (free; tick 'Suitable for DSS')", True),
     ("DSS Move", "DSS Move (dssmove.co.uk, £3 a month per home, stop any time; Kevin pays. At least 3 photos of the real "
                  "room and house: its terms say the photos must be accurate and the house must hold its gas, "
                  "electrical and energy certificates. It hides links and phone numbers in the text, so this version "
-                 "has none: enquiries come through DSS Move)", True),
+                 "has none: enquiries come through DSS Move. Its price box takes whole pounds: put {box}, because a "
+                 "box lower than the exact rent would break the rent law)", True),
     ("Facebook", "Facebook: Marketplace and the {town} community groups, from the Agile Lets page or your own. "
                  "Facebook bans age preferences, so this version does not mention age", False),
 )
@@ -1454,7 +1452,49 @@ def listing_blockers(data, opens):
 
 # Sites that hide or refuse a link in the advert text: people answer through the site, and Roy's reply
 # carries the form (Kevin, 1 Dec 2026: Roy is the contact on every advert).
-NO_LINK_CHANNELS = ("SpareRoom", "OpenRent", "DSS Move")
+NO_LINK_CHANNELS = ("OpenRent", "Gumtree", "DSS Move")
+# SpareRoom is gone: on 1 Dec 2026 it removed our advert four minutes after it was posted and closed the
+# account ("only available to a specific client group"). Our text said the room was for someone "on
+# Universal Credit" and quoted the housing rate. So the copy says the room is SUITABLE for a Universal
+# Credit tenant, never that it is only for one, and never quotes the rate.
+#
+# One template per house (Kevin, 1 Dec 2026: "save them as a template and then apply them to every site").
+# It lives in the private project, never in this public repo. A house without one gets the plain words
+# below. A template with no {rent} in it is refused: every advert states one exact rent.
+ADVERT_TEMPLATES = os.path.expanduser("~/Projects/kevin-hq/property/room-advert-template.json")
+APPLY_BY_MESSAGE = ("To apply, send a message with your age, your town now and the date you need to move. "
+                    "Roy from Agile Lets replies with a two-minute form.")
+
+
+def advert_template(prop):
+    """Kevin's saved answers for this house, or None. Unreadable or without the exact rent = None, said aloud."""
+    try:
+        with open(ADVERT_TEMPLATES) as fh:
+            t = json.load(fh).get(prop)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:                       # noqa: BLE001 — a bad file never stops the daily run
+        print(f"advert template unreadable, plain words used: {exc}", file=sys.stderr)
+        return None
+    if t and "{rent}" not in "".join(t.get("text") or []):
+        print(f"advert template for {prop} states no rent, plain words used", file=sys.stderr)
+        return None
+    return t
+
+
+def advert_text(t, channel, rent, box, says_age, apply):
+    """One site's text from a house's template. DSS Move carries no photo line: only real photos of the house
+    go there, so a line about another house's photo would describe a photo that is not on the advert."""
+    fill = {"{age}": " aged 35 or over" if says_age else "", "{rent}": rent, "{apply}": apply,
+            "{box}": f" ({channel} shows whole pounds only, so the price says {box}.)" if channel == "DSS Move" else "",
+            "{photo}": "" if channel == "DSS Move" else str(t.get("photo") or "")}
+    out = []
+    for para in t["text"]:
+        for k, v in fill.items():
+            para = para.replace(k, v)
+        if para.strip():
+            out.append(para.strip())
+    return "\n".join(out)
 
 
 def adverts_task(town, opens, day, blocked=None):
@@ -1468,24 +1508,27 @@ def adverts_task(town, opens, day, blocked=None):
     where = ", ".join(streets) or town
     blocks = []
     box = f"£{math.ceil(float(rent))}"
+    houses = sorted({o["property"] for o in ready_rooms(opens) if o["property"]})
+    template = advert_template(houses[0]) if len(houses) == 1 else None
     for channel, label, says_age in ADVERT_CHANNELS:
         who = "Suits one adult aged 35 or over" if says_age else "Suits one adult"
-        # SpareRoom's title stops at 50 characters, and DSS Move and OpenRent print the town themselves.
-        title = ("Room suitable for a Universal Credit tenant" if channel in NO_LINK_CHANNELS else
+        # DSS Move and OpenRent print the town themselves.
+        title = ("Room suitable for a Universal Credit tenant" if channel in NO_LINK_CHANNELS and channel != "Gumtree" else
                  f"Room to rent in {town}, aged 35+, suitable for a Universal Credit tenant" if says_age else
                  f"Room to rent in {town}, suitable for a Universal Credit tenant")
-        text = (f"Room in a shared house on {where}, {town}, {when}, suitable for a Universal Credit tenant. {who}. "
-                f"The rent is £{rent} a month, which is the one-bedroom housing rate.")
-        if channel == "SpareRoom":
-            text += f" SpareRoom shows whole pounds only, so the price box says {box}."
+        apply = APPLY_BY_MESSAGE if channel in NO_LINK_CHANNELS else f"To apply, fill in our two-minute form: {form_link(channel)}"
+        if template:
+            title = (template.get("gumtree_title") if channel == "Gumtree" else template.get("title") if channel in NO_LINK_CHANNELS
+                     else None) or title
+            text = advert_text(template, channel, rent, box, says_age, apply)
+        else:
+            text = (f"Room in a shared house on {where}, {town}, {when}, suitable for a Universal Credit tenant. {who}. "
+                    f"The rent is £{rent} a month."
+                    + (f" DSS Move shows whole pounds only, so the price says {box}." if channel == "DSS Move" else "")
+                    + f" {apply}")
         if channel == "DSS Move":
             held = "; ".join(f"{p}: {', '.join(x)}" for p, x in (blocked or {}).items())
             label += f"\nNOT YET: needs {held}" if held else ""
-        elif channel in NO_LINK_CHANNELS:
-            text += (" To apply, send a message with your age, your town now and the date you need to move. "
-                     "Roy from Agile Lets replies with a two-minute form.")
-        else:
-            text += f" To apply, fill in our two-minute form: {form_link(channel)}"
         blocks.append(f"{label.replace('{town}', town).replace('{box}', box)}\nTitle: {title}\nText: {text}")
     desc = (f"Rooms to fill: {'; '.join(o['label'] for o in ready_rooms(opens))}.\n\nAdvert copy. Where a site allows a link, "
             "its own form link shows which site brings people in. Photos: two of the room and one of the kitchen. If an advert "
