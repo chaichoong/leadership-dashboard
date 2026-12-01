@@ -24,6 +24,17 @@
 //   * ... without `e in emailed`             -> "nobody is emailed twice" fails
 //   * ... without `e in held` / `e in ours`  -> "never an opt-out or a tenant" fails
 //   * monitor() not naming a gone advert     -> "gone or unknown is amber and named" fails
+// Back-tested (1 Dec 2026, Roy's email replies; the exact rent; false alarms):
+//   * roy_mail() without the In-Reply-To check   -> "only a reply from Roy to our own email counts" fails
+//   * roy_mail() without the signature cut       -> "his words stop at the quote or his signature" fails
+//   * do_roy() not skipping a message id it has  -> "a reply is added to its task once" fails
+//   * roy_ask_verdicts() without ASK_WRAP        -> "the wrapped reply" fails
+//   * roy_ask_verdicts() without ASK_SEND_ALL    -> "the wrapped reply" fails
+//   * ASK_LATER never matching                   -> "I'll email you about all of them later" fails
+//   * room_rent() ignoring RENT_VALID_TO         -> "past the rate's last day nothing goes out" fails
+//   * approved_as_email() always True            -> "an approved 'send nothing' is not an unsent email" fails
+//   * referral_gate() without `settled`          -> "his yeses never wait for a newcomer" fails
+//   * do_replies() without Roy's own address     -> "Roy's own mail is never an opt-out" fails
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -1082,6 +1093,165 @@ out["royKinds"] = [t["kind"] for t in fw.roy]
   });
 });
 
+describe("Roy's replies by email reach the chain (broken 6 Oct to 1 Dec 2026)", () => {
+  const r = py(`
+ROY = load_mod("ad", "agent-dispatch.py").ROY_EMAIL
+def w9():
+    w = world()
+    for i, n, e in (("recN1", "Alan Tenant", "alan@example.com"), ("recN5", "Peter Brown", "peter@example.com"),
+                    ("recN6", "Walter Fenwick", "walter@example.com")):
+        w["tenants"] = [t for t in w["tenants"] if t["id"] != i]
+        w["tenants"].append(rec(i, {TN["name"]: n, TN["status"]: "Active", TN["rentType"]: "Universal Credit",
+                                    TN["dob"]: "1965-01-01", TN["email"]: e, TN["unit"]: ["recU1"]}))
+    t = task("TENANT REFERRAL CHECK: Haverhill tenants to ask 25 Sep 2026", status="Today", created="2026-09-20T08:00:00.000Z",
+             notes="TENANT CHAIN IDS: recN1,recN5,recN6")
+    t["id"] = "recREFCHECK000001"
+    w["tasks"] = [t]
+    return w
+# Shaped on a real reply: one sentence wrapped over two lines, a signature, then our own email quoted.
+REPLY = ("Please send out this message to all tenants\\r\\napart from Peter Brown \\r\\n\\r\\nKind regards\\r\\n\\r\\nRoy Lavin\\r\\n07000 000000\\r\\n\\r\\n"
+         "On Mon, 2 Nov 2026 at 14:03, <info@agilelets.co.uk> wrote:\\r\\n\\r\\n> 1. Alan Tenant\\r\\n> 2. Peter Brown\\r\\n> Reply yes or no\\r\\n"
+         "> Ref: recREFCHECK000001\\r\\n")
+def msg(mid="m1", body=REPLY, frm=None, irt="<x@y>", ref=True):
+    h = {"from": frm or ("Roy Lavin <%s>" % ROY), "to": "info@agilelets.co.uk", "subject": "Re: Assistant: a task is yours - TENANT"}
+    if irt: h["in-reply-to"] = irt
+    return {"id": mid, "internalDate": "1790412540000", "headers": h, "body": body}
+w = w9(); fw = FakeWriter()
+tl.run(w, DAY + timedelta(days=1), fw, only="roy", replies=lambda: [], roy_inbox=lambda: [msg()])
+out["said"] = sorted([p["id"], p["fields"].get(TN["referralAsk"])] for p in fw.patches if p["table"] == tl.T_TENANTS)
+notes = [p["fields"][TK["notes"]] for p in fw.patches if p["table"] == tl.T_TASKS]
+out["line"] = notes[0].split("\\n\\n")[1] if notes else ""
+out["closed"] = [p["fields"].get(TK["status"]) for p in fw.patches if p["table"] == tl.T_TASKS if TK["status"] in p["fields"]]
+fw2 = FakeWriter(); fw2.rs = fw.rs
+tl.run(w, DAY + timedelta(days=2), fw2, only="roy", replies=lambda: [], roy_inbox=lambda: [msg()])
+out["again"] = fw2.patches
+def tries(m):
+    wx = w9(); fx = FakeWriter(); tl.run(wx, DAY, fx, only="roy", replies=lambda: [], roy_inbox=lambda: [m]); return len(fx.patches)
+out["refused"] = [tries(msg(frm="Someone <roy@example.com>")), tries(msg(irt="")), tries(msg(body="All yes\\n")),
+                  tries(msg(body=REPLY.replace("recREFCHECK000001", "recNOTOURS0000001")))]
+out["words"] = [x[3] for x in tl.roy_mail([msg(), msg("m2", "Alan yes\\n\\nOn Mon, 2 Nov 2026 at 14:03, Agile Lets <info@agilelets.co.uk>\\nwrote:\\n> Ref: recREFCHECK000001")], ROY)]
+# Blank Notes are a stop, never a rebuild.
+wb = w9(); wb["tasks"][0]["fields"][TK["notes"]] = ""; fb = FakeWriter()
+out["blank"] = [tl.run(wb, DAY, fb, only="roy", replies=lambda: [], roy_inbox=lambda: [msg()])[2], fb.patches]
+# A viewings list answered the same way moves the person on it.
+wv = world(); tv = task("TENANT VIEWINGS: Haverhill people to call 20 Sep 2026", status="Today", notes="handed over"); tv["id"] = "recVIEWINGS000001"
+wv["tasks"] = [tv]; wv["leads"] = [lead("recL1", name="Sam Booker", stage="With Roy", royTask=["recVIEWINGS000001"])]
+fv = FakeWriter(); tl.run(wv, DAY, fv, only="roy", replies=lambda: [], roy_inbox=lambda: [msg("m9", "Booked Sam for Tuesday\\n\\n> Ref: recVIEWINGS000001")])
+out["viewing"] = stages(fv)
+people = [{"id": "a", "fields": {L["name"]: "Alan Tenant"}}, {"id": "p", "fields": {L["name"]: "Peter Brown"}}]
+said = ["Please send out this message to all tenants\\napart from Peter Brown", "Email all of them except Alan", "I'll email you about all of them later",
+        "I'll send you Alan's answer tomorrow", "Don't send it to any, not happy", "Alan yes\\npeter no"]
+out["reads"] = {k: tl.roy_ask_verdicts(k, people) for k in said}
+# Roy's own mail is never an opt-out.
+fo = FakeWriter(); tl.run(world(), DAY, fo, only="replies", replies=lambda: [
+    {"id": "o1", "headers": {"from": "Roy <%s>" % ROY, "subject": "Re: 22 Any Street"}, "body": "Please can you stop the letters to this address"}])
+out["royOptout"] = fo.optouts
+fo2 = FakeWriter(); tl.run(world(), DAY, fo2, only="replies", replies=lambda: [
+    {"id": "o2", "headers": {"from": "X <x@example.com>", "subject": "Re: Rooms in Haverhill"}, "body": "Please can you stop the letters to this address"}])
+out["otherOptout"] = len(fo2.optouts)
+`);
+  it('the wrapped reply: everyone is a yes but the one he named, and his list closes', () => {
+    expect(r.said).toEqual([['recN1', 'Ask'], ['recN5', 'Do not ask'], ['recN6', 'Ask']]);
+    expect(r.closed).toEqual(['Completed']);
+  });
+  it('his words stop at the quote or his signature, and land on the task with the message id', () => {
+    expect(r.line).toBe('[26 Sep 2026 09:49 Roy Lavin by email, m1] Please send out this message to all tenants\napart from Peter Brown');
+    expect(r.words).toEqual(['Please send out this message to all tenants\napart from Peter Brown', 'Alan yes']);
+  });
+  it('a reply is added to its task once', () => {
+    expect(r.again).toEqual([]);
+  });
+  it('only a reply from Roy to our own email counts: not another sender, no reply header, no Ref, another task', () => {
+    expect(r.refused).toEqual([0, 0, 0, 0]);
+  });
+  it('a task that reads with blank Notes is reported and left alone', () => {
+    expect(r.blank[0].join()).toMatch(/blank Notes/);
+    expect(r.blank[1].filter((p) => p.table === 'tblqB8b22hKBL4PF1')).toEqual([]);
+  });
+  it('his reply to a viewings list moves the person', () => {
+    expect(r.viewing).toEqual({ recL1: 'Viewing booked' });
+  });
+  it.each([
+    ['Please send out this message to all tenants\napart from Peter Brown', { a: 'Ask', p: 'Do not ask' }],
+    ['Email all of them except Alan', { a: 'Do not ask', p: 'Ask' }],
+    ["I'll email you about all of them later", {}],
+    ["Don't send it to any, not happy", {}],
+  ])('reads "%s"', (said, want) => {
+    expect(r.reads[said]).toEqual(want);
+  });
+  it('a promise to answer later is never a yes', () => {
+    expect(Object.values(r.reads["I'll send you Alan's answer tomorrow"])).not.toContain('Ask');
+  });
+  it("Roy's own mail is never an opt-out; anyone else's same words are still checked", () => {
+    expect(r.royOptout).toEqual([]);
+    expect(r.otherOptout).toBe(1);
+  });
+});
+
+describe('every written advert or offer states one exact rent (Renters\' Rights Act 2025 s.56)', () => {
+  const r = py(`
+w = world(); o = tl.openings(w, DAY); towns = tl.by_town(o)
+w["tenants"][0]["fields"][TN["referralAsk"]] = "Ask"
+w["leads"] = [lead("pA", email="a@example.com", dob="1970-01-01", stage="Past applicant", legacyRef="tenant-app:2019-06-01 10:00:00"),
+              lead("recS", name="Sam Booker", email="sam@example.com", stage="Securing room")]
+def mail(c): return c["output"].split("\\n---\\n", 1)[1].split("**Carrying", 1)[0]
+late = tl.RENT_VALID_TO + timedelta(days=1)
+def cards(day):
+    return {"mailout": [mail(c) for c in tl.mailout_cards(w, towns, day)], "quiet": [mail(c) for c in tl.mailout_cards(w, {}, day)],
+            "referral": [mail(c) for c in [tl.referral_card(w, "Haverhill", towns["Haverhill"], day)] if c],
+            "pastmail": [mail(c) for c in [tl.pastmail_card(w, "Haverhill", towns["Haverhill"], day)] if c],
+            "docs": [mail(c) for c in [tl.docs_card(w, w["leads"][1], "Haverhill", day)] if c],
+            "adverts": [t["description"] for t in [tl.adverts_task("Haverhill", towns["Haverhill"], day)] if t]}
+out["now"], out["late"] = cards(DAY), cards(late)
+out["rentStep"] = [next(x for x in tl.monitor(w, d, o, [])["steps"] if x["key"] == "rent") for d in (DAY, late)]
+out["rents"], out["until"] = tl.ROOM_RENTS, iso(tl.RENT_VALID_TO)
+fl = FakeWriter(); tl.run(w, late, fl, replies=lambda: []); out["lateRun"] = [[c["kind"] for c in fl.cards], "adverts" in [t["kind"] for t in fl.roy]]
+w["book"] = {"recP1": {"id": "recP1", "required": [], "holds": {"GSC": {"state": "expired", "renewalDate": "2025-10-03"}, "EICR": {"state": "in date"}, "EPC": {"state": "due"}}}}
+out["block"] = tl.listing_blockers(w, o)
+out["dss"] = [b for b in tl.adverts_task("Haverhill", towns["Haverhill"], DAY, tl.listing_blockers(w, o))["description"].split("\\n\\n") if b.startswith("DSS Move")][0]
+w["book"]["recP1"]["holds"]["GSC"] = {"state": "in date"}
+out["clear"] = tl.listing_blockers(w, o)
+m = lambda notes: next(x for x in tl.monitor(dict(world(), tasks=[task("TENANT MAILOUT: Haverhill rooms 20 Sep 2026", status="Completed", created="2026-09-20T08:00:00.000Z",
+      outcome="Approved as-is", approvedAt="2026-09-21T09:00:00.000Z", notes=notes)]), DAY, o, [])["steps"] if x["key"] == "sent")
+out["nothing"] = m("TENANT CHAIN IDS: recR1\\n\\n[20 Sep 2026 08:11 — agent-dispatch] SUBMITTED (round 1) as Correspondence with no new file\\n\\n[21 Sep 2026 08:00 — agent-dispatch] SUBMITTED (round 2) as Admin with no new file")
+out["unsent"] = m("TENANT CHAIN IDS: recR1\\n\\n[20 Sep 2026 08:11 — agent-dispatch] SUBMITTED (round 1) as Correspondence with no new file")
+`);
+  it.each(['mailout', 'quiet', 'referral', 'pastmail', 'docs', 'adverts'])('%s states £897.52 a month', (kind) => {
+    expect(r.now[kind].length, kind).toBeGreaterThan(0);
+    for (const body of r.now[kind]) expect(body).toMatch(/£897\.52 a month/);
+  });
+  it('every site in the advert copy states it, and no advert says only that the rent matches a rate', () => {
+    const copies = r.now.adverts[0].split('\n\n').filter((b) => /\nText: /.test(b));
+    expect(copies.length).toBe(6);
+    for (const c of copies) expect(c).toMatch(/The rent is £897\.52 a month/);
+    expect(JSON.stringify(r.now)).not.toMatch(/rent matches/);
+  });
+  it("past the rate's last day nothing goes out, and the monitor says why", () => {
+    expect(r.late).toEqual({ mailout: [], quiet: [], referral: [], pastmail: [], docs: [], adverts: [] });
+    expect(r.lateRun[0]).not.toEqual(expect.arrayContaining(['mailout']));
+    expect(r.rentStep[0].state).toBe('ok');
+    expect(r.rentStep[1].state).toBe('fail');
+    expect(r.rentStep[1].note).toMatch(/No exact rent on file for Haverhill/);
+  });
+  it('the figure is the Growth Plan one-bedroom rate for the same area, to the same date (drift test)', () => {
+    const src = readFileSync(path.join(root, 'js/growth-plan-model.js'), 'utf8');
+    const week = Number(src.match(/'Cambridge':\s*\{[^}]*\bb1:\s*([\d.]+)/)[1]);
+    expect(Object.values(r.rents)).toEqual([(Math.round((week * 52 / 12) * 100) / 100).toFixed(2), (Math.round((week * 52 / 12) * 100) / 100).toFixed(2)]);
+    expect(src).toContain(`LHA_VALID_TO = '${r.until}'`);
+    expect(src).toMatch(/CB9: 'Cambridge', CB7: 'Cambridge'/);
+  });
+  it('DSS Move copy has no link or number, and says NOT YET for a house without its certificates', () => {
+    expect(r.block).toEqual({ '5 Dalham Place': ['gas cert'] });
+    expect(r.dss).toMatch(/NOT YET: needs 5 Dalham Place: gas cert/);
+    expect(r.dss.split('Text: ')[1]).not.toMatch(/https?:|07\d{3}/);
+    expect(r.clear).toEqual({});
+  });
+  it("an approved 'send nothing' is not an unsent email; an approved email that never went still is", () => {
+    expect(r.nothing.state).not.toBe('fail');
+    expect(r.unsent.state).toBe('fail');
+  });
+});
+
 describe("Roy says which tenants get the referral email (Kevin, 30 Sep 2026)", () => {
   const r = py(`
 def world2():
@@ -1127,6 +1297,11 @@ out["silentMon"] = next(x for x in tl.monitor(w7, DAY + timedelta(days=8), tl.op
 w8 = world2(); w8["tenants"][0]["fields"][TN["referralAsk"]] = "Ask"
 fw8 = FakeWriter(); tl.run(w8, DAY, fw8, only="referral", replies=lambda: [])
 out["mixed"] = [len(fw8.cards), [t["notes"] for t in fw8.roy]]
+# Roy has answered a whole list (it is closed) and said yes to Alan: Alan's email goes today, and the new
+# tenant goes on a list of their own (1 Dec 2026).
+w8["tasks"] = [task("TENANT REFERRAL CHECK: Haverhill tenants to ask 1 Sep 2026", status="Completed", created="2026-09-01T08:00:00.000Z", notes="TENANT CHAIN IDS: recN1")]
+fw8b = FakeWriter(); tl.run(w8, DAY, fw8b, only="referral", replies=lambda: [])
+out["settled"] = [[c["emails"] for c in fw8b.cards], [t["notes"] for t in fw8b.roy]]
 
 people = [{"id": "a", "fields": {L["name"]: "Alan Tenant"}}, {"id": "p", "fields": {L["name"]: "Peter Brown"}},
           {"id": "w", "fields": {L["name"]: "Walter Fenwick"}}]
@@ -1173,6 +1348,9 @@ out["reads"] = {k: tl.roy_ask_verdicts(k, people) for k in said}
   });
   it('a tenant never asked goes on a new list for Roy, and the card waits for his answer', () => {
     expect(r.mixed).toEqual([0, ['TENANT CHAIN IDS: recN5']]);
+  });
+  it('once he has answered a whole list, his yeses never wait for a newcomer he has not been asked about', () => {
+    expect(r.settled).toEqual([[['alan@example.com']], ['TENANT CHAIN IDS: recN5']]);
   });
   it('Roy silent past a week: no card while he has said yes to nobody, and the monitor names the silence', () => {
     expect(r.silent).toEqual([0, 0]);

@@ -203,7 +203,7 @@ out["desc"] = cards[0]["description"]
 out["plain"] = cards[0]["plainTask"]
 `);
     expect(r.names).toEqual(['TENANT MAILOUT: Haverhill rooms 16 Nov 2026']);
-    expect(r.body).toMatch(/^- Haverhill: 4 rooms free now, in shared houses on Fennick Way, Larkspur Row\.$/m);
+    expect(r.body).toMatch(/^- Haverhill: 4 rooms free now, in shared houses on Fennick Way, Larkspur Row\. The rent is £897\.52 a month for each room\.$/m);
     expect(r.body).not.toMatch(/Quillon/);
     expect(r.plain).toMatch(/we have 4 rooms free/);
     expect(r.desc).toMatch(/Rooms counted as free, vacant and ready today \(read from Rental Units\): 4\n/);
@@ -283,7 +283,7 @@ tl.run(w, DAY, fw, only="referral", replies=lambda: [])
 out = {c["kind"]: body(c) for c in fw.cards}
 `);
     expect(r.pastmail).toMatch(/We have 4 rooms free now in Haverhill, in shared houses on Fennick Way and Larkspur Row,/);
-    expect(r.referral).toMatch(/^Hello,\n\nWe have 4 rooms free in Haverhill\./);
+    expect(r.referral).toMatch(/^Hello,\n\nWe have 4 rooms free in Haverhill, at £897\.52 a month each\./);
   });
 
   it('advert copy is only made for ready rooms, and lists only those', () => {
