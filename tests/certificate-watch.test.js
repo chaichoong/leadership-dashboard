@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
 import { mkdtempSync } from 'fs';
@@ -240,7 +241,7 @@ print(json.dumps({'err': err}))`);
 
   it('verify holds an engine-raised filing task to the certificate gate, and excuses one closed on the record', () => {
     // Structural, like the existing renewal-mark test: cmd_verify needs a whole run report to drive.
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     const gate = src.slice(src.indexOf('compliance_closes = []'), src.indexOf('if kind == "carry_out":'));
     expect(gate).toMatch(/ENGINE_FILING_MARK in str\(live\["description"\]/);
     expect(gate).toMatch(/NO_CERTIFICATE_MARK in str\(live\["notes"\]/);
@@ -317,7 +318,7 @@ print(json.dumps({'err': err, 'bookReads': len(calls)}))`);
   });
 
   it('a report that files itself, and a Level A close, both stand down when a filing is owed', () => {
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     const submit = src.slice(src.indexOf('def cmd_submit(args):'), src.indexOf('def cmd_complete(args):'));
     expect(submit).toMatch(/cert_owed = task_fields_owe_certificate\(args\.task, tf\)\s+if cert_owed:\s+files_itself = False/);
     // Any Level A carry-out that would end the task Completed is demoted to a card.

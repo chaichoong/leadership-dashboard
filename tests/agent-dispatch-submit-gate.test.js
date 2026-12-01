@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { resolve, dirname } from 'path';
@@ -263,7 +264,7 @@ describe('agent-dispatch submit gate', () => {
   it('requires the SAME marker the two approval renderers parse', () => {
       // One pattern, so what submit demands and what the box reads cannot drift.
       // tests/approval-summary.test.js holds the renderers to this shape.
-      const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+      const src = readFileSync(DISPATCH, 'utf8');
       const approvals = execFileSync('cat', [resolve(ROOT, 'scripts/slack-automation/approvals.js')],
         { encoding: 'utf8' });
       const rx = /carrying this out will involve:\?\\\*\{0,2\}|carrying this out will involve/i;
@@ -311,7 +312,7 @@ print(json.dumps(m.parse_output(sys.stdin.read())))
 
       it('the marker is single-sourced, not re-declared in agent-dispatch.py', () => {
         // Two copies is how the strip and the mandate drift apart.
-        const dispatchSrc = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+        const dispatchSrc = readFileSync(DISPATCH, 'utf8');
         expect(dispatchSrc, 'agent-dispatch.py declares its own copy again')
           .not.toMatch(/^CARRY_OUT_MARKER\s*=/m);
         expect(dispatchSrc).toMatch(/from agent_email_format import \([\s\S]*?CARRY_OUT_MARKER/);
