@@ -148,21 +148,20 @@ describe('a second email on one task (finding 20261002-agent-dispatch-716, 7 Oct
   it('the same email approved again (an old page tab) is never sent twice', () => {
     const same = { ...FIRST, to: ['bookings@second-contractor.test'], subject: 'Book a gas safety check - 1 Example Road' };
     const r = run({ cmd: 'send', rows: [same], output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
-    expect(r.message).toMatch(/this email .* already went at/s);
+    expect(r.message).toMatch(/this email already went to .* at 2026-09-15T12:10:14.000Z/s);
     expect(r.calls).toHaveLength(0);
   });
 
-  it('same people and subject is the same email whatever the body: a minor edit never resends; a chase changes its subject', () => {
+  it('a minor edit never resends, and a new subject on the same words does not make it a new email (1 Dec 2026)', () => {
     const a = run({ cmd: 'send', rows: [FIRST], output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
     expect(a.calls).toHaveLength(1);
     const edited = SECOND.replace('Please book the gas safety check.', 'Please book the gas safety check, thank you.');
     const b = run({ cmd: 'send', rows: a.ledger, output: edited, approvedAt: '2099-01-01T00:00:00.000Z' });
     expect(b.calls).toHaveLength(0);
-    expect(b.message).toMatch(/already went at/);
+    expect(b.message).toMatch(/already went to bookings@second-contractor.test/);
     const chase = edited.replace('SUBJECT: Book a gas safety check', 'SUBJECT: Chase: book a gas safety check');
     const c = run({ cmd: 'send', rows: a.ledger, output: chase, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(c.exit).toBe(0);
-    expect(c.calls).toHaveLength(1);
+    expect(c.calls).toHaveLength(0);
   });
 
   it('an email resolve-intent found in the Sent folder is the same email when the card is approved again (review, 8 Oct)', () => {
@@ -228,6 +227,85 @@ describe('a second email on one task (finding 20261002-agent-dispatch-716, 7 Oct
     const r = run({ cmd: 'send', rows, output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
     expect(r.message).toMatch(/has an unfinished send .*resolve-intent/s);
     expect(r.calls).toHaveLength(0);
+  });
+});
+
+describe('the same email is the same words, not the same subject (1 Dec 2026)', () => {
+  // 17 Nov to 1 Dec 2026: five times an approved follow-up in the same thread was refused for its subject,
+  // the agent changed only the subject and put the same words back to Kevin, and he approved them twice.
+  // Shaped from those cases; every name, address and figure here is invented.
+  const T = 'recKho3l7jJKk9T0t';
+  const ORIGINAL = 'TO: lettings@example-agent.test\nSUBJECT: Re: Flats 1 and 2, 9 Example Street: move to a new agent\n---\n'
+    + 'Hello Sam,\n\nThank you for your note of 17 November. Before we move Flats 1 and 2 and 9 Example Street to the new agent, '
+    + 'we need two answers from you. First, which office will hold the keys from the handover date? Second, please list '
+    + 'anything that would stop the flats being marketed straight away, such as missing certificates or open repairs.\n\n'
+    + 'Kind regards,\nKevin Brittain\n\n**Carrying this out will involve:** sending the reply to the letting agent.';
+  const REPLY = ORIGINAL.replace(/---\n[\s\S]*\*\*Carrying/, '---\nHello Sam,\n\nThank you for confirming the keys. '
+    + 'We will move the deposit records across on Friday and send the signed forms back to you by return.\n\nKind regards,\nKevin Brittain\n\n**Carrying');
+  const first = () => run({ cmd: 'send', rows: [], output: ORIGINAL });
+
+  it('an approved reply with new words keeps the thread subject and goes', () => {
+    const a = first();
+    expect(a.calls).toHaveLength(1);
+    const b = run({ cmd: 'send', rows: a.ledger, output: REPLY, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(b.message).toBeUndefined();
+    expect(b.calls).toHaveLength(1);
+    expect(b.calls[0].subject).toBe('Re: Flats 1 and 2, 9 Example Street: move to a new agent');
+  });
+
+  it('the same words under a new subject are refused, and the refusal never suggests a new subject or resubmitting', () => {
+    const a = first();
+    const renamed = ORIGINAL.replace('move to a new agent', 'move to a new agent - update 25 November');
+    const b = run({ cmd: 'send', rows: a.ledger, output: renamed, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(b.calls).toHaveLength(0);
+    expect(b.message).toMatch(/not sent again under any subject/);
+    expect(b.message).toMatch(/Do not put it back to Kevin/);
+    expect(b.message).not.toMatch(/change (the|its) subject|new subject|resubmit|submit (it )?again/i);
+  });
+
+  it('a trivial edit (whitespace, a date, the greeting, the sign-off) under a new subject is still the same email', () => {
+    const a = first();
+    const trivial = ORIGINAL
+      .replace('SUBJECT: Re: Flats', 'SUBJECT: Chasing: Flats')
+      .replace('Hello Sam,', 'Hi Sam,')
+      .replace('of 17 November', 'of 24 November 2026')
+      .replace('First, which', 'First,   which\n')
+      .replace('Kind regards,\nKevin Brittain', 'Many thanks,\nKevin\nOperations Director');
+    const b = run({ cmd: 'send', rows: a.ledger, output: trivial, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(b.calls).toHaveLength(0);
+    expect(b.message).toMatch(/this email already went to lettings@example-agent.test/);
+  });
+
+  it('the same words to a different person still go (the second contractor of finding 716)', () => {
+    const a = first();
+    const other = ORIGINAL.replace('lettings@example-agent.test', 'office@other-agent.test');
+    const b = run({ cmd: 'send', rows: a.ledger, output: other, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('a row written before word fingerprints (whole-body hash only, the 24 and 25 Nov shape) is judged on its body', () => {
+    const a = first();
+    const legacy = a.ledger.map(({ bodyWords, ...row }) => row);
+    expect(legacy.slice(-1)[0].bodyHash).toMatch(/^[0-9a-f]{16}$/);
+    const reply = run({ cmd: 'send', rows: legacy, output: REPLY, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(reply.calls).toHaveLength(1);
+    const renamed = ORIGINAL.replace('move to a new agent', 'move to a new agent - update 25 November');
+    const again = run({ cmd: 'send', rows: legacy, output: renamed, approvedAt: '2099-01-01T00:00:00.000Z' });
+    expect(again.calls).toHaveLength(0);
+  });
+
+  it('nothing approved since the last send still refuses, whatever the words', () => {
+    const a = first();
+    const b = run({ cmd: 'send', rows: a.ledger, output: REPLY, approvedAt: '2026-01-01T00:00:00.000Z' });
+    expect(b.message).toMatch(/nothing has been approved since/);
+    expect(b.calls).toHaveLength(0);
+  });
+
+  it('the sent row keeps word hashes, never the words', () => {
+    const row = first().ledger.slice(-1)[0];
+    expect(row.bodyWords.length).toBeGreaterThan(30);
+    expect(row.bodyWords.every((w) => /^[0-9a-f]{8}$/.test(w))).toBe(true);
+    expect(JSON.stringify(row)).not.toMatch(/handover|certificates/);
   });
 });
 

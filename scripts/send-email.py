@@ -340,6 +340,65 @@ def body_hash(body):
     return hashlib.sha256(" ".join(str(body or "").split()).encode("utf-8")).hexdigest()[:16]
 
 
+# THE SAME EMAIL IS THE SAME WORDS (1 Dec 2026). The second-send rule below compared SUBJECTS, so an
+# approved reply in the same thread was refused for its subject, the agent changed only the subject, and
+# Kevin approved the same words twice (17 Nov to 1 Dec 2026: five times). The words are what a reader
+# receives, so the words decide. A trivial edit must not turn a repeat into a new email, so the words are
+# compared after dropping: quoted history ("> " lines, "On ... wrote:", "Original Message"), the greeting
+# line, the sign-off block, dates and times, case and punctuation. What is left is kept as one short hash
+# per word (never the text), and two bodies are the same when they differ by no more than
+# max(BODY_SAME_MIN_WORDS, BODY_SAME_SHARE of their combined length) words added or removed.
+BODY_SAME_MIN_WORDS = 4
+BODY_SAME_SHARE = 0.05
+_MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|"
+           r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DATE_RES = [
+    re.compile(rf"\b(?:{_DAY}\s+(?:of\s+)?)?(?:{_MONTHS})\.?(?:\s+{_DAY}\b)?(?:,?\s+\d{{4}})?\b"),
+    re.compile(rf"\b{_DAY}\s+(?:of\s+)?may(?:,?\s+\d{{4}})?\b|\bmay\s+{_DAY}\b(?:,?\s+\d{{4}})?"),
+    re.compile(r"\b\d{4}-\d{2}-\d{2}(?:t[\d:.]+z?)?\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b"),
+    re.compile(r"\b\d{1,2}[:.]\d{2}\s*(?:am|pm)?\b|\b\d{1,2}\s*(?:am|pm)\b"),
+    re.compile(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:today|tomorrow|yesterday)\b"),
+]
+_GREETING_RE = re.compile(r"^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b")
+_SIGNOFF_RE = re.compile(r"^(?:kind regards|best regards|warm regards|regards|best wishes|best|"
+                         r"many thanks|thanks|thank you|cheers|yours sincerely|yours faithfully|"
+                         r"sincerely|all the best)\b[\s,.!]*$")
+_QUOTE_START_RE = re.compile(r"^(?:on .{0,300}wrote:|-{2,}\s*original message\s*-*|_{5,})$")
+
+
+def body_words(body):
+    """The words of an email body that make it this email, each as a short hash (see THE SAME EMAIL)."""
+    import hashlib
+    lines = []
+    for raw in str(body or "").lower().splitlines():
+        line = raw.strip()
+        if _QUOTE_START_RE.match(line):
+            break                                     # the quoted thread below is not this email's words
+        if line.startswith(">"):
+            continue
+        lines.append(line)
+    filled = [i for i, l in enumerate(lines) if l]
+    if filled and _GREETING_RE.match(lines[filled[0]]) and len(lines[filled[0]]) <= 60:
+        lines[filled[0]] = ""
+    for i in reversed(filled[-8:]):                   # the sign-off and everything under it
+        if i != filled[0] and _SIGNOFF_RE.match(lines[i]):
+            lines = lines[:i]
+            break
+    text = "\n".join(lines)
+    for rx in _DATE_RES:
+        text = rx.sub(" ", text)
+    return [hashlib.sha256(w.encode("utf-8")).hexdigest()[:8] for w in re.findall(r"[a-z0-9£$€%]+", text)]
+
+
+def same_words(a, b):
+    """True when two body_words() lists are the same email: they differ by only a trivial edit."""
+    from difflib import SequenceMatcher
+    kept = sum(blk.size for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    changed = len(a) + len(b) - 2 * kept
+    return changed <= max(BODY_SAME_MIN_WORDS, int(BODY_SAME_SHARE * (len(a) + len(b))))
+
+
 def _ts(value):
     try:
         t = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
@@ -355,10 +414,16 @@ def second_send_problem(task_id, mail):
     refused any send on a task that had ever sent, so a task Kevin approved for a second round (a new
     contractor on the same certificate task) could never send, and its card came back to him after
     every approval. A second email goes when BOTH hold: Kevin approved after the last send, and it is
-    not an email already sent on this task. "The same email" is the same subject (reply prefixes
-    aside) to any of the same people (TO or CC, our own mailboxes aside), whatever the body: a minor edit to a card that already went never sends it again, and a
-    real chase changes its subject (review, 8 Oct 2026). A row that cannot be compared (no subject,
-    no event) counts as the same email: a missed email is recoverable, a second copy is not."""
+    not an email already sent on this task.
+
+    "The same email" is the same WORDS to any of the same people (TO or CC, our own mailboxes aside),
+    whatever the subject (1 Dec 2026, see THE SAME EMAIL above body_words). It used to be the same
+    subject, which refused an approved reply in the thread and taught the agents to resubmit the same
+    words under a new subject, so Kevin approved one email twice. Now a new subject never makes a repeat
+    new, and a reply with new words may keep the thread's subject. A row with no word fingerprint is
+    judged on its whole-body hash when it has one; a row with neither (written before 8 Oct 2026), a row
+    with no subject, or a row with no event cannot be compared on words, so the old subject rule decides
+    it: a missed email is recoverable, a second copy is not."""
     rows = []
     try:
         with open(SENT_LEDGER) as fh:
@@ -391,20 +456,31 @@ def second_send_problem(task_id, mail):
     def people(to, cc):
         return {str(a).lower() for a in (to or []) + (cc or [])}
     mine_all = people(mail.get("to"), mail.get("cc"))
+    words, whole = body_words(mail.get("body")), body_hash(mail.get("body"))
     for r in rows:
-        # The same email is the same subject to ANY of the same people, on TO or CC on either side: a
-        # minor edit that adds a CC, a second TO, or moves the first person to CC never sends them a
-        # second copy (review rounds 2 and 3, 8 Oct 2026). A row that names no subject, or records no
-        # event, cannot be compared, so it counts as the same email.
+        # The same email to ANY of the same people, on TO or CC on either side: a minor edit that adds a
+        # CC, a second TO, or moves the first person to CC never sends them a second copy (review rounds
+        # 2 and 3, 8 Oct 2026).
         theirs_all = people(r.get("to"), r.get("cc"))
         mine, theirs = mine_all - own, theirs_all - own
         if not mine or not theirs:
             # An email to our own mailboxes or Roy alone is compared on everyone (review round 4).
             mine, theirs = mine_all, theirs_all
+        if not mine & theirs:
+            continue
         row_subject = subject_key(r.get("subject"))
-        if mine & theirs and (not row_subject or row_subject == subject or r.get("event") is None):
-            return (f"this email (to {', '.join(r.get('to') or [])}, \"{r.get('subject') or 'no subject recorded'}\") "
-                    f"already went at {r.get('ts')}. Refusing to send it twice")
+        if r.get("event") is not None and isinstance(r.get("bodyWords"), list):
+            same = same_words(words, r["bodyWords"])
+        elif r.get("event") is not None and r.get("bodyHash"):
+            same = r["bodyHash"] == whole
+        else:
+            same = not row_subject or row_subject == subject or r.get("event") is None
+        if same:
+            return (f"this email already went to {', '.join(r.get('to') or [])} at {r.get('ts')} "
+                    f"(subject \"{r.get('subject') or 'no subject recorded'}\"), so this is the same email and "
+                    "it is not sent again under any subject. Do not put it back to Kevin. If the thread needs "
+                    "something more, it needs an email that says something new; if nothing new is needed, "
+                    "record that the email already went and close the card")
     return ""
 
 
@@ -881,7 +957,8 @@ def _cmd_send(args):
     ledger_append({"task": args.task, "ts": now_iso(), "event": "intent", "kind": "send",
                    "from": mail["from"] or PERSONAL_SENDER,
                    "to": mail["to"], "cc": mail["cc"],
-                   "subject": mail["subject"], "bodyHash": body_hash(mail["body"])})
+                   "subject": mail["subject"], "bodyHash": body_hash(mail["body"]),
+                   "bodyWords": body_words(mail["body"])})
 
     try:
         result = worker_call(SEND_URL, payload)
@@ -900,7 +977,8 @@ def _cmd_send(args):
     ledger_append({"task": args.task, "ts": now_iso(), "event": "sent", "kind": "send",
                    "from": mail["from"] or "(default)",
                    "to": mail["to"], "cc": mail["cc"],
-                   "subject": mail["subject"], "bodyHash": body_hash(mail["body"]), "taskName": mail["taskName"],
+                   "subject": mail["subject"], "bodyHash": body_hash(mail["body"]),
+                   "bodyWords": body_words(mail["body"]), "taskName": mail["taskName"],
                    "messageId": result.get("id"),
                    "threadId": result.get("threadId")})
     # The dated trail (Kevin, 8 Sep 2026): a send that only lives in a local
@@ -1935,6 +2013,7 @@ def _resolve_intent(args):
                        "from": last.get("from"), "to": to,
                        **({"cc": last["cc"]} if "cc" in last else {}),
                        "subject": last.get("subject"), "bodyHash": last.get("bodyHash"),
+                       **({"bodyWords": last["bodyWords"]} if "bodyWords" in last else {}),
                        "recovered": True, "messageId": hits[0].get("id"),
                        "note": f"found in {account} Sent by resolve-intent"})
         print(json.dumps({"resolved": args.task, "went": True, "account": account,
