@@ -283,43 +283,78 @@ out["keys"] = [ct.dupe_task_key(n) for n in names]
 
 describe('advert copy', () => {
   const r = py(`
+import tempfile
 w = world(); o = tl.openings(w, DAY)
-t = tl.adverts_task("Haverhill", tl.by_town(o)["Haverhill"], DAY)
-blocks = t["description"].split("\\n\\n")
-out["facebook"] = [b for b in blocks if b.startswith("Facebook")][0]
-out["spareroom"] = [b for b in blocks if b.startswith("SpareRoom")][0]
-out["openrent"] = [b for b in blocks if b.startswith("OpenRent")][0]
-out["copies"] = [b for b in blocks if "\\nText: " in b]
-out["titles"] = [b.split("\\nTitle: ")[1].split("\\n")[0] for b in blocks if b.startswith(("SpareRoom", "OpenRent", "DSS Move"))]
-out["all"] = t["description"]
+hv = tl.by_town(o)["Haverhill"]
+def copy(rooms=None):
+    d = tl.adverts_task("Haverhill", rooms or hv, DAY)["description"]
+    return d, {b.split(" ")[0].strip(":"): b for b in d.split("\\n\\n") if "\\nText: " in b}
+tl.ADVERT_TEMPLATES = "/nonexistent/none.json"
+out["all"], out["plain"] = copy()
+prop = next(x["property"] for x in tl.ready_rooms(hv))
+one = [x for x in hv if x["property"] == prop]
+def save(d):
+    f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False); json.dump(d, f); f.close(); tl.ADVERT_TEMPLATES = f.name
+T = {"title": "Double room, saved title", "gumtree_title": "Gumtree saved title", "photo": "PHOTO LINE.",
+     "text": ["A double room{age}.", "The rent is £{rent} a month.{box}", "{photo}", "{apply}"]}
+save({prop: T}); out["saved"] = copy(one)[1]
+two = one + [dict(next(x for x in tl.ready_rooms(one)), property="9 Second Street", key="unit:second")]
+out["twoHouses"] = len({x["property"] for x in tl.ready_rooms(two)})
+out["mixed"] = copy(two)[1]["OpenRent"]
+save({prop: dict(T, text=["A double room, cheap."])}); out["noRent"] = copy(one)[1]["OpenRent"]
+save({"Another House": T}); out["otherHouse"] = copy(one)[1]["OpenRent"]
+with open(tl.ADVERT_TEMPLATES, "w") as fh: fh.write("not json")
+out["broken"] = copy(one)[1]["OpenRent"]
+tl.ADVERT_TEMPLATES = "/nonexistent/none.json"
 tl.ROOM_RENTS = {"Haverhill": "750.00"}
-out["whole"] = [b for b in tl.adverts_task("Haverhill", tl.by_town(o)["Haverhill"], DAY)["description"].split("\\n\\n") if b.startswith("SpareRoom")][0]
+out["whole"] = copy()[1]["DSS"]
 `);
-  it('the Facebook version carries no age preference (Meta Commerce Policy)', () => {
-    expect(r.facebook).not.toMatch(/35/);
-    expect(r.facebook).toMatch(/suitable for a Universal Credit tenant/);
+  const text = (b) => b.split('Text: ')[1];
+  it('the Facebook version carries no age preference (Meta Commerce Policy), template or not', () => {
+    for (const set of [r.plain, r.saved]) expect(set.Facebook).not.toMatch(/35/);
   });
   it('other sites say 35+ positively, and nothing says "no children" (Renters\' Rights Act s.33)', () => {
-    expect(r.spareroom).toMatch(/aged 35/);
+    expect(r.plain.OpenRent).toMatch(/aged 35/);
+    expect(text(r.saved.OpenRent)).toMatch(/^A double room aged 35 or over\./);
     expect(r.all).not.toMatch(/children/i);
     expect(r.all).toMatch(/https:\/\/www\.agilelets\.co\.uk/);
     expect(r.all).not.toMatch(/airtable\.com/);
   });
-  it('every advert says the room suits a Universal Credit tenant (Kevin, 1 Dec 2026)', () => {
-    expect(r.copies.length).toBe(6);
-    for (const c of r.copies) expect(c.split('Text: ')[1]).toMatch(/suitable for a Universal Credit tenant/);
+  it('SpareRoom is out: it closed our account on 1 Dec 2026', () => {
+    expect(Object.keys(r.plain).sort()).toEqual(['DSS', 'Facebook', 'Find', 'Gumtree', 'OpenRent']);
+    expect(r.all).not.toMatch(/SpareRoom/);
   });
-  it('SpareRoom and OpenRent ban links in the text, so people message and Roy answers with the form', () => {
-    for (const b of [r.spareroom, r.openrent]) {
-      expect(b.split('Text: ')[1]).not.toMatch(/https?:|07\d{3}/);
-      expect(b.split('Text: ')[1]).toMatch(/send a message.*Roy from Agile Lets replies with a two-minute form/);
+  it('every advert says the room suits a Universal Credit tenant, never that it is only for one, and never quotes the housing rate', () => {
+    for (const b of Object.values(r.plain)) {
+      expect(text(b)).toMatch(/suitable for a Universal Credit tenant/);
+      expect(text(b)).not.toMatch(/on Universal Credit|housing rate|only for/);
     }
-    for (const title of r.titles) expect(title.length).toBeLessThanOrEqual(50);
   });
-  it("SpareRoom's whole-pound rent box is never below the exact rent (Renters' Rights Act s.56)", () => {
-    expect(r.spareroom).toMatch(/put £898,/);
-    expect(r.spareroom).toMatch(/The rent is £897\.52 a month.*the price box says £898\./);
+  it('OpenRent, Gumtree and DSS Move carry no link, so people message and Roy answers with the form', () => {
+    for (const set of [r.plain, r.saved]) for (const site of ['OpenRent', 'Gumtree', 'DSS']) {
+      expect(text(set[site])).not.toMatch(/https?:|07\d{3}/);
+      expect(text(set[site])).toMatch(/send a message.*Roy from Agile Lets replies with a two-minute form/);
+    }
+  });
+  it("a whole-pound price box is never below the exact rent (Renters' Rights Act s.56)", () => {
+    expect(r.plain.DSS).toMatch(/put £898,/);
+    expect(text(r.plain.DSS)).toMatch(/The rent is £897\.52 a month\. DSS Move shows whole pounds only, so the price says £898\./);
+    expect(text(r.saved.DSS)).toMatch(/The rent is £897\.52 a month\. \(DSS Move shows whole pounds only, so the price says £898\.\)/);
     expect(r.whole).toMatch(/put £750,/);
+  });
+  it("one house's saved template fills every site, its photo line everywhere but DSS Move (Kevin, 1 Dec 2026)", () => {
+    expect(r.saved.OpenRent).toMatch(/Title: Double room, saved title/);
+    expect(r.saved.Gumtree).toMatch(/Title: Gumtree saved title/);
+    for (const site of ['OpenRent', 'Gumtree', 'Facebook', 'Find']) expect(text(r.saved[site])).toMatch(/PHOTO LINE\./);
+    expect(text(r.saved.DSS)).not.toMatch(/PHOTO LINE/);
+    expect(JSON.stringify(r.saved)).not.toMatch(/\{(age|rent|box|photo|apply)\}/);
+  });
+  it('a template is used for its own house only, and one that states no rent or will not open is refused', () => {
+    expect(r.twoHouses).toBeGreaterThan(1);
+    for (const b of [r.mixed, r.noRent, r.otherHouse, r.broken]) {
+      expect(b).toMatch(/Title: Room suitable for a Universal Credit tenant/);
+      expect(b).toMatch(/£897\.52 a month/);
+    }
   });
 });
 
@@ -1284,7 +1319,7 @@ out["unsent"] = m("TENANT CHAIN IDS: recR1\\n\\n[20 Sep 2026 08:11 — agent-dis
   });
   it('every site in the advert copy states it, and no advert says only that the rent matches a rate', () => {
     const copies = r.now.adverts[0].split('\n\n').filter((b) => /\nText: /.test(b));
-    expect(copies.length).toBe(6);
+    expect(copies.length).toBe(5);
     for (const c of copies) expect(c).toMatch(/The rent is £897\.52 a month/);
     expect(JSON.stringify(r.now)).not.toMatch(/rent matches/);
   });
