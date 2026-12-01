@@ -10987,6 +10987,7 @@ def ledger_session_verdict(host, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES, pa
         return None
     return {"signedIn": bool(newest.get("signedIn")), "botCheck": bool(newest.get("botCheck")),
             **({"unproven": str(newest["unproven"])} if newest.get("unproven") else {}),
+            **({"cannotTell": True} if newest.get("cannotTell") else {}),
             "url": str(newest.get("url") or ""), "at": str(newest["at"]), "source": "ledger"}
 
 
@@ -11128,6 +11129,7 @@ def session_walk(host, timeout=SIGNIN_WALK_TIMEOUT, profile=None, url=None):
                 "refreshNotRun": True}
     return {"signedIn": bool(d.get("signedIn")), "botCheck": bool(d.get("botCheck")),
             **({"unproven": str(d["unproven"])} if d.get("unproven") else {}),
+            **({"cannotTell": True} if d.get("cannotTell") else {}),
             "url": str(d.get("url") or ""), "at": now_iso(), "source": "walk"}
 
 
@@ -11143,10 +11145,22 @@ def unproven_try(v, host, sites, profile="default", events=None):
     """(login_at, host) when verdict V cannot tell and Kevin's own window on HOST closed in the last day:
     his sign-in then stands as the answer, so he is never asked twice in a day for a site whose check
     cannot see it (review, 1 Dec 2026). Else None."""
-    if not (v and v.get("signedIn") and v.get("unproven")):
+    if not (v and v.get("signedIn") and v.get("cannotTell")):
         return None
     events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
-    return signin_hold.kevin_unproven_try(events, wall_hosts(host, host, sites), profile)
+    return signin_hold.kevin_unproven_try(events, own_hosts(host, host, sites), profile)
+
+
+def own_hosts(host, entry, sites):
+    """wall_hosts, less a sign-in page another site on the list uses too: a window there for one of them
+    says nothing about the other."""
+    def door(h):
+        try:
+            return (urllib.parse.urlparse((sites.get(h) or {}).get("loginUrl") or "").hostname or "").lower()
+        except ValueError:
+            return ""
+    shared = {door(h) for h in sites if h not in (host, entry) and (sites[h] or {}).get("login")} | set(sites) - {host, entry}
+    return {h for h in wall_hosts(host, entry, sites) if h in (host, entry) or h not in shared}
 
 
 def session_check(host, use_ledger=False, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES,
@@ -12728,7 +12742,7 @@ def kevin_tried_reason(kind, host, sites, since, profile="default", events=None)
     entry = site_reachable(host, sites)
     events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
     if kind == "SIGN-IN":
-        u = signin_hold.kevin_unproven_try(events, wall_hosts(host, entry, sites), profile)
+        u = signin_hold.kevin_unproven_try(events, own_hosts(host, entry, sites), profile)
         if u:
             return (f"Kevin signed the robot in to {u[1]} at {u[0][:16]}, and this site's check cannot tell signed in "
                     "from signed out, so he is not asked again the same day")

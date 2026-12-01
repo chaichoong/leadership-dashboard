@@ -677,12 +677,12 @@ def cmd_run(dry_run=False):
             row["error"] = res.get("error", "")
         report["sites"][key] = row
     lost = mass_loss(before.get("sites"), report["sites"])
-    # Read up to a mark of its own, so one event is told once; a dry run moves nothing. No mark yet, or an
+    # Read up to a mark of its own, so one event is told once. No mark yet, or an
     # unreadable report: the last day, never nothing.
     upto = datetime.now(timezone.utc)
     since = before.get("storeSeenTo") or (upto - timedelta(days=1)).isoformat()
     events = store_faults(since)
-    report["storeSeenTo"] = before.get("storeSeenTo") if dry_run and before.get("storeSeenTo") else since if dry_run else upto.isoformat()
+    report["storeSeenTo"] = upto.isoformat()
     # A wipe, mended or not, is always told. A spare that could not be taken is told when it keeps happening:
     # one clash with another program over the file mends itself at the next step.
     faults = [e for e in events if e.get("cmd") != "store-error"]
@@ -691,11 +691,14 @@ def cmd_run(dry_run=False):
     report["massLoss"], report["storeFaults"] = lost, [
         {k: e.get(k) for k in ("at", "cmd", "profile", "why", "restored", "rows", "left", "spareAt") if e.get(k) is not None}
         for e in faults[-20:]]
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATUS + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(report, fh, indent=1)
-    os.replace(tmp, STATUS)
+    # A dry run leaves the last real report where it is: the next real run is compared with that one,
+    # or a loss a dry run had already seen would be compared with itself and never told.
+    if not dry_run:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATUS + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(report, fh, indent=1)
+        os.replace(tmp, STATUS)
     counts = {k: sum(1 for r in report["sites"].values() if r["state"] == k) for k in ("signed-in", "unproven", "signed-out", "bot-check", "unknown")}
     print(json.dumps({"at": report["at"], "counts": counts,
                       "signedOut": [r["label"] for r in report["sites"].values() if r["state"] == "signed-out"],

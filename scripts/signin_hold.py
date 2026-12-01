@@ -287,16 +287,20 @@ UNPROVEN_TRY_HOURS = 24
 
 
 def kevin_unproven_try(events, hosts, profile="default", now=None):
-    """(login_at, host) when his window on HOSTS closed in the last UNPROVEN_TRY_HOURS and the newest
-    read of them, on that profile, is one that cannot tell; else None."""
+    """(login_at, host) when his window on HOSTS closed in the last UNPROVEN_TRY_HOURS, nothing has read
+    signed out since, and the newest read is one whose check can never tell (`cannotTell`); else None.
+    A window still open when its time ran out (`timedOut`) is not a sign-in, and a bad answer from the
+    site today is not a check that cannot tell."""
     now = now or datetime.now(timezone.utc)
-    login = kevin_login_after(events, hosts, (now - timedelta(hours=UNPROVEN_TRY_HOURS)).isoformat(), profile)
+    finished = [e for e in events or [] if not (isinstance(e, dict) and e.get("timedOut"))]
+    login = kevin_login_after(finished, hosts, (now - timedelta(hours=UNPROVEN_TRY_HOURS)).isoformat(), profile)
     if not login:
         return None
-    hosts = {str(h).lower() for h in hosts if h}
-    newest = None
-    for e in events or []:
+    hosts, since, newest = {str(h).lower() for h in hosts if h}, _at(login[0]), None
+    for e in finished:
         if isinstance(e, dict) and e.get("cmd") == "session" and (e.get("profile") or "default") == profile \
                 and str(e.get("site") or "").lower() in hosts and _at(e.get("at")):
+            if _at(e["at"]) > since and _read(e) == "out":
+                return None
             newest = e
-    return login if newest and newest.get("signedIn") and newest.get("unproven") else None
+    return login if newest and newest.get("signedIn") and newest.get("cannotTell") else None

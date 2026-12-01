@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -60,6 +60,11 @@ describe('the empty-browser control', () => {
     expect(ab.storedControl('e.test', E, 'https://e.test/', at)).toBeNull();
     expect(ab.controlUnproven('e.test', E, 'https://e.test/', () => ({ reads: 'out' }), at)).toBe('');
   });
+  it('a caller that may not wait uses an old answer rather than believe the page', () => {
+    ab.controlUnproven('g.test', E, 'https://g.test/', () => ({ reads: 'in' }), at);
+    expect(ab.controlUnproven('g.test', E, 'https://g.test/', null, at + 60 * 86400000)).toMatch(/proves nothing/);
+    expect(ab.controlUnproven('g.test', { ...E, doorUrls: ['g.test/x'] }, 'https://g.test/', null, at)).toBe('');
+  });
   it('a caller that may not wait runs no browser and, with nothing on file, behaves as before', () => {
     expect(ab.controlUnproven('f.test', E, 'https://f.test/', null, at)).toBe('');
     ab.controlUnproven('f.test', E, 'https://f.test/', () => ({ reads: 'in' }), at);
@@ -76,6 +81,8 @@ describe('the whole way through, in a real browser', () => {
       const has = /sid=/.test(req.headers.cookie || '');
       hits.push(`${has ? 'cookie' : 'empty'} ${req.url}`);
       if (req.url === '/set') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sid=1; Max-Age=999999' }); return res.end(page('set')); }
+      if (req.url === '/bot' && !has) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page('Verify you are human')); }
+      if (req.url === '/missing') { res.writeHead(404, { 'content-type': 'text/html' }); return res.end(page('My account')); }
       if (req.url === '/account') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page(has ? 'My account' : '<input type="password">')); }
       if (req.url === '/challenge' && !hits.includes('passed')) { hits.push('passed'); res.writeHead(403, { 'content-type': 'text/html' }); return res.end(page('One moment<script>setTimeout(()=>location.reload(),300)</script>')); }
       if (req.url === '/broken' || (fail && !has)) { res.writeHead(502, { 'content-type': 'text/html' }); return res.end(page('Bad gateway')); }
@@ -91,12 +98,14 @@ describe('the whole way through, in a real browser', () => {
     const site = (path) => ({ label: 'Practice', login: true, loginUrl: `http://acct.test:${port}${path}` });
     t = { root: join(h, 'profiles'), sites: join(h, 'sites.json'), ledger: join(h, 'ledger.jsonl') };
     writeFileSync(t.sites, JSON.stringify({ 'acct.test': site('/account'), 'front.test': { ...site('/front'), loginUrl: `http://front.test:${port}/front` },
-      'chal.test': { ...site('/'), loginUrl: `http://chal.test:${port}/challenge` }, 'err.test': { ...site('/'), loginUrl: `http://err.test:${port}/broken` } }));
+      'chal.test': { ...site('/'), loginUrl: `http://chal.test:${port}/challenge` }, 'err.test': { ...site('/'), loginUrl: `http://err.test:${port}/broken` },
+      'bot.test': { ...site('/'), loginUrl: `http://bot.test:${port}/bot` }, 'gone.test': { ...site('/'), loginUrl: `http://gone.test:${port}/missing` },
+      'words.test': { ...site('/'), loginUrl: `http://words.test:${port}/account`, signedInText: ['My account'] } }));
   });
   const run = (args, extra = {}) => new Promise((ok) => {
     const c = spawn(process.execPath, [join(SCRIPTS, 'agent-browser.js'), ...args], { stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, AGENT_BROWSER_PROFILE_ROOT: t.root, AGENT_BROWSER_SITES_FILE: t.sites, AGENT_BROWSER_LEDGER: t.ledger,
-        AGENT_BROWSER_TEST_RESOLVER: ['acct', 'front', 'chal', 'err'].map(x => `${x}.test=127.0.0.1`).join(','), ...extra } });
+        AGENT_BROWSER_TEST_RESOLVER: ['acct', 'front', 'chal', 'err', 'bot', 'gone', 'words'].map(x => `${x}.test=127.0.0.1`).join(','), ...extra } });
     let out = '', err = '';
     c.stdout.on('data', d => { out += d; }); c.stderr.on('data', d => { err += d; });
     c.on('exit', (code) => { let j = null; try { j = JSON.parse(out); } catch { j = null; } ok({ code, err, j,
@@ -114,9 +123,28 @@ describe('the whole way through, in a real browser', () => {
     expect(hits).toContain('empty /account');
     const front = await run(['session', '--site', 'front.test', '--control']);
     expect(front.j.unproven).toMatch(/proves nothing/);
+    expect(front.j.cannotTell).toBe(true);
     expect(front.ledger.at(-1)).toMatchObject({ cmd: 'session', site: 'front.test', signedIn: true, unproven: front.j.unproven });
     expect(readdirSync(t.root).sort()).toEqual(['.spare', 'controls.json', 'default']);
   }, 90000);
+  it('a site that must show its account page is proved by the empty browser not showing it', async () => {
+    await run(['read', '--url', `http://words.test:${port}/set`]);
+    const r = await run(['session', '--site', 'words.test', '--control']);
+    expect(r.j, r.err).toMatchObject({ signedIn: true });
+    expect(r.j.unproven).toBeUndefined();
+  }, 60000);
+  it('a bot check in the empty browser is no answer, and is not kept', async () => {
+    await run(['read', '--url', `http://bot.test:${port}/set`]);
+    const r = await run(['session', '--site', 'bot.test', '--control']);
+    expect(r.j.unproven).toMatch(/proved nothing.*bot check/);
+    expect(r.j.cannotTell).toBeUndefined();
+    expect(existsSync(join(t.root, 'controls.json'))).toBe(false);
+  }, 60000);
+  it('the control never asks for a control of its own', async () => {
+    const r = await run(['session', '--site', 'front.test', '--control'], { AGENT_BROWSER_CONTROL: '1' });
+    expect(r.j.unproven).toBeUndefined();
+    expect(hits.filter(x => x.endsWith('/front'))).toHaveLength(1);
+  }, 60000);
   it('without --control no second browser is opened', async () => {
     await run(['session', '--site', 'front.test']);
     expect(hits.filter(x => x.endsWith('/front'))).toHaveLength(1);
@@ -133,6 +161,7 @@ describe('the whole way through, in a real browser', () => {
     expect(ok.j, ok.err).toMatchObject({ signedIn: true });
     expect(ok.j.unproven).toBeUndefined();
     expect((await run(['session', '--site', 'err.test'])).j.unproven).toMatch(/error page \(502\)/);
+    expect((await run(['session', '--site', 'gone.test'])).j.unproven).toBeUndefined();       // a working page that answers 404
   }, 60000);
   it('a wipe between two steps is mended before the second one opens, and the ledger says so', async () => {
     await run(['read', '--url', url('/set')]);
@@ -163,6 +192,58 @@ it('Kevin\'s window: the file is looked at before it opens, and the spare is tak
   expect(ab.kevinSignedInSince('default', Date.parse('2026-12-01T07:00:00Z'))).toBe(true);
   expect(ab.kevinSignedInSince('default', Date.parse('2026-12-01T08:00:00Z'))).toBe(false);
   expect(ab.kevinSignedInSince('spotify', 0)).toBe(false);
+});
+
+describe('the hooks round the profile', () => {
+  const store = createRequire(import.meta.url)('../scripts/signin-store.js');
+  const chrome = (ms) => (ms + 11644473600000) * 1000;
+  let dir, live;
+  const sq = (q) => execFileSync('sqlite3', ['-init', '/dev/null', live, q], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const row = (h, v = 'aa', at = Date.now() - 86400000) => sq(`INSERT INTO cookies VALUES (${chrome(at)}, '${h}', '', 'sid', '', X'${v}', '/', ${chrome(Date.now() + 9e9)}, 1, 1, 0, 1, 1, 1, 0, 2, 443, 0, 1, 0);`);
+  beforeEach(() => {
+    dir = join(root, 'p' + Math.random().toString(36).slice(2)); live = join(dir, 'Default', 'Cookies');
+    mkdirSync(join(dir, 'Default'), { recursive: true });
+    sq(`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('version','24');
+      CREATE TABLE cookies(creation_utc INTEGER,host_key TEXT,top_frame_site_key TEXT,name TEXT,value TEXT,encrypted_value BLOB,path TEXT,expires_utc INTEGER,is_secure INTEGER,is_httponly INTEGER,last_access_utc INTEGER,has_expires INTEGER,is_persistent INTEGER,priority INTEGER,samesite INTEGER,source_scheme INTEGER,source_port INTEGER,last_update_utc INTEGER,source_type INTEGER,has_cross_site_ancestor INTEGER);`);
+    for (let i = 0; i < 8; i++) row(`.s${i}.test`);
+    writeFileSync(process.env.AGENT_BROWSER_LEDGER, '');
+  });
+  it('a step takes the spare, and mends a wipe', () => {
+    expect(ab.keepSignins(dir).state).toBe('first');
+    sq('DELETE FROM cookies;');
+    expect(ab.keepSignins(dir)).toMatchObject({ state: 'restored', restored: 8 });
+    expect(readFileSync(process.env.AGENT_BROWSER_LEDGER, 'utf8')).toMatch(/store-restored/);
+  });
+  it('a site he has signed in to since the spare keeps what he left', () => {
+    ab.keepSignins(dir);
+    sq('DELETE FROM cookies;'); row('.s3.test', 'cc', Date.now() + 1000);
+    writeFileSync(process.env.AGENT_BROWSER_LEDGER, JSON.stringify({ at: new Date(Date.now() + 2000).toISOString(), cmd: 'login', host: 's3.test', profile: dir.split('/').pop() }) + '\n');
+    ab.keepSignins(dir);
+    expect(sq("SELECT hex(encrypted_value) FROM cookies WHERE host_key='.s3.test';")).toBe('CC');
+    expect(sq('SELECT count(*) FROM cookies;')).toBe('8');
+  });
+  it('his window\'s spare holds his new sign-in, so the next wipe gives it back', () => {
+    const before = ab.keepSignins(dir);
+    row('.new.test', 'dd', Date.now());
+    ab.spareAfterSignin(dir, before);
+    sq('DELETE FROM cookies;');
+    ab.keepSignins(dir);
+    expect(sq("SELECT hex(encrypted_value) FROM cookies WHERE host_key='.new.test';")).toBe('DD');
+  });
+  it('a window opened on an unmended wipe, or an unreadable file, leaves the good spare the newest', () => {
+    ab.keepSignins(dir);
+    const good = store.spares(dir)[0].file;
+    sq("DELETE FROM cookies; UPDATE meta SET value='99';");
+    const wiped = ab.keepSignins(dir);
+    expect(wiped.state).toBe('wiped');
+    ab.spareAfterSignin(dir, wiped);
+    expect(store.spares(dir)[0].file).toBe(good);
+    writeFileSync(live, 'not a database at all, long enough to be read as one'.repeat(40));
+    const bad = ab.keepSignins(dir);
+    expect(bad.state).toBe('error');
+    ab.spareAfterSignin(dir, bad);
+    expect(store.spares(dir)[0].file).toBe(good);
+  });
 });
 
 describe('pages that were read as signed in on 1 Dec 2026', () => {
@@ -227,9 +308,9 @@ iso = lambda h: (now - timedelta(hours=h)).isoformat()
 led = os.path.join(arg['dir'], 'm.jsonl'); m.BROWSER_LEDGER = led
 def put(loginh, readh, profile='default'):
     rows = [{'at': iso(loginh),'cmd':'login','host':'a.test','profile':profile}] if loginh else []
-    rows.append({'at': iso(readh),'cmd':'session','site':'a.test','profile':profile,'signedIn':True,'unproven':'x'})
+    rows.append({'at': iso(readh),'cmd':'session','site':'a.test','profile':profile,'signedIn':True,'unproven':'x','cannotTell':True})
     open(led,'w').write(''.join(json.dumps(x)+'\\n' for x in rows))
-u = {'signedIn': True, 'unproven':'x','url':'u','at':'t'}
+u = {'signedIn': True, 'unproven':'x','cannotTell':True,'url':'u','at':'t'}
 out = "SIGN-IN NEEDED: A (https://a.test/)\\n\\nneeds it"
 wall = lambda p='': {'kind':'SIGN-IN','subject':'a.test','since':iso(10),'profile':p,'finding':''}
 got = {}
@@ -247,6 +328,34 @@ print('---JSON---'); print(json.dumps(got))`, { dir: root });
     expect(r).toEqual({ sameDayLine: true, sameDayWall: true, clears: true, profileClears: true, otherProfile: false,
       olderThanWall: false, nextDayLine: false, nextDayWall: false, neverAsked: false });
   });
+  it('one bad answer, a window left open, a signed-out read since, or another site\'s window is not his sign-in', () => {
+    const r = py(`
+from datetime import timedelta
+m = load('ad','agent-dispatch.py')
+now = datetime.now(timezone.utc); iso = lambda h: (now - timedelta(hours=h)).isoformat()
+log = lambda h, **k: dict({'at': iso(h),'cmd':'login','host':'a.test','profile':'default'}, **k)
+rd = lambda h, **k: dict({'at': iso(h),'cmd':'session','site':'a.test','profile':'default','signedIn':True,'unproven':'x','cannotTell':True}, **k)
+t = lambda ev, hosts={'a.test'}: bool(sh.kevin_unproven_try(ev, hosts))
+S = {'a.test': {'login':True,'loginUrl':'https://sso.test/'}, 'b.test': {'login':True,'loginUrl':'https://sso.test/'}, 'c.test': {'login':True,'loginUrl':'https://door.c.test/'}}
+print('---JSON---'); print(json.dumps([t([log(2), rd(1)]), t([log(2), rd(1, cannotTell=False)]), t([log(2, timedOut=True), rd(1)]),
+  t([log(10), rd(5, signedIn=False, unproven='', cannotTell=False, signinPage=True), rd(1)]),
+  sorted(m.own_hosts('a.test','a.test',S)), sorted(m.own_hosts('c.test','c.test',S)),
+  bool(m.unproven_try({'signedIn':True,'unproven':'the site answered with an error page (503)'}, 'a.test', S, events=[log(2), rd(1)]))]))`, {});
+    expect(r).toEqual([true, false, false, false, ['a.test'], ['c.test', 'door.c.test'], false]);
+  });
+  it('the walk carries the mark, and the sweep does not clear a profile wall on it alone', () => {
+    const stub = join(root, 'stub.js');
+    writeFileSync(stub, `console.log(JSON.stringify({ signedIn: true, unproven: 'x', cannotTell: true, url: 'u' }))`);
+    const r = py(`
+m = load('ad','agent-dispatch.py'); m.AGENT_BROWSER = arg['stub']; m.BROWSER_LEDGER = os.path.join(arg['dir'],'none.jsonl')
+m.node_bin = lambda: arg['node']
+v = m.session_walk('a.test')
+S = {'a.test': {'login':True,'loginUrl':'https://a.test/','profiles':[{'profile':'two','loginUrl':'https://a.test/'}]}}
+wall = {'kind':'SIGN-IN','subject':'a.test','since':'2026-01-01T00:00:00+00:00','profile':'two','finding':''}
+print('---JSON---'); print(json.dumps([v.get('unproven'), v.get('cannotTell'), m.blocker_clear_reason(wall, S, {}, walk=lambda h, profile, url: v),
+  bool(m.blocker_clear_reason(wall, S, {}, walk=lambda h, profile, url: {'signedIn': True}))]))`, { stub, dir: root, node: process.execPath });
+    expect(r).toEqual(['x', true, '', true]);
+  });
   it('the app opens a window for it the first time, and hands the work back after', () => {
     const r = py(`
 import io, contextlib, argparse
@@ -256,7 +365,7 @@ sites = {'a.test': {'login': True, 'loginUrl': 'https://a.test/', 'label': 'A'}}
 led = os.path.join(arg['dir'], 'w.jsonl'); m.BROWSER_LEDGER = led
 m.load_login_sites = lambda *a, **k: sites
 m.signin_waiting = lambda *a, **k: [{'host':'a.test','loginUrl':'https://a.test/','label':'A','shortSession':False,'tasks':[{'id':'rec1','name':'n'}]}]
-m.session_check = lambda *a, **k: {'signedIn': True, 'unproven':'x','url':'u','at':'t','source':'walk'}
+m.session_check = lambda *a, **k: {'signedIn': True, 'unproven':'x','cannotTell':True,'url':'u','at':'t','source':'walk'}
 m.signin_done = lambda *a, **k: {'handedBack': ['rec1']}
 def go(rows):
     open(led,'w').write(''.join(json.dumps(x)+'\\n' for x in rows))
@@ -264,7 +373,7 @@ def go(rows):
     with contextlib.redirect_stdout(b): m.cmd_signin_waiting(argparse.Namespace(no_walk=False, dry_run=False, site=None))
     d = json.loads(b.getvalue()); return [len(d['sites']), len(d['alreadyLive'])]
 now = datetime.now(timezone.utc).isoformat()
-print('---JSON---'); print(json.dumps([go([]), go([{'at':(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat(),'cmd':'login','host':'a.test','profile':'default'},{'at':now,'cmd':'session','site':'a.test','profile':'default','signedIn':True,'unproven':'x'}])]))`, { dir: root });
+print('---JSON---'); print(json.dumps([go([]), go([{'at':(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat(),'cmd':'login','host':'a.test','profile':'default'},{'at':now,'cmd':'session','site':'a.test','profile':'default','signedIn':True,'unproven':'x','cannotTell':True}])]))`, { dir: root });
     expect(r).toEqual([[1, 0], [0, 1]]);
   });
   it('the panel shows it as cannot tell', () => {
@@ -274,7 +383,7 @@ now = datetime(2026,12,2,8,0,tzinfo=timezone.utc)
 t = [{'label':'A','host':'a.test','url':'https://a.test/','profile':'default'}]
 src = {'targets':t,'sites':{'a.test':{'login':True,'loginUrl':'https://a.test/'}},'keepalive':{'at':'2026-12-02T06:40:00+00:00','sites':{'a.test':{'state':'unproven'}}}}
 row = m.robot_signins_row(now, src)
-src2 = {**src, 'keepalive':{}, 'ledger':[{'at':'2026-12-02T07:00:00Z','cmd':'session','site':'a.test','signedIn':True,'unproven':'x'}]}
+src2 = {**src, 'keepalive':{}, 'ledger':[{'at':'2026-12-02T07:00:00Z','cmd':'session','site':'a.test','signedIn':True,'unproven':'x','cannotTell':True}]}
 print('---JSON---'); print(json.dumps([json.loads(row['payload'])['lines'][0]['state'], row['detail'], json.loads(m.robot_signins_row(now, src2)['payload'])['lines'][0]['state']]))`, {});
     expect(r[0]).toBe('unproven');
     expect(r[1]).toContain('0 signed in');
@@ -352,6 +461,21 @@ print('---JSON---'); print(json.dumps({'code': code, 'filed': filed, 'err': e.ge
     expect(first.filed).toHaveLength(1);
     const next = runOnce(first.after, reads, [store1]);
     expect(next).toMatchObject({ code: 0, filed: [] });
+  });
+  it('the check is run with --control by the daily run, and without it by the keep-warm', () => {
+    const stub = join(root, 'argv.sh');
+    writeFileSync(stub, '#!/bin/sh\necho "{\\"signedIn\\": true, \\"url\\": \\"$*\\"}"\n', { mode: 0o755 });
+    const r = py(`
+m = load('ka','session-keepalive.py'); m.node_bin = lambda: arg
+print('---JSON---'); print(json.dumps([m.read_site('a.test', {}, control=True)['url'], m.read_site('a.test', {})['url']]))`, stub);
+    expect(r[0]).toMatch(/session --site a\.test --control$/);
+    expect(r[1]).toMatch(/session --site a\.test$/);
+  });
+  it('a dry run does not use a mass loss up either', () => {
+    const lost = { 'a.test': OUT, 'b.test': OUT, 'c.test': OUT, 'd.test': IN };
+    const dry = runOnce(was(H), lost, [], true);
+    expect(dry.filed).toEqual([]);
+    expect(runOnce(dry.after, lost, []).filed).toHaveLength(1);
   });
   it('a dry run files nothing and does not use the event up', () => {
     const reads = Object.fromEntries(H.map(h => [h, IN]));

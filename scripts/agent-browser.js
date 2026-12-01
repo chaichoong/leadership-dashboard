@@ -1096,9 +1096,10 @@ function keepSignins(dir) {
   return r;
 }
 // After Kevin's own window, and after its ledger line, so his sign-in is inside the spare and never
-// "since" it. Not after a window opened on a wipe that could not be mended: that file is no record.
+// "since" it. Not after a window opened on a wipe that could not be mended, or a file that
+// could not be read: neither is a record of anything.
 function spareAfterSignin(dir, before) {
-  if (before && before.state === 'wiped') return;
+  if (before && (before.state === 'wiped' || before.state === 'error')) return;
   try { require('./signin-store').snapshot(dir, { force: true }); } catch (e) {
     ledger({ cmd: 'store-error', profile: path.basename(dir), why: String((e && e.message) || e).slice(0, 200) });
   }
@@ -1286,9 +1287,10 @@ function controlSig(entry, start) {
   return JSON.stringify([start, e.loginUrl || '', e.sessionWalk || [], e.signedInText || [], e.doorUrls || []]);
 }
 function readControls() { try { return JSON.parse(fs.readFileSync(controlsFile(), 'utf8')) || {}; } catch { return {}; } }
-function storedControl(site, entry, start, now = Date.now()) {
+// `any` takes one of any age: a caller that cannot run another never falls back to believing the page.
+function storedControl(site, entry, start, now = Date.now(), any = false) {
   const c = readControls()[`${site} ${start}`];
-  return c && c.sig === controlSig(entry, start) && now - Date.parse(c.at) < CONTROL_DAYS * 86400000 ? c : null;
+  return c && c.sig === controlSig(entry, start) && (any || now - Date.parse(c.at) < CONTROL_DAYS * 86400000) ? c : null;
 }
 // Run the site's own check in an empty browser. { reads: 'in' | 'out' } or { error }.
 function runControl(site, entry, start) {
@@ -1307,7 +1309,7 @@ function runControl(site, entry, start) {
     if (r.status !== 0) return { error: (r.stderr || String(r.error || 'the control did not run')).trim().slice(-200) };
     const d = JSON.parse(r.stdout);
     if (d.botCheck) return { error: 'a bot check stopped the empty browser' };
-    if (d.unproven) return { error: String(d.unproven) };
+    if (d.signedIn && d.unproven) return { error: String(d.unproven) };   // signed out is an answer, whatever it lacked
     return { reads: d.signedIn ? 'in' : 'out' };
   } catch (e) {
     return { error: String((e && e.message) || e).slice(0, 200) };
@@ -1317,7 +1319,7 @@ function runControl(site, entry, start) {
 }
 // Why a signed-in verdict proves nothing, or ''. `run` is null for a caller that may not wait.
 function controlUnproven(site, entry, start, run = runControl, now = Date.now()) {
-  let c = storedControl(site, entry, start, now);
+  let c = storedControl(site, entry, start, now, !run);
   if (!c) {
     if (!run) return '';
     const got = run(site, entry, start);
@@ -4864,7 +4866,7 @@ async function main() {
       const verdict = sessionVerdict(url, passwordFields, proofText, title, doors);
       const png = await shoot(page, shot);
       // The site's own error page is not the account either (1 Dec 2026).
-      if (verdict.signedIn && status >= 400) verdict.unproven = `the site answered with an error page (${status})`;
+      if (verdict.signedIn && (status >= 500 || [401, 403, 429].includes(status))) verdict.unproven = `the site answered with an error page (${status})`;
       return { site, signedIn: verdict.signedIn, botCheck: verdict.botCheck, url, title, passwordFields, walked: clicked, text, screenshot: png,
                signinPage: onSigninPage(url, passwordFields, text, title, doors), ...(verdict.door ? { door: verdict.door } : {}),
                ...(verdict.unproven ? { unproven: verdict.unproven } : {}) };
@@ -4877,10 +4879,11 @@ async function main() {
         (result) => ledger({ cmd: 'refresh', site, profile, result }));
     if (!asControl && res.signedIn && !res.unproven) {
       const why = controlUnproven(site, entry, start, rest.includes('--control') ? runControl : null);
-      if (why) res.unproven = why;
+      // cannotTell: this site's check can never tell, as opposed to a bad answer today.
+      if (why) { res.unproven = why; if (why === CONTROL_WHY) res.cannotTell = true; }
     }
     ledger({ cmd: 'session', site, url: res.url, signedIn: res.signedIn, botCheck: res.botCheck, signinPage: res.signinPage, profile,
-             ...(res.unproven ? { unproven: res.unproven } : {}),
+             ...(res.unproven ? { unproven: res.unproven } : {}), ...(res.cannotTell ? { cannotTell: true } : {}),
              ...(res.selfRefresh ? { selfRefresh: res.selfRefresh } : {}) });
     if (res.signedIn && res.unproven) console.error(`UNPROVEN: ${site} reads signed in, but ${res.unproven}. Do not treat this as signed in or as signed out: go on with the work and judge by the page the work is on.`);
     if (res.botCheck) console.error(`BOT CHECK: ${site} shows the robot a "verify you are human" page. A sign-in will not remove it and the robot never clicks one. This is not a SIGN-IN wall.`);
@@ -5365,7 +5368,7 @@ module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCrede
                    profileProcs, plainWindowOpen, pickOption, settleBotCheck, withPage, lastKeptCount: () => lastKept, onSigninPage,
                    assertHandoverPlan, fillTokens, runHandover, handoverPlanPath, HANDOVER_DIR, waitForWindowClose, FINAL_ACTION_RE,
                    plainRefresh, withSelfRefresh, selfRefreshEntry, isRefreshWindowLine, holdBy,
-                   doorLanding, controlUnproven, storedControl, controlSig, CONTROL_DAYS, keepSignins, kevinSignedInSince, isBotCheck, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
+                   doorLanding, controlUnproven, runControl, spareAfterSignin, storedControl, controlSig, CONTROL_DAYS, keepSignins, kevinSignedInSince, isBotCheck, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
                    loadStandingFacts, declarationWords, DECLARATION_TOPIC_RE, factsOf,
                    loadDeclarationMaps, loadExactCovers, mappedDeclarations, clickMappedNo, NEVER_ROBOT_RE, storedFactsFor, snapshotForm, checkPlannerSteps, carryOn, valueInFacts, valueInLine, pickInLine, gasLineProblem,
                    movedOn, assertNotFinalAction, PLANNER_SCHEMA, isoFromUkDate, CARRY_PAST_RE, NEVER_PAST_RE, MOVE_ON_RE,

@@ -79,6 +79,25 @@ describe('a wipe', () => {
     expect(count()).toBe(40);
     expect(value('.site1.test')).toBe('EE');
   });
+  it('part of the file gone: a site the wipe never touched keeps the values it has renewed since', () => {
+    for (let i = 0; i < 12; i++) sql(`DELETE FROM cookies WHERE host_key IN ('.site${i}.test', 'www.site${i}.test');`);
+    sql(`UPDATE cookies SET creation_utc = ${chrome(T0 + 60e3)}, encrypted_value = X'bb' WHERE host_key LIKE '%site13.test';`);
+    expect(guard(T0 + HOUR)).toMatchObject({ state: 'restored', restored: 12 });
+    expect(value('.site13.test')).toBe('BB');
+    expect(value('.site2.test')).toBe('AA');
+  });
+  it('a name with an underscore never reaches a neighbour', () => {
+    add('.a_b.test'); add('x.axb.test');
+    store.snapshot(dir, { now: T0 + 1, force: true });
+    sql("DELETE FROM cookies WHERE host_key != 'x.axb.test'; UPDATE cookies SET encrypted_value = X'ee';");
+    expect(guard(T0 + HOUR).state).toBe('restored');
+    expect(value('x.axb.test')).toBe('EE');
+  });
+  it('a missing file is mended no more than the day allows either', () => {
+    for (let i = 0; i < store.DAY_MAX; i++) { rmSync(live); expect(guard(T0 + 60e3 * (i + 1)).state).toBe('restored'); }
+    rmSync(live);
+    expect(guard(T0 + HOUR).state).toBe('wiped');
+  });
   it('a spare a week old still mends it', () => {
     wipe();
     expect(guard(T0 + 7 * DAY).state).toBe('restored');

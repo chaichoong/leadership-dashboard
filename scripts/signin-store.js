@@ -18,7 +18,7 @@
  * touched. The first version counted rows by their creation time and undid ordinary sign-outs.
  *
  * THE WAY BACK puts each gone site's values back as the spare held them, before Chrome opens the file.
- * A site with anything left from before the spare is not touched. Kevin's own window is followed by a
+ * A site with anything left is not touched, unless nothing anywhere is left from before the spare. Kevin's own window is followed by a
  * spare of whatever he left, so his newest sign-in is in it and a clear-out he made stays made. If he
  * has signed in since the spare (a window that timed out), only sites with nothing at all are filled.
  *
@@ -162,9 +162,13 @@ function guard(dir, { now = Date.now(), signedInSince = () => false, restore = t
   if (!restore) return { state: 'wiped', why: 'looked only', ...seen };
   if (countToday(dir, now, false) >= DAY_MAX) return { state: 'wiped', why: `already mended ${DAY_MAX} times today`, ...seen };
   if (shape(live) !== shape(spare.file)) return { state: 'wiped', why: 'Chrome changed the shape of its cookie file since the spare was taken', ...seen };
-  const back = signedInSince(spare.at) ? c.back.filter(d => c.empty.has(d)) : c.back;
+  // Anything left from before the spare means the wipe was partial, and a site renewed since may be one
+  // it never touched: only what is gone goes back. With nothing at all left, every site was emptied.
+  const base = c.back.length < c.sites ? c.gone : c.back;
+  const back = signedInSince(spare.at) ? base.filter(d => c.empty.has(d)) : base;
   // Each site's rows replaced whole, in one transaction, so no site is left half old and half new.
-  const of = (d) => `(host_key = '${q(d)}' OR host_key LIKE '%.${q(d)}')`;
+  // Not LIKE: an underscore in a name would match any letter of a neighbour's.
+  const of = (d) => `(host_key = '${q(d)}' OR substr(host_key, -${d.length + 1}) = '.${q(d)}')`;
   sql(live, `ATTACH DATABASE '${q(spare.file)}' AS s; BEGIN IMMEDIATE; ${back.map(d =>
     `DELETE FROM main.cookies WHERE ${of(d)}; INSERT OR REPLACE INTO main.cookies SELECT * FROM s.cookies ${inDate(now)} AND ${of(d)};`).join(' ')} COMMIT;`);
   countToday(dir, now, true);
