@@ -47,6 +47,14 @@ test.describe('a card that changed since Kevin approved it says so first', () =>
     await expect(card.locator('[data-apv-changed]')).toHaveText(text);
   });
 
+  test('an unchanged card back after the refusal bound says nothing changed and why it is back', async ({ page }) => {
+    const text = 'Changed since you approved on 28 Nov 2026: nothing (back because it could not be carried out: '
+      + 'refused as unchanged 2 times since then).';
+    const card = await open(page, `${SUB(2)}\n\n${LINE(2, text)}`);
+    await expect(card.locator('[data-apv-changed]')).toHaveAttribute('data-apv-changed', 'ok');
+    await expect(card.locator('[data-apv-changed]')).toHaveText(text);
+  });
+
   test('a malformed line is a visible warning, never dropped', async ({ page }) => {
     const card = await open(page, `${SUB(2)}\n\n${LINE(2, 'Changed since you approved: everything, trust me.')}`);
     const line = card.locator('[data-apv-changed]');
