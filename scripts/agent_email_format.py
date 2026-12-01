@@ -734,7 +734,7 @@ def rule_send_problem(rule, mail, task, require_stamp=True):
             return "a quote request belongs to a COMPLIANCE task"
         if sender != PROPERTY_SENDER:
             return "a quote request goes from info@agilelets.co.uk"
-        if "roy lavin" not in body.lower():
+        if "roy lavin" not in body.lower() and not agile_lets_signoff(task.get("name"), mail):
             return "a quote request is signed Roy Lavin"
         if "quote" not in (mail.get("subject") or "").lower():
             return "the subject does not say quote"
@@ -1267,9 +1267,39 @@ def outside_recipients(parsed, texts=True):
             and (texts or address_domain(a) not in TEXT_GATEWAY_DOMAINS)]
 
 
-def property_signoff_problem(parsed):
-    """Why an email FROM info@ to someone outside is not signed Roy Lavin then Agile Lets, or ""."""
+# Kevin, 24 Nov 2026 (the gas check card for 6 Chedburgh Place, kept with Remember, and again on 1 Dec 2026:
+# follow the newer note): "Remember to sign these emails as Agile Lets, not Roy Lavin ... They're coming from
+# the Agile Lets team, and when he needs access, he can contact Roy Lavin. This is only for contractors in and
+# around Haverhill." The 16 Nov rule below refused that sign-off, so the booking email sat blocked for a week
+# (finding 20261124-agent-dispatch-1437). The two towns are the houses Agile Lets manages in person.
+HAVERHILL_AREA_RE = re.compile(r"\b(?:Haverhill|Soham)\b|\bCB[79]\s*\d[A-Z]{2}\b", re.I)
+AGILE_LETS_ALONE_RE = re.compile(r"^(?:The )?Agile Lets(?: team)?[.,]?$", re.I)
+# Contractor lanes, by the task's own name. A tenant's, a letting agent's or a rent card is never one.
+CONTRACTOR_TASK_RE = re.compile(
+    r"^(?:COMPLIANCE|MAINTENANCE|REPAIR|CONTRACTOR|PROPERTY|SOURCING|GAS SAFETY|ELECTRICAL INSPECTION|INBOUND)\b", re.I)
+NOT_CONTRACTOR_RE = re.compile(r"\b(?:tenant|letting agent|managing agent|rent|deposit|council|insurer|insurance)\b", re.I)
+
+
+def agile_lets_signoff(task_name, parsed):
+    """True for a contractor email about a Haverhill or Soham house signed `Agile Lets` alone."""
+    name = str(task_name or "").strip()
+    if not CONTRACTOR_TASK_RE.match(name):
+        return False
+    if name.upper().startswith("INBOUND") and NOT_CONTRACTOR_RE.search(name):
+        return False
+    words = own_words(parsed.get("body") or "")
+    if not HAVERHILL_AREA_RE.search("%s\n%s" % (parsed.get("subject") or "", words)):
+        return False
+    tail = closing_block(words)
+    return bool(tail) and bool(AGILE_LETS_ALONE_RE.match(tail[-1])) and not any(ROY_NAME_LINE_RE.match(x) for x in tail)
+
+
+def property_signoff_problem(parsed, task_name=None):
+    """Why an email FROM info@ to someone outside is not signed Roy Lavin then Agile Lets, or "". A contractor
+    in and around Haverhill is the one exception: `Agile Lets` alone (Kevin, 24 Nov 2026)."""
     if (parsed.get("from") or "").strip().lower() != PROPERTY_SENDER:
+        return ""
+    if agile_lets_signoff(task_name, parsed):
         return ""
     # A note to Roy or to Kevin, a reply to a tenant's text through the bridge (TO info@ itself) and a text
     # by ClickSend are not property mail to someone outside, and none carries the email sign-off.
@@ -1301,7 +1331,9 @@ def property_signoff_problem(parsed):
                 % (wrong, SIX_RULINGS, PERSONAL_SENDER))
     return ("this email goes from info@agilelets.co.uk, so it ends with the sign-off `Roy Lavin` and `Agile Lets` on "
             "the next line (%s; GUARDRAILS since 17 Sep 2026). Its last lines read %r. Write it as Roy, in the first "
-            "person, and sign it that way" % (SIX_RULINGS, " / ".join(tail[-3:]) or "(nothing)"))
+            "person, and sign it that way. Only an email to a CONTRACTOR about a Haverhill or Soham house, on a "
+            "COMPLIANCE, MAINTENANCE, PROPERTY, SOURCING or INBOUND task, is signed `Agile Lets` alone (Kevin, 24 Nov 2026): name "
+            "the town in it" % (SIX_RULINGS, " / ".join(tail[-3:]) or "(nothing)"))
 
 
 def agent_rent_late_sender_problem(task_name, parsed):
@@ -1505,7 +1537,7 @@ def validate_submission(output, task_name=None):
            # Kevin's six rulings (16 Nov 2026): the AGENT RENT LATE sender, Roy's sign-off on info@, and one
            # company per quote request.
            or agent_rent_late_sender_problem(task_name, parsed)
-           or property_signoff_problem(parsed)
+           or property_signoff_problem(parsed, task_name)
            or multi_company_quote_problem(parsed))
     if bad:
         raise EmailFormatError(bad)

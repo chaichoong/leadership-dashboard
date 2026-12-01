@@ -81,7 +81,8 @@ field is an Airtable error and never an empty, passing read.
 
 ROY'S ANSWERS
 Read from his task's Notes in the two shapes they arrive in: his assistant's
-(`[25 Sep 2026 14:00 Roy Lavin via his assistant, rec…] words`, scripts/roy-assistant.py) and his
+(`[25 Sep 2026 14:00 Roy Lavin via his assistant, rec…] words`, scripts/roy-assistant.py; since 1 Dec
+2026 his own email, `[3 Nov 2026 20:49 Roy Lavin by email, <id>] words`, scripts/roy_mail.py) and his
 Property Manager page's (`[2026-09-25 14:00 Roy Lavin] words`, workers/property-manager londonNow).
 Both stamp London time.
 The answer to a check is his newest line that reads as a yes or a no; a later line that is neither
@@ -194,7 +195,7 @@ HANDOVER_REASON = ("standing handover: getting a new tenant's Universal Credit r
                    "Roy's to check with the tenant and the DWP (Kevin, 2 Oct 2026)")
 
 # ─── reading Roy ─────────────────────────────────────────────────────
-_ROY_HEAD = re.compile(r"^\[(?:(\d{1,2} \w{3} \d{4} \d{2}:\d{2}) Roy Lavin via his assistant, rec\w+"
+_ROY_HEAD = re.compile(r"^\[(?:(\d{1,2} \w{3} \d{4} \d{2}:\d{2}) Roy Lavin (?:via his assistant, rec\w+|by email, \w+)"
                        r"|(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) Roy Lavin)\]\s?(.*)$")
 # His assistant sometimes reports the reply ("Roy confirmed: done"). The lead-in is not the answer.
 _LEAD_IN = re.compile(r"^\W*(roy( lavin)?\s+(has\s+)?(confirmed|confirms|says|said|replied|replies|wrote|answered)"

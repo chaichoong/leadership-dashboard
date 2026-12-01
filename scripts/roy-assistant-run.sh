@@ -15,7 +15,7 @@
 # ~/.claude/scheduled-tasks/ a Claude routine. Never create one for this job.
 #
 # The expensive half only runs when a Roy request is waiting. A quiet tick is
-# two Gmail reads and one Airtable read and costs no model tokens, and it
+# three Gmail reads and one Airtable read and costs no model tokens, and it
 # never creates a run folder under agent-dispatch/: handback-poll reads a
 # folder there with no report.json as a dispatch run in flight.
 #
@@ -72,6 +72,11 @@ note_broken() { BROKEN="$BROKEN $1"; echo "===== roy-assistant $(date) $1 ====="
 if ! /usr/bin/python3 "$PY" poll > "$SCRATCH/poll.json" 2>"$SCRATCH/poll.err"; then
   tail -c 600 "$SCRATCH/poll.err" >&2; tail -c 600 "$SCRATCH/poll.json" >&2
   note_broken "POLL FAILED"
+fi
+# --- free half: his emailed replies go onto the tasks they answer (1 Dec 2026) ---
+if ! /usr/bin/python3 "$PY" replies > "$SCRATCH/replies.json" 2>"$SCRATCH/replies.err"; then
+  tail -c 600 "$SCRATCH/replies.err" >&2; tail -c 600 "$SCRATCH/replies.json" >&2
+  note_broken "REPLIES FAILED"
 fi
 # --- free half: tell Roy what moved since the last tick ----------------------
 tell() {

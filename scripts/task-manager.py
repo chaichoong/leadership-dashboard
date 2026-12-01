@@ -1681,9 +1681,10 @@ CARD_F = {"name": "fldgFjGBw6bTKJFCD", "status": "fldx4qCw17UfrKpaN", "due": "fl
 LINE_STAMP_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: (\d{1,2}):(\d{2}))?")
 # Roy's own words on a task: his Property Manager page signs "[YYYY-MM-DD HH:MM Roy Lavin]"
 # (workers/property-manager/compute.mjs appendNote); his assistant signs
-# "[DD Mon YYYY HH:MM Roy Lavin via his assistant, rec...]" (roy-assistant.py ROY_TASK_NOTE_TAG).
+# "[DD Mon YYYY HH:MM Roy Lavin via his assistant, rec...]" (roy-assistant.py ROY_TASK_NOTE_TAG); his
+# emailed reply is "[D Mon YYYY HH:MM Roy Lavin by email, <id>]" (roy_mail.py, 1 Dec 2026).
 ROY_PAGE_NOTE_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}) \d{1,2}:\d{2} Roy Lavin\]", re.M)
-ROY_ASSISTANT_NOTE_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: \d{1,2}:\d{2})? Roy Lavin via his assistant", re.M)
+ROY_ASSISTANT_NOTE_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: \d{1,2}:\d{2})? Roy Lavin (?:via his assistant|by email),", re.M)
 
 
 def _sel(v):

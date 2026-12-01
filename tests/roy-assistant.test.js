@@ -588,7 +588,7 @@ exit 0
     const { run } = setup();
     const r = run('');
     expect(r.rc).toBe(0);
-    expect(r.calls).toEqual(['ra poll', 'ra tell', 'ra waiting']);
+    expect(r.calls).toEqual(['ra poll', 'ra replies', 'ra tell', 'ra waiting']);
     expect(r.runs).toEqual([]);
   });
   it("a waiting request: the queue is read WITH the Roy flag, claude works exactly those ids, Roy is told after", () => {
@@ -614,7 +614,7 @@ exit 0
     execFileSync('/bin/mkdir', ['-p', join(dir, 'logs', 'run.lock')]);
     writeFileSync(join(dir, 'logs', 'run.lock', 'pid'), '999999');
     const r = run('');
-    expect(r.calls).toEqual(['ra poll', 'ra tell', 'ra waiting']);
+    expect(r.calls).toEqual(['ra poll', 'ra replies', 'ra tell', 'ra waiting']);
     expect(existsSync(join(dir, 'logs', 'run.lock'))).toBe(false);
   });
 });

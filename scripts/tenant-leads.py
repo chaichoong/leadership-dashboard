@@ -71,6 +71,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # (tests/approval-gate-defaults.test.js refuses a script that defines its own sender).
 sys.path.insert(0, HERE)
 from agent_email_format import PROPERTY_SENDER as SENDER, TO_EACH_MAX  # noqa: E402
+import roy_mail                                                               # noqa: E402
 
 LONDON = ZoneInfo("Europe/London")
 BASE = "appnqjDpqDniH3IRl"
@@ -251,15 +252,12 @@ FUNNEL_DAYS = 30
 # Roy's replies to one of his lists, as a line on HIS task. Two writers: roy-assistant.py task-update
 # ("[25 Sep 2026 14:00 Roy Lavin via his assistant, recREQ] his words", until that door was paused on
 # 6 Oct 2026) and, since 1 Dec 2026, this script, from the email he sends back to info@ from his own
-# Gmail ("[3 Nov 2026 20:49 Roy Lavin by email, <message id>] his words"; see roy_mail). Group 1 is the
+# Gmail ("[3 Nov 2026 20:49 Roy Lavin by email, <message id>] his words"; see roy_mail.py, shared with
+# roy-assistant.py). Group 1 is the
 # whole header (unique per line), group 2 the date, 3 his words.
 ROY_LINE_RE = re.compile(r"^\[((\d{1,2} \w{3} \d{4})[^\]]*Roy Lavin (?:via his assistant, rec\w+|by email, \w+))\]\s*"
                          r"(.*?)(?=\n\s*\n\[|\Z)", re.M | re.S)
 ROY_MAIL_WINDOW_DAYS = 60
-ROY_REF_RE = re.compile(r"\bRef:\s*(rec[A-Za-z0-9]{14})\b")
-# Where his words end: the quoted email (Gmail wraps "On ... wrote:" over two lines) or his signature.
-ROY_WORDS_END_RE = re.compile(r"^\s*(?:>|On [^\n]{5,160}(?:\n[^\n]{0,120})?wrote:|-{2,}\s*Original Message|From: "
-                              r"|(?:kind|best|many|warm)\s+regards\b|regards\s*,?\s*$|Sent from my )", re.I | re.M)
 # What Roy's words about one person mean. The negative readings are taken out of the text first,
 # so "not interested" never also reads as "interested"; a positive reading counts only when no
 # negation is left ("not booked yet", "cancelled the viewing", "didn't come"). Two different
@@ -1778,26 +1776,6 @@ def list_roy_mail():
     return msgs
 
 
-def roy_mail(msgs, roy_email):
-    """[(task id, message id, when, words)] oldest first. A message counts only when it is from Roy's
-    address, answers one of our emails (In-Reply-To) and quotes our "Ref: rec..." line; the words are
-    what he typed, above the quote and his signature."""
-    out = []
-    for m in sorted(msgs, key=lambda x: int(x.get("internalDate") or 0)):
-        h = {k.lower(): str(v or "") for k, v in (m.get("headers") or {}).items()}
-        body = str(m.get("body") or "").replace("\r\n", "\n")
-        ref = ROY_REF_RE.search(body)
-        if (ADDR_RE.findall(h.get("from", "").lower()) != [roy_email.lower()] or not h.get("in-reply-to")
-                or not ref or not m.get("id")):
-            continue
-        cut = ROY_WORDS_END_RE.search(body)
-        words = re.sub(r"\s*\n\s*\[|^\[", " (", (body[:cut.start()] if cut else body).strip())[:600]
-        if words:
-            when = datetime.fromtimestamp(int(m.get("internalDate") or 0) / 1000, tz=LONDON)
-            out.append((ref.group(1), str(m["id"]), when, words))
-    return out
-
-
 def roy_outcome(text):
     """One reading of Roy's words: a ROY_NEGATIVE / ROY_POSITIVE label, UNCLEAR, or None (nothing said)."""
     found, rest = set(), str(text or "").replace("\u2019", "'")      # "isn’t" as typed on a phone
@@ -2539,16 +2517,15 @@ def run(data, day, w, only=None, replies=None, roy_inbox=None):
         # First his emailed replies go onto the task each one answers, once each (the message id is on
         # the line), so the reading below, the monitor and anyone opening the task all see his words.
         ours_by_id, noted = {t["id"]: t for t in data["tasks"]}, {}
-        for tid, mid, when, words in roy_mail(roy_inbox(), module("ad").ROY_EMAIL):
+        for tid, mid, when, words in roy_mail.parse(roy_inbox(), module("ad").ROY_EMAIL):
             t = ours_by_id.get(tid)
             old = str(t["fields"].get(TK["notes"]) or "") if t else ""
-            if not t or f"by email, {mid}]" in old:
+            if not t or roy_mail.has_line(old, mid):
                 continue
             if not old.strip():             # never rebuild a Notes that reads blank (28 Sep 2026)
                 failures.append(f"roy: {t['fields'].get(TK['name']) or tid} reads with blank Notes, so his reply was not added")
                 continue
-            t["fields"][TK["notes"]] = noted[tid] = (f"{old.rstrip()}\n\n[{fmt_day(when.date())} {when:%H:%M} "
-                                                     f"Roy Lavin by email, {mid}] {words}")
+            t["fields"][TK["notes"]] = noted[tid] = f"{old.rstrip()}\n\n{roy_mail.line(mid, when, words)}"
         w.patch(T_TASKS, [{"id": i, "fields": {TK["notes"]: n}} for i, n in noted.items()], "task(s) with Roy's reply added")
         rows = {}
         for t in chain_tasks(data, "viewings"):

@@ -45,6 +45,53 @@ ROY = "Kind regards\\nRoy Lavin\\nAgile Lets"
 ROY_ADDR = sorted(a for a in ef.RULE_OWN_ADDRESSES if a.startswith("roy"))[0]
 `;
 
+// Kevin, 24 Nov 2026 (kept with Remember) and 1 Dec 2026: a contractor in and around Haverhill gets mail signed
+// `Agile Lets`, with Roy named as the person to contact for access. Back-tested 1 Dec 2026: with the exception
+// removed "a Haverhill contractor email" is refused; with the lane check, the town check or the Roy-line check
+// removed, the matching case below passes through and fails.
+describe('a Haverhill contractor email is signed Agile Lets alone', () => {
+  const r = run(EF + `
+BODY = "Hi Sam,\\n\\nPlease book the gas check at 9 Example Road, Haverhill. For access, contact Roy Lavin.\\n\\nThanks\\n\\nAgile Lets"
+CASES = {
+  "compliance": ("COMPLIANCE (follow-up): gas check, 9 Example Road", BODY),
+  "maintenance": ("MAINTENANCE: 9 Example Road - gutter", BODY),
+  "team": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Agile Lets", "The Agile Lets team")),
+  "postcode": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Haverhill", "CB9 0ZZ")),
+  "soham": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Haverhill", "Soham")),
+  "inbound": ("INBOUND (follow-up): reply to the electrician, 9 Example Road", BODY),
+  "elsewhere": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Haverhill", "Exampletown")),
+  "noName": (None, BODY),
+  "tenant": ("TENANT MAILOUT: Haverhill rooms", BODY),
+  "rent": ("RENT LATE: Unit 1, 9 Example Road", BODY),
+  "agentRent": ("AGENT RENT LATE: Fixture Lettings", BODY),
+  "inboundTenant": ("INBOUND: reply to the tenant at 9 Example Road", BODY),
+  "inboundAgent": ("INBOUND: letting agent asks about 9 Example Road", BODY),
+  "quotedTown": ("COMPLIANCE: EICR 9 Example Road", "Hi Sam,\\n\\nPlease send a date.\\n\\nThanks\\n\\nAgile Lets\\n\\nOn Mon, 2 Nov 2026 at 09:00, Sam <s@fixture.test> wrote:\\n> Haverhill"),
+  "kevin": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nKevin Brittain")),
+  "royThird": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets")),
+  "phone": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Agile Lets", "07700 900123\\nAgile Lets")),
+}
+out = {k: refused(mail(b), n) for k, (n, b) in CASES.items()}
+def rule(name, body):
+    return ef.rule_send_problem("quote-request", {"to": ["s@fixture-trade.test"], "cc": [], "from": "info@agilelets.co.uk", "attach": None, "toEach": [],
+        "subject": "Quote request: gas check", "body": body}, {"name": name, "notes": ef.RULE_COVERAGE_MARK, "taskType": "Correspondence"}, require_stamp=False)
+Q = "Please could you quote for a gas safety check at 9 Example Road, Haverhill?\\n\\nThanks\\n\\nAgile Lets"
+out["ruleHaverhill"] = rule("COMPLIANCE: quotes", Q)
+out["ruleElsewhere"] = rule("COMPLIANCE: quotes", Q.replace("Haverhill", "Exampletown"))
+print(json.dumps(out))
+`);
+  it.each(['compliance', 'maintenance', 'team', 'postcode', 'soham', 'inbound'])('a Haverhill contractor email goes through (%s)', (k) => expect(r[k]).toBeNull());
+  it.each(['elsewhere', 'noName', 'tenant', 'rent', 'agentRent', 'inboundTenant', 'inboundAgent', 'quotedTown', 'kevin'])('anything else still needs Roy Lavin (%s)', (k) => expect(r[k]).toMatch(/Roy Lavin/));
+  it('the old sign-off with Roy in the third person, and a phone number under it, are still refused', () => {
+    expect(r.royThird).toMatch(/signed Roy Lavin but names Roy/);
+    expect(r.phone).toMatch(/phone number/);
+  });
+  it('a quote request that goes out by rule may be signed Agile Lets for Haverhill only', () => {
+    expect(r.ruleHaverhill).toBe('');
+    expect(r.ruleElsewhere).toMatch(/signed Roy Lavin/);
+  });
+});
+
 describe('ruling 1: mail from info@ is signed Roy Lavin, then Agile Lets', () => {
   it('refuses the old and wrong sign-offs to someone outside, and lets every right one through', () => {
     const r = run(EF + `
