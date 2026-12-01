@@ -148,20 +148,21 @@ describe('a second email on one task (finding 20261002-agent-dispatch-716, 7 Oct
   it('the same email approved again (an old page tab) is never sent twice', () => {
     const same = { ...FIRST, to: ['bookings@second-contractor.test'], subject: 'Book a gas safety check - 1 Example Road' };
     const r = run({ cmd: 'send', rows: [same], output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
-    expect(r.message).toMatch(/this email already went to .* at 2026-09-15T12:10:14.000Z/s);
+    expect(r.message).toMatch(/this email .* already went at/s);
     expect(r.calls).toHaveLength(0);
   });
 
-  it('a minor edit never resends, and a new subject on the same words does not make it a new email (1 Dec 2026)', () => {
+  it('same people and subject is the same email whatever the body: a minor edit never resends; a chase changes its subject', () => {
     const a = run({ cmd: 'send', rows: [FIRST], output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
     expect(a.calls).toHaveLength(1);
     const edited = SECOND.replace('Please book the gas safety check.', 'Please book the gas safety check, thank you.');
     const b = run({ cmd: 'send', rows: a.ledger, output: edited, approvedAt: '2099-01-01T00:00:00.000Z' });
     expect(b.calls).toHaveLength(0);
-    expect(b.message).toMatch(/already went to bookings@second-contractor.test/);
+    expect(b.message).toMatch(/already went at/);
     const chase = edited.replace('SUBJECT: Book a gas safety check', 'SUBJECT: Chase: book a gas safety check');
     const c = run({ cmd: 'send', rows: a.ledger, output: chase, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(c.calls).toHaveLength(0);
+    expect(c.exit).toBe(0);
+    expect(c.calls).toHaveLength(1);
   });
 
   it('an email resolve-intent found in the Sent folder is the same email when the card is approved again (review, 8 Oct)', () => {
@@ -230,125 +231,99 @@ describe('a second email on one task (finding 20261002-agent-dispatch-716, 7 Oct
   });
 });
 
-describe('the same email is the same words, not the same subject (1 Dec 2026)', () => {
-  // 17 Nov to 1 Dec 2026: five times an approved follow-up in the same thread was refused for its subject,
-  // the agent changed only the subject and put the same words back to Kevin, and he approved them twice.
-  // Shaped from those cases; every name, address and figure here is invented.
-  const T = 'recKho3l7jJKk9T0t';
-  const ORIGINAL = 'TO: lettings@example-agent.test\nSUBJECT: Re: Flats 1 and 2, 9 Example Street: move to a new agent\n---\n'
-    + 'Hello Sam,\n\nThank you for your note of 17 November. Before we move Flats 1 and 2 and 9 Example Street to the new agent, '
-    + 'we need two answers from you. First, which office will hold the keys from the handover date? Second, please list '
-    + 'anything that would stop the flats being marketed straight away, such as missing certificates or open repairs.\n\n'
-    + 'Kind regards,\nKevin Brittain\n\n**Carrying this out will involve:** sending the reply to the letting agent.';
-  const REPLY = ORIGINAL.replace(/---\n[\s\S]*\*\*Carrying/, '---\nHello Sam,\n\nThank you for confirming the keys. '
-    + 'We will move the deposit records across on Friday and send the signed forms back to you by return.\n\nKind regards,\nKevin Brittain\n\n**Carrying');
-  const first = () => run({ cmd: 'send', rows: [], output: ORIGINAL });
-
-  it('an approved reply with new words keeps the thread subject and goes', () => {
-    const a = first();
-    expect(a.calls).toHaveLength(1);
-    const b = run({ cmd: 'send', rows: a.ledger, output: REPLY, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(b.message).toBeUndefined();
-    expect(b.calls).toHaveLength(1);
-    expect(b.calls[0].subject).toBe('Re: Flats 1 and 2, 9 Example Street: move to a new agent');
-  });
-
-  it('the same words under a new subject are refused, and the refusal never suggests a new subject or resubmitting', () => {
-    const a = first();
-    const renamed = ORIGINAL.replace('move to a new agent', 'move to a new agent - update 25 November');
-    const b = run({ cmd: 'send', rows: a.ledger, output: renamed, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(b.calls).toHaveLength(0);
-    expect(b.message).toMatch(/not sent again under any subject/);
-    expect(b.message).toMatch(/Do not put it back to Kevin/);
-    expect(b.message).not.toMatch(/change (the|its) subject|new subject|resubmit|submit (it )?again/i);
-  });
-
-  it('a trivial edit (whitespace, a date, the greeting, the sign-off) under a new subject is still the same email', () => {
-    const a = first();
-    const trivial = ORIGINAL
-      .replace('SUBJECT: Re: Flats', 'SUBJECT: Chasing: Flats')
-      .replace('Hello Sam,', 'Hi Sam,')
-      .replace('of 17 November', 'of 24 November 2026')
-      .replace('First, which', 'First,   which\n')
-      .replace('Kind regards,\nKevin Brittain', 'Many thanks,\nKevin\nOperations Director');
-    const b = run({ cmd: 'send', rows: a.ledger, output: trivial, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(b.calls).toHaveLength(0);
-    expect(b.message).toMatch(/this email already went to lettings@example-agent.test/);
-  });
-
-  it('the same words to a different person still go (the second contractor of finding 716)', () => {
-    const a = first();
-    const other = ORIGINAL.replace('lettings@example-agent.test', 'office@other-agent.test');
-    const b = run({ cmd: 'send', rows: a.ledger, output: other, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(b.calls).toHaveLength(1);
-  });
-
-  it('a row written before word fingerprints (whole-body hash only, the 24 and 25 Nov shape) is judged on its body', () => {
-    const a = first();
-    const legacy = a.ledger.map(({ bodyWords, ...row }) => row);
-    expect(legacy.slice(-1)[0].bodyHash).toMatch(/^[0-9a-f]{16}$/);
-    const reply = run({ cmd: 'send', rows: legacy, output: REPLY, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(reply.calls).toHaveLength(1);
-    const renamed = ORIGINAL.replace('move to a new agent', 'move to a new agent - update 25 November');
-    const again = run({ cmd: 'send', rows: legacy, output: renamed, approvedAt: '2099-01-01T00:00:00.000Z' });
-    expect(again.calls).toHaveLength(0);
-  });
-
-  it('nothing approved since the last send still refuses, whatever the words', () => {
-    const a = first();
-    const b = run({ cmd: 'send', rows: a.ledger, output: REPLY, approvedAt: '2026-01-01T00:00:00.000Z' });
-    expect(b.message).toMatch(/nothing has been approved since/);
-    expect(b.calls).toHaveLength(0);
-  });
-
-  // Review of PR 1050: a small edit can change the meaning, and a share of a long email can hide a paragraph.
+describe('a second email to the same people goes only on a card that says the first one went (1 Dec 2026)', () => {
+  // 17 Nov to 1 Dec 2026: five approved follow-ups in a thread were refused for their subject, the agent
+  // changed only the subject, and Kevin approved the same words twice. Every name and address is invented.
   const LATER = '2099-01-01T00:00:00.000Z';
-  const QUOTE = 'TO: lettings@example-agent.test\nSUBJECT: Re: Holding deposit, Flat 3\n---\nHello Sam,\n\n'
-    + 'We can take the holding deposit of £450 for Flat 3 and hold the room for the applicant until the references come back.\n\n'
-    + 'Kind regards,\nKevin Brittain';
-  it('an amount changed by one word is a new email and sends', () => {
-    const a = run({ cmd: 'send', rows: [], output: QUOTE });
-    const b = run({ cmd: 'send', rows: a.ledger, output: QUOTE.replace('£450', '£540'), approvedAt: LATER });
-    expect(b.message).toBeUndefined();
-    expect(b.calls).toHaveLength(1);
+  const CARD = 'TO: lettings@example-agent.test\nSUBJECT: Re: Flats 1 and 2, 9 Example Street\n---\nHello Sam,\n\n'
+    + 'Before we move the flats to the new agent, which office will hold the keys?\n\nKind regards,\nKevin Brittain';
+  const REPLY = CARD.replace('Before we move the flats to the new agent, which office will hold the keys?',
+    'Thank you for confirming the keys. We will send the signed forms back by return.');
+  // The first send, re-stamped at a fixed time so a card can name it.
+  const sentAt = (ts, card = CARD) => {
+    const a = run({ cmd: 'send', rows: [], output: card });
+    return a.ledger.map((r) => ({ ...r, ts }));
+  };
+  const declare = (time, card) => `FOLLOW-UP TO: ${time}\n${card}`;
+
+  it('a declared follow-up naming the newest send goes, same subject, and the line never reaches the recipient', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER });
+    expect(r.message).toBeUndefined();
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].subject).toBe('Re: Flats 1 and 2, 9 Example Street');
+    expect(r.calls[0].text).not.toMatch(/FOLLOW-UP/);
   });
 
-  it('"can" to "cannot" is a new email and sends', () => {
-    const a = run({ cmd: 'send', rows: [], output: QUOTE });
-    const b = run({ cmd: 'send', rows: a.ledger, output: QUOTE.replace('We can take', 'We cannot take'), approvedAt: LATER });
-    expect(b.message).toBeUndefined();
-    expect(b.calls).toHaveLength(1);
-  });
-
-  it('a new 30-word paragraph in a long email is a new email and sends', () => {
-    const para = 'The inventory for the flat is attached and the meter readings were taken at the handover. '
-      + 'Please check the smoke alarms, the boiler pressure and the window locks before the tenant collects the keys. ';
-    const long = 'TO: lettings@example-agent.test\nSUBJECT: Re: Handover pack\n---\nHello Sam,\n\n'
-      + para.repeat(16) + '\n\nKind regards,\nKevin Brittain';
-    const extra = 'We would also like a short note on the condition of the garden, the shed and the side gate, '
-      + 'so the next inspection compares like with like at every visit.';
-    expect(extra.split(/\s+/).length).toBe(30);
-    const a = run({ cmd: 'send', rows: [], output: long });
-    expect(a.ledger.slice(-1)[0].bodyWords.length).toBeGreaterThan(500);   // 30 is under 5% of the combined length
-    const b = run({ cmd: 'send', rows: a.ledger, output: long.replace('\n\nKind regards', `\n\n${extra}\n\nKind regards`), approvedAt: LATER });
-    expect(b.message).toBeUndefined();
-    expect(b.calls).toHaveLength(1);
-  });
-
-  it('a date-only edit or a greeting-only edit is still the same email and is refused', () => {
-    const a = first();
-    for (const card of [ORIGINAL.replace('of 17 November', 'of 2 December 2026'), ORIGINAL.replace('Hello Sam,', 'Dear Sam,')]) {
-      const b = run({ cmd: 'send', rows: a.ledger, output: card, approvedAt: LATER });
-      expect(b.calls).toHaveLength(0);
-      expect(b.message).toMatch(/this email already went to/);
+  it('a wrong or stale time is refused and says which send it must name', () => {
+    const rows = [...sentAt('2026-11-20T18:03:40.000Z'),
+      ...sentAt('2026-11-22T09:15:02.000Z', REPLY.replace('signed forms', 'signed inventory'))];
+    for (const time of ['2026-11-20T18:03Z', '2026-11-22T09:16Z', '2026-12-01T10:00Z']) {
+      const r = run({ cmd: 'send', rows, output: declare(time, REPLY), approvedAt: LATER });
+      expect(r.calls).toHaveLength(0);
+      expect(r.message).toMatch(/newest send on this task to these people went at 2026-11-22T09:15Z/);
     }
   });
 
-  it('the sent row keeps word hashes, never the words', () => {
-    const row = first().ledger.slice(-1)[0];
-    expect(row.bodyWords.length).toBeGreaterThan(30);
-    expect(row.bodyWords.every((w) => /^[0-9a-f]{8}$/.test(w))).toBe(true);
-    expect(JSON.stringify(row)).not.toMatch(/handover|certificates/);
+  it('a line naming a send when nothing went to these people is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const other = REPLY.replace('lettings@example-agent.test', 'office@other-agent.test');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', other), approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/nothing has been sent on this task to these people/);
+  });
+
+  it('with no line, the subject rule refuses as before and prints the exact line to add, never a new subject', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: REPLY, approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/already went at 2026-11-20T18:03:40.000Z/);
+    expect(r.message).toMatch(/Put this line on the card and submit it, so Kevin approves it knowing the first one went: FOLLOW-UP TO: 2026-11-20T18:03Z\./);
+    expect(r.message).toMatch(/Never change the subject to get past this/);
+  });
+
+  it('an identical body is refused even with a correct FOLLOW-UP line', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', CARD), approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/this exact email already went at 2026-11-20T18:03:40.000Z/);
+  });
+
+  it('a changed subject no longer gets the same body past the gate', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const renamed = CARD.replace('9 Example Street', '9 Example Street - update 25 November');
+    const r = run({ cmd: 'send', rows, output: renamed, approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/this exact email already went/);
+    expect(r.message).not.toMatch(/change the subject(?! to get past)/i);
+  });
+
+  it('hash-only and hash-less rows behave as before: a greeting edit on the same subject is refused, a new subject and new words go', () => {
+    const hashed = sentAt('2026-11-20T18:03:40.000Z');
+    const greeting = CARD.replace('Hello Sam,', 'Dear Sam,');
+    expect(run({ cmd: 'send', rows: hashed, output: greeting, approvedAt: LATER }).calls).toHaveLength(0);
+    const bare = hashed.map(({ bodyHash, ...r }) => r);
+    expect(run({ cmd: 'send', rows: bare, output: greeting, approvedAt: LATER }).calls).toHaveLength(0);
+    const fresh = REPLY.replace('SUBJECT: Re: Flats 1 and 2, 9 Example Street', 'SUBJECT: Signed forms for the flats');
+    expect(run({ cmd: 'send', rows: hashed, output: fresh, approvedAt: LATER }).calls).toHaveLength(1);
+    expect(run({ cmd: 'send', rows: bare, output: CARD.replace('SUBJECT: Re:', 'SUBJECT: Fresh:'), approvedAt: LATER }).calls).toHaveLength(1);
+  });
+
+  it('a FOLLOW-UP line inside the email, or two of them, is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const inBody = REPLY.replace('Hello Sam,', 'Hello Sam,\nFOLLOW-UP TO: 2026-11-20T18:03Z');
+    const a = run({ cmd: 'send', rows, output: inBody, approvedAt: LATER });
+    expect(a.calls).toHaveLength(0);
+    expect(a.message).toMatch(/sits inside the email/);
+    const twice = declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY));
+    expect(run({ cmd: 'send', rows, output: twice, approvedAt: LATER }).calls).toHaveLength(0);
+  });
+
+  it('nothing approved since the last send still refuses, line or not', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: '2026-11-19T00:00:00.000Z' });
+    expect(r.message).toMatch(/nothing has been approved since/);
+    expect(r.calls).toHaveLength(0);
   });
 });
 
