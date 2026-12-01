@@ -298,6 +298,9 @@ describe('a second email to the same people goes only on a card that says the fi
     const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', CARD), approvedAt: LATER });
     expect(r.calls).toHaveLength(0);
     expect(r.message).toMatch(/this exact email already went at 2026-11-20T18:03:40.000Z/);
+    expect(r.message).toMatch(/If nothing new is needed, record that it already went and close the card/);
+    expect(r.message).toMatch(/the email has to say in its own words what is different .* FOLLOW-UP TO: 2026-11-20T18:03Z\. Never change the subject/s);
+    expect(r.message).not.toMatch(/Do not put it back/);
   });
 
   it('a changed subject no longer gets the same body past the gate', () => {
@@ -363,6 +366,33 @@ except f.EmailFormatError as e:
     expect(parse(REPLY).ok.followUpTo).toBeNull();
     expect(parse(declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY))).error).toMatch(/2 FOLLOW-UP TO lines/);
     expect(parse(REPLY.replace('Hello Sam,', 'Hello Sam,\nFOLLOW-UP TO: 2026-11-20T18:03Z')).error).toMatch(/sits inside the email/);
+  });
+
+  it('an ordinary "Follow-up to:" sentence in the email is prose: it parses and sends; a loose head line is refused', () => {
+    const SHARED = JSON.stringify(path.join(root, 'scripts'));
+    const parse = (output) => JSON.parse(execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, ${SHARED})
+import agent_email_format as f
+try:
+    print(json.dumps({"ok": f.parse_output(sys.stdin.read())}))
+except f.EmailFormatError as e:
+    print(json.dumps({"error": str(e)}))
+`], { input: output, encoding: 'utf8' }));
+    for (const prose of ['Follow-up to: our call on Monday, the quote is fine.', 'FOLLOW-UP TO: our call on Monday, the quote is fine.',
+                         'follow-up to: 2026-11-20T18:03Z']) {
+      const card = REPLY.replace('Hello Sam,', `Hello Sam,\n${prose}`);
+      const p = parse(card);
+      expect(p.error).toBeUndefined();
+      expect(p.ok.body).toContain(prose);
+      expect(p.ok.followUpTo).toBeNull();
+    }
+    // A FOLLOW-UP TO head line with no date-shaped time is refused, never skipped.
+    expect(parse(declare('last Tuesday', REPLY)).error).toMatch(/write the follow-up line exactly as/);
+    // And the send itself goes: a new body with the prose line, no earlier send to these people.
+    const r = run({ cmd: 'send', rows: [], output: REPLY.replace('Hello Sam,', 'Hello Sam,\nFollow-up to: our call on Monday, the quote is fine.') });
+    expect(r.message).toBeUndefined();
+    expect(r.calls[0].text).toContain('Follow-up to: our call on Monday');
   });
 
   it('nothing approved since the last send still refuses, line or not', () => {

@@ -96,24 +96,37 @@ PLAN_FOR_RE = re.compile(r"^PLAN FOR: (rec[A-Za-z0-9]{14})$")
 # "followUpTo"; send-email.py's second-send gate is the reader. Two lines, or one below the `---` (where
 # the recipient would read it), are refused.
 FOLLOW_UP_HEADER = "FOLLOW-UP TO"
-FOLLOW_UP_LINE_RE = re.compile(r"^[ \t]*FOLLOW-UP TO[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
+# The machine shape only: the exact capitals and a date-shaped time. An ordinary sentence in the email
+# ("Follow-up to: our call on Monday") is prose and is left alone (review of PR 1050).
+FOLLOW_UP_LINE_RE = re.compile(
+    r"^[ \t]*FOLLOW-UP TO:[ \t]*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?)[ \t]*$",
+    re.M)
 
 
 def parse_follow_up(output):
     """The value of the card's one FOLLOW-UP TO line above the `---`, or None. Raises EmailFormatError on
-    two lines or a line below the `---`."""
+    two lines, a FOLLOW-UP TO head line whose time is not date-shaped, or the machine line below the `---`."""
     text = strip_track_record(strip_tier1_banner(str(output or "").replace("\r\n", "\n").replace("\r", "\n")))
-    found = list(FOLLOW_UP_LINE_RE.finditer(text))
-    if not found:
-        return None
-    if len(found) > 1:
-        raise EmailFormatError(f"the card carries {len(found)} {FOLLOW_UP_HEADER} lines; a card declares one "
-                               "follow-up, to the newest send")
     sep = re.search(r"^---[ \t]*$", text, re.M)
-    if not sep or found[0].start() > sep.start():
+    cut = sep.start() if sep else len(text)
+    head, body = text[:cut], text[cut:]
+    if FOLLOW_UP_LINE_RE.search(body):
         raise EmailFormatError(f"the {FOLLOW_UP_HEADER} line sits inside the email, where the recipient would "
                                "read it. It goes above the `---` line, beside the headers")
-    return found[0].group(1)
+    values = []
+    for line in head.splitlines():
+        key, colon, _ = line.partition(":")
+        if not colon or key.strip().upper() != FOLLOW_UP_HEADER:
+            continue
+        m = FOLLOW_UP_LINE_RE.match(line)
+        if not m:
+            raise EmailFormatError(f"write the follow-up line exactly as \"{FOLLOW_UP_HEADER}: YYYY-MM-DDTHH:MMZ\", "
+                                   f"in capitals, with the time of the newest send: not {line.strip()[:60]!r}")
+        values.append(m.group(1))
+    if len(values) > 1:
+        raise EmailFormatError(f"the card carries {len(values)} {FOLLOW_UP_HEADER} lines; a card declares one "
+                               "follow-up, to the newest send")
+    return values[0] if values else None
 
 # A mail-out card lists every address; past this many the card stops being
 # something Kevin can read before approving, so the sender splits the list.

@@ -412,13 +412,16 @@ def second_send_problem(task_id, mail):
     # 1. THE EXACT EMAIL AGAIN (1 Dec 2026): the same body to any of the same people never goes twice,
     # whatever its subject and whatever the card says. The whole-body hash is the only text compared.
     whole = body_hash(mail.get("body"))
+    newest = max(to_them, key=lambda r: str(r.get("ts") or "")) if to_them else None
+    newest_minute = _minute_utc(newest.get("ts")) if newest else None
     for r in to_them:
         if r.get("event") is not None and r.get("bodyHash") and r["bodyHash"] == whole:
             return (f"this exact email already went at {r.get('ts')} to {', '.join(r.get('to') or [])} "
-                    f"(subject \"{r.get('subject') or 'no subject recorded'}\"). It is never sent twice, under "
-                    "any subject. Do not put it back to Kevin")
-    newest = max(to_them, key=lambda r: str(r.get("ts") or "")) if to_them else None
-    newest_minute = _minute_utc(newest.get("ts")) if newest else None
+                    f"(subject \"{r.get('subject') or 'no subject recorded'}\"). If nothing new is needed, record "
+                    "that it already went and close the card. If it must go again, the email has to say in its own "
+                    "words what is different (one line, for example that the right attachment is now enclosed) and "
+                    f"the card must carry this line, so Kevin approves it knowing: {FOLLOW_UP_HEADER}: {newest_minute}. "
+                    "Never change the subject to get past this")
     # 2. A DECLARED FOLLOW-UP (1 Dec 2026): Kevin approved a card that named the newest send to these
     # people, so he knew the first one went. The time must be that send's, to the minute, in UTC.
     declared = mail.get("followUpTo")
