@@ -288,17 +288,38 @@ t = tl.adverts_task("Haverhill", tl.by_town(o)["Haverhill"], DAY)
 blocks = t["description"].split("\\n\\n")
 out["facebook"] = [b for b in blocks if b.startswith("Facebook")][0]
 out["spareroom"] = [b for b in blocks if b.startswith("SpareRoom")][0]
+out["openrent"] = [b for b in blocks if b.startswith("OpenRent")][0]
+out["copies"] = [b for b in blocks if "\\nText: " in b]
+out["titles"] = [b.split("\\nTitle: ")[1].split("\\n")[0] for b in blocks if b.startswith(("SpareRoom", "OpenRent", "DSS Move"))]
 out["all"] = t["description"]
+tl.ROOM_RENTS = {"Haverhill": "750.00"}
+out["whole"] = [b for b in tl.adverts_task("Haverhill", tl.by_town(o)["Haverhill"], DAY)["description"].split("\\n\\n") if b.startswith("SpareRoom")][0]
 `);
   it('the Facebook version carries no age preference (Meta Commerce Policy)', () => {
     expect(r.facebook).not.toMatch(/35/);
-    expect(r.facebook).toMatch(/Universal Credit welcome/);
+    expect(r.facebook).toMatch(/suitable for a Universal Credit tenant/);
   });
   it('other sites say 35+ positively, and nothing says "no children" (Renters\' Rights Act s.33)', () => {
     expect(r.spareroom).toMatch(/aged 35/);
     expect(r.all).not.toMatch(/children/i);
-    expect(r.all).toMatch(/https:\/\/www\.agilelets\.co\.uk\/s\b/);
+    expect(r.all).toMatch(/https:\/\/www\.agilelets\.co\.uk/);
     expect(r.all).not.toMatch(/airtable\.com/);
+  });
+  it('every advert says the room suits a Universal Credit tenant (Kevin, 1 Dec 2026)', () => {
+    expect(r.copies.length).toBe(6);
+    for (const c of r.copies) expect(c.split('Text: ')[1]).toMatch(/suitable for a Universal Credit tenant/);
+  });
+  it('SpareRoom and OpenRent ban links in the text, so people message and Roy answers with the form', () => {
+    for (const b of [r.spareroom, r.openrent]) {
+      expect(b.split('Text: ')[1]).not.toMatch(/https?:|07\d{3}/);
+      expect(b.split('Text: ')[1]).toMatch(/send a message.*Roy from Agile Lets replies with a two-minute form/);
+    }
+    for (const title of r.titles) expect(title.length).toBeLessThanOrEqual(50);
+  });
+  it("SpareRoom's whole-pound rent box is never below the exact rent (Renters' Rights Act s.56)", () => {
+    expect(r.spareroom).toMatch(/put £898,/);
+    expect(r.spareroom).toMatch(/The rent is £897\.52 a month.*the price box says £898\./);
+    expect(r.whole).toMatch(/put £750,/);
   });
 });
 
@@ -1077,6 +1098,27 @@ w["advertChecks"] = {"https://www.spareroom.co.uk/1": False, "https://www.openre
 out["gone"] = next(x for x in tl.monitor(w, DAY, o, [])["steps"] if x["key"] == "adverts")
 fw = FakeWriter(); tl.run(w, DAY, fw, replies=lambda: [])
 out["royKinds"] = [t["kind"] for t in fw.roy]
+SR, OR_ = "https://www.spareroom.co.uk/1", "https://www.openrent.co.uk/2"
+def ads(notes, checks):
+    w["tasks"] = [task("TENANT ADVERTS: Haverhill posted 1 Sep 2026", status="Upcoming", notes=notes)]
+    w["advertChecks"] = checks
+    return next(x for x in tl.monitor(w, DAY, o, [])["steps"] if x["key"] == "adverts")
+d = lambda n: (DAY + timedelta(days=n)).isoformat()
+line = lambda until: f"ADVERT LIVE: SpareRoom {SR} FROM {d(-3)} UNTIL {until}"
+out["far"] = ads(line(d(5)), {SR: True})
+out["soon"] = ads(line(d(4)), {SR: True})
+out["ended"] = ads(line(d(-1)) + f"\\nADVERT LIVE: OpenRent {OR_}", {SR: None, OR_: True})
+out["renewed"] = ads(line(d(1)) + "\\n" + line(d(29)), {SR: True})
+out["allGone"] = ads(line(d(-1)), {SR: True})
+out["bothDown"] = ads(line(d(5)) + f"\\nADVERT LIVE: OpenRent {OR_}", {SR: False, OR_: False})
+out["dssMove"] = tl.ADVERT_RE.findall("ADVERT LIVE: DSS Move https://www.dssmove.co.uk/property/1")
+out["days"] = [tl.fmt_day(DAY + timedelta(days=n)) for n in (4, -1, -3)]
+out["pages"] = [tl.advert_text_up(x) for x in (
+    "Double room Haverhill Available",
+    "Room to Rent in Haverhill The advertiser is not currently accepting applications",
+    "Haverhill Let Agreed - This property is no longer available for rent",
+    "Your property is no longer available on OpenRent 13 Fennick Way, Haverhill",
+    "Room in Ely")]
 `);
   it('rooms open and no advert recorded is red', () => {
     expect(r.none.state).toBe('fail');
@@ -1087,6 +1129,26 @@ out["royKinds"] = [t["kind"] for t in fw.roy]
     expect(r.live.note).toBe('Live since 25 Sep 2026: SpareRoom, OpenRent');
     expect(r.gone.state).toBe('warn');
     expect(r.gone.note).toBe('Gone: SpareRoom (https://www.spareroom.co.uk/1); Could not check: OpenRent');
+  });
+  it('a page that says it was taken down is gone, although it opens and names the town (1 Dec 2026)', () => {
+    expect(r.pages).toEqual([true, false, false, false, false]);
+  });
+  it("an advert with a last day is asked for before it ends, and is gone after it, whatever its page says", () => {
+    expect(r.far.state).toBe('ok');
+    expect(r.far.note).toBe(`Live since ${r.days[2]}: SpareRoom`);
+    expect(r.soon.state).toBe('warn');
+    expect(r.soon.note).toBe(`Renew free: SpareRoom by ${r.days[0]}`);
+    expect(r.ended.state).toBe('warn');
+    expect(r.ended.note).toBe(`Gone: SpareRoom (https://www.spareroom.co.uk/1, ended ${r.days[1]})`);
+    expect(r.renewed.state).toBe('ok');
+  });
+  it('rooms free and every advert gone is red, the same as none posted', () => {
+    expect(r.allGone.state).toBe('fail');
+    expect(r.allGone.note).toMatch(/^No advert is live while rooms need tenants; Gone: SpareRoom/);
+    expect(r.bothDown.state).toBe('fail');
+  });
+  it('a site name of two words is read', () => {
+    expect(r.dssMove).toEqual([['DSS Move', 'https://www.dssmove.co.uk/property/1', '', '']]);
   });
   it('Roy is never handed adverts', () => {
     expect(r.royKinds).not.toContain('adverts');
