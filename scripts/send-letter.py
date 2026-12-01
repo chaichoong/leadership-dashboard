@@ -509,13 +509,24 @@ def reattached_after_approval(notes, basename, approved_at):
     return False
 
 
+# The dashboard uploads Kevin's own files and THEN writes his approval, a moment
+# apart, and the two clocks differ: Airtable stamps the file change in whole
+# seconds, his browser stamps the approval in milliseconds. On a real card the
+# file reads 21:43:30.000 and the approval 21:43:30.653. A file change this
+# close after the approval is his own upload, not a swap: no agent acts within
+# seconds of an approval (the hand-back poll runs every 30 minutes).
+APPROVAL_UPLOAD_GRACE_S = 10
+
+
 def _utc(stamp):
-    """An Airtable ISO time as an aware datetime, or None when it will not parse."""
-    try:
-        return datetime.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S").replace(
-            tzinfo=timezone.utc)
-    except ValueError:
-        return None
+    """An Airtable ISO time as an aware datetime (milliseconds kept), or None."""
+    text = str(stamp or "").strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
 
 
 def card_files_changed_problem(fields, approved_at):
@@ -526,8 +537,13 @@ def card_files_changed_problem(fields, approved_at):
     agent's tool leaves no note, and still moves this time. A card that carries
     a file always has a time here (read 1 Dec 2026: 1,458 of 1,458), so a blank
     one means the field is gone or unreadable and is a refusal, never a pass.
-    The dashboard uploads Kevin's own files BEFORE it writes his approval time,
-    so a file he adds while approving sits before it and does not trip this."""
+
+    THE LIMIT, on purpose: the time covers every file on the card, and Airtable
+    keeps no time per file. So a different file added to a letter card after
+    the approval also refuses the letter. That is one more card for Kevin, and
+    it is the honest answer, because nothing then proves which file changed.
+    Of the 18 posted letters that carry a file, none had any file change after
+    the approval."""
     changed_raw = fields.get(AF["cardFileChanged"])
     if not changed_raw:
         return ("Airtable does not say when the card's files last changed (the 'Card File "
@@ -537,10 +553,11 @@ def card_files_changed_problem(fields, approved_at):
     if changed is None or approved is None:
         return ("the time the card's files last changed, or the approval time, could not be "
                 "read, so a swap after Kevin's approval cannot be ruled out")
-    if changed >= approved:
-        return ("the files on the card changed at or after Kevin's approval (Airtable's own "
+    if (changed - approved).total_seconds() > APPROVAL_UPLOAD_GRACE_S:
+        return ("a file on the card was added or changed after Kevin's approval (Airtable's own "
                 f"record: files {str(changed_raw)[:19]}Z, approval {str(approved_at)[:19]}Z), "
-                "so the copy on the card is not proven to be the one he read")
+                "and Airtable does not say which file, so the copy on the card is not proven "
+                "to be the one he read")
     return ""
 
 

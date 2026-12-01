@@ -195,19 +195,35 @@ describe('send-letter: only the letter Kevin approved is posted', () => {
   it('a file swapped on the card after the approval is refused even when no note says so', () => {
     // The gap this closes: the notes are clean (nobody wrote ATTACHED), the
     // file on the card matches the one being posted, and Airtable's own clock
-    // says the card's files changed 20 minutes after he approved.
+    // says the card's files changed 20 minutes after he approved (17:47:34).
     const r = drive({ posted: 'same', fileChanged: '2026-11-24T18:07:11.000Z' });
     expect(r.posted).toBe(false);
     expect(r.exit).not.toBe(0);
-    expect(r.message).toMatch(/files on the card changed at or after Kevin's approval/);
-    // The same second as the approval is not "before": refused.
-    const same = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:34.000Z' });
-    expect(same.posted).toBe(false);
+    expect(r.message).toMatch(/added or changed after Kevin's approval/);
+    // Just past the grace for his own upload: still refused.
+    const late = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:46.000Z' });
+    expect(late.posted).toBe(false);
     // Control, shaped on a real letter: files changed 2 minutes 21 seconds
     // before the approval. That is the normal case and it posts.
     const ok = drive({ posted: 'same', fileChanged: '2026-11-24T17:45:13.000Z' });
     expect(ok.exit, ok.message).toBe(0);
     expect(ok.posted).toBe(true);
+  });
+
+  it('a file Kevin adds while approving does not get his letter refused', () => {
+    // Shaped on a real card: the dashboard uploads his file, then writes the
+    // approval. Airtable stamps the file in whole seconds (…34.000Z) and his
+    // browser stamps the approval in milliseconds (…34.660Z): the same second.
+    const same = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:34.000Z' });
+    expect(same.exit, same.message).toBe(0);
+    expect(same.posted).toBe(true);
+    // His device clock a few seconds behind Airtable's: the upload reads as
+    // just after the approval. Still his own upload.
+    const slow = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:40.000Z' });
+    expect(slow.exit, slow.message).toBe(0);
+    // An approval time with no milliseconds parses too.
+    const plain = drive({ posted: 'same', approvedAt: '2026-11-24T17:47:34Z', fileChanged: '2026-11-24T17:40:00.000Z' });
+    expect(plain.exit, plain.message).toBe(0);
   });
 
   it('no file-changed time from Airtable is a refusal, never a pass', () => {
