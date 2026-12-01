@@ -97,4 +97,19 @@ print(json.dumps({"why": why, "marked": marked, "list": open(${JSON.stringify(li
     expect(out.marked['2212'].redo_blocked).toBeNull();                // never the fixer's wall
     expect(out.why).toMatch(/Nothing is published while it waits/);
   });
+  it('parks the receipt, so the resubmit door does not promise the clip or ask again', () => {
+    const box = mkdtempSync(join(tmpdir(), 'ce-receipt-'));
+    const receipt = join(box, '2212.md');
+    writeFileSync(receipt, 'the Learnings clip is back');
+    const out = JSON.parse(py(`import json, os, render
+marked = {}
+def mark(day, **kw): marked[str(day)] = kw
+render.ask_kevin_no_learnings(2212, {"synced": "x", "task": "recFixture0000001"}, "no Learnings line",
+                              path=${JSON.stringify(join(box, 'no-such-list.txt'))},
+                              receipt=${JSON.stringify(receipt)}, mark=mark)
+print(json.dumps({"left": sorted(os.listdir(${JSON.stringify(box)})), "marked": sorted(marked)}))`));
+    expect(out.left).toHaveLength(1);
+    expect(out.left[0]).toMatch(/^2212\.md\.asked-\d{8}-\d{6}$/);   // parked, as block_sent_back parks it
+    expect(out.marked).toEqual(['2212']);
+  });
 });

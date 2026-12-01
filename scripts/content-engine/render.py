@@ -2115,7 +2115,7 @@ def lfmd_candidate_anywhere(day, srt=None, root=None):
                    "(%s) and nothing in the episode could be the spoken line" % (len(segments), os.path.basename(path)))
 
 
-def ask_kevin_no_learnings(day, card, where, path=None, mark=None, drop=None):
+def ask_kevin_no_learnings(day, card, where, path=None, receipt=None, mark=None, drop=None, now=None):
     """Put the day back to Kevin as a question instead of blocking it for the fixer: his note asks for a
     Learnings section this recording does not contain, so neither the finder nor a person can cut one.
 
@@ -2124,13 +2124,17 @@ def ask_kevin_no_learnings(day, card, where, path=None, mark=None, drop=None):
     `why`). Nothing is published and no verdict is touched: his two answers are to name the window himself
     (`<day>@start-end` on the rebuild list) or to let the episode go out with no Learnings clip."""
     import approval
-    mark, drop = mark or approval.mark, drop or _drop_day
+    mark, drop, now = mark or approval.mark, drop or _drop_day, now or dt.datetime.now()
     why = ("episode %d has no Learnings from my diary section to cut: %s. This is a question for you, not a fix: "
            "either give the window yourself (put `%d@start-end` on the Learnings rebuild list) or let the episode "
            "publish with no Learnings clip. Nothing is published while it waits." % (day, where, day))
     drop(path or REDO_LFMD_FILE, day)
+    # A receipt promising the clip is parked, exactly as block_sent_back parks it: left in place it would tell
+    # him on the next sync that the clip is back, and the next run would ask the same question again.
+    if receipt and os.path.exists(receipt):
+        os.replace(receipt, receipt + ".asked-" + now.strftime("%Y%m%d-%H%M%S"))
     mark(day, redo_not_queued={"for": (card or {}).get("synced"),
-                               "at": dt.datetime.now().isoformat(timespec="seconds"), "why": why[:400]},
+                               "at": now.isoformat(timespec="seconds"), "why": why[:400]},
          redo_blocked=None)
     print("redo: episode %d: no Learnings section exists in the recording; asked Kevin instead of the fixer lane" % day)
     return why
@@ -2372,7 +2376,12 @@ def resubmit_ready(root=None):
         try:
             missing = learnings_missing(day, ledger, text)
             if missing:
-                # the receipt would tell him the clip is back when the finder found none: the fixer lane takes it (7 Oct 2026)
+                # the receipt would tell him the clip is back when the finder found none: the fixer lane takes it
+                # (7 Oct 2026) — unless the episode holds no Learnings line anywhere, which is the same unclearable
+                # wall redo_requested used to write, from the other door (findings 826 and 1509, 1 Dec 2026).
+                found, where = lfmd_candidate_anywhere(day)
+                if found is False:
+                    ask_kevin_no_learnings(day, card, "%s; %s" % (missing, where), receipt=path); continue
                 block_sent_back(day, card, missing, receipt=path, code=finder_code()); continue
             w = _episode_window(day, ledger)
             if not clear_block(day, card, "the re-render of episode %d found its Learnings section%s (render ledger), so the clip "
