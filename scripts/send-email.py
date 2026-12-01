@@ -96,6 +96,7 @@ from adobe_audit import audit_problem  # noqa: E402
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
     TRIAL_STAMP,
+    FOLLOW_UP_HEADER,
     EmailFormatError,
     parse_output as parse_email_output,
     parse_text,
@@ -431,6 +432,16 @@ def second_send_problem(task_id, mail):
                     f"people went at {newest_minute} (UTC, {', '.join(newest.get('to') or [])}, "
                     f"\"{newest.get('subject') or 'no subject recorded'}\"). Kevin must approve a card that names "
                     "that send, so he knows it went")
+        # The line counts only if it was on the card WHEN Kevin approved (1 Dec 2026): a card written after
+        # Approved At is not the card he approved, whatever it says now.
+        try:
+            changed = card_changed_since_approval(task_id)
+        except (RuntimeError, ValueError, SystemExit) as exc:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but it could not be proved the line was on the "
+                    f"card when Kevin approved it ({exc}). Nothing was sent; try again later")
+        if changed:
+            return (f"the card says {FOLLOW_UP_HEADER}: {declared}, but the card text changed after Kevin approved "
+                    "it, so he did not approve these words. The card must be submitted again for his approval")
         return ""
     # 3. Otherwise the subject rule, unchanged.
     for r in rows:
@@ -501,43 +512,31 @@ def parse_output(output, task_id):
     Strict on purpose. A malformed block is a refusal, never a guess, because
     guessing here means guessing a recipient.
     """
-    output, follow_up = take_follow_up_line(output, task_id)
     try:
         # The TEXT lines first (review, 4 Oct 2026): an edit after approval could move them below the
         # headers, and they would go out in the tenant's email with the number in it.
         parse_text(output)
-        parsed = parse_email_output(output)
+        # A FOLLOW-UP TO line above the headers comes back as "followUpTo", never in the email (1 Dec 2026).
+        return parse_email_output(output)
     except EmailFormatError as exc:
         sys.exit(f"ERROR: task {task_id} {exc} "
                  "See the format in this script's docstring.")
-    parsed["followUpTo"] = follow_up
-    return parsed
 
 
-# A DECLARED FOLLOW-UP (1 Dec 2026). A second email to the same people on one task goes only when Kevin
-# approved a card that told him the first one went: one line ABOVE the `---`, "FOLLOW-UP TO: <time>",
-# naming the newest earlier send on the task to these people, as the ledger stamps it (UTC, to the
-# minute). The line is Kevin's, never the recipient's, so it is taken out here before the email is parsed.
-FOLLOW_UP_HEADER = "FOLLOW-UP TO"
-FOLLOW_UP_LINE_RE = re.compile(r"^[ \t]*FOLLOW-UP TO[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
-
-
-def take_follow_up_line(output, task_id):
-    """(output without the FOLLOW-UP TO line, the line's value or None). A line below the `---` would be
-    in the email the recipient reads, and two lines are ambiguous: both are refused, never guessed."""
-    text = str(output or "").replace("\r\n", "\n").replace("\r", "\n")
-    found = list(FOLLOW_UP_LINE_RE.finditer(text))
-    if not found:
-        return output, None
-    if len(found) > 1:
-        sys.exit(f"REFUSED: task {task_id}: the card carries {len(found)} {FOLLOW_UP_HEADER} lines; "
-                 "a card declares one follow-up, to the newest send.")
-    sep = re.search(r"^---[ \t]*$", text, re.M)
-    m = found[0]
-    if not sep or m.start() > sep.start():
-        sys.exit(f"REFUSED: task {task_id}: the {FOLLOW_UP_HEADER} line sits inside the email, where the "
-                 "recipient would read it. It goes above the `---` line, beside the headers.")
-    return text[:m.start()] + text[m.end() + 1:], m.group(1)
+def card_changed_since_approval(task_id):
+    """True when the Agent Output was written after Approved At: the card being sent is not the card
+    Kevin approved. The same two reads as agent-dispatch.py approved_text_changed(), each the other's
+    control (exactly one must match), done here with this script's own paginated reader because
+    send-email.py does not import agent-dispatch.py. Raises when Airtable cannot tell."""
+    if not re.fullmatch(r"rec[A-Za-z0-9]{14}", task_id or ""):
+        raise ValueError(f"not a record id: {task_id!r}")
+    test = "IS_AFTER(LAST_MODIFIED_TIME({Agent Output}), {Approved At})"
+    after = _all_rows(TASKS, {"filterByFormula": f"AND(RECORD_ID()='{task_id}', {test})", "fields[]": [AF["name"]]})
+    before = _all_rows(TASKS, {"filterByFormula": f"AND(RECORD_ID()='{task_id}', NOT({test}))", "fields[]": [AF["name"]]})
+    if len(after) + len(before) != 1:
+        raise RuntimeError(f"could not tell when {task_id}'s card text last changed "
+                           f"({len(after)} + {len(before)} matches, expected exactly 1)")
+    return bool(after)
 
 
 def _minute_utc(value):

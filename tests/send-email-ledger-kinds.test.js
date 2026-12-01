@@ -52,7 +52,18 @@ def fake_worker(url, payload=None):
         sys.exit(a["failWith"])
     return {"id": "msg-%d" % len(calls)}
 m.worker_call = fake_worker
-m.api = lambda method, url, payload=None: {}
+import urllib.parse
+def fake_api(method, url, payload=None):
+    u = urllib.parse.unquote_plus(url)
+    if "LAST_MODIFIED_TIME({Agent Output})" in u:
+        # The two reads of card_changed_since_approval: exactly one matches, as Airtable answers.
+        if a.get("cardUnknown"):
+            return {"records": []}
+        res.setdefault("cardReads", []).append(u.split("filterByFormula=")[1].split("&")[0])
+        hit = bool(a.get("cardChanged")) != ("NOT(IS_AFTER" in u)
+        return {"records": [{"id": "recKho3l7jJKk9T0t"}] if hit else []}
+    return {}
+m.api = fake_api
 def fake_search(q, account):
     searches.append([q, account])
     if "newer_than:30d" in q:
@@ -317,6 +328,41 @@ describe('a second email to the same people goes only on a card that says the fi
     expect(a.message).toMatch(/sits inside the email/);
     const twice = declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY));
     expect(run({ cmd: 'send', rows, output: twice, approvedAt: LATER }).calls).toHaveLength(0);
+  });
+
+  it('the line counts only if it was on the card when Kevin approved: a card written since is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const changed = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardChanged: true });
+    expect(changed.calls).toHaveLength(0);
+    expect(changed.message).toMatch(/card text changed after Kevin approved it.*must be submitted again/s);
+    const same = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardChanged: false });
+    expect(same.calls).toHaveLength(1);
+    // Both reads ran, each the other's control, on this task's Agent Output against Approved At.
+    expect(same.cardReads).toHaveLength(2);
+    expect(same.cardReads[0]).toContain("RECORD_ID()='recKho3l7jJKk9T0t'");
+    const unknown = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardUnknown: true });
+    expect(unknown.calls).toHaveLength(0);
+    expect(unknown.message).toMatch(/could not be proved the line was on the card/);
+  });
+
+  it('the shared parser (the submit gate\'s too) takes one line above the headers, keeps it out of the email, refuses the rest', () => {
+    const SHARED = JSON.stringify(path.join(root, 'scripts'));
+    const parse = (output) => JSON.parse(execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, ${SHARED})
+import agent_email_format as f
+try:
+    print(json.dumps({"ok": f.parse_output(sys.stdin.read())}))
+except f.EmailFormatError as e:
+    print(json.dumps({"error": str(e)}))
+`], { input: output, encoding: 'utf8' }));
+    const ok = parse(declare('2026-11-20T18:03Z', REPLY)).ok;
+    expect(ok.followUpTo).toBe('2026-11-20T18:03Z');
+    expect(ok.subject).toBe('Re: Flats 1 and 2, 9 Example Street');
+    expect(ok.body).not.toMatch(/FOLLOW-UP/);
+    expect(parse(REPLY).ok.followUpTo).toBeNull();
+    expect(parse(declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY))).error).toMatch(/2 FOLLOW-UP TO lines/);
+    expect(parse(REPLY.replace('Hello Sam,', 'Hello Sam,\nFOLLOW-UP TO: 2026-11-20T18:03Z')).error).toMatch(/sits inside the email/);
   });
 
   it('nothing approved since the last send still refuses, line or not', () => {
