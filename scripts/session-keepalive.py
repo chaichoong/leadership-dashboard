@@ -689,7 +689,7 @@ def cmd_run(dry_run=False):
     errors = [e for e in events if e.get("cmd") == "store-error"]
     faults += errors if len(errors) >= STORE_ERRORS else []
     report["massLoss"], report["storeFaults"] = lost, [
-        {k: e.get(k) for k in ("at", "cmd", "profile", "why", "restored", "rows", "left", "spareAt") if e.get(k) is not None}
+        {k: e.get(k) for k in ("at", "cmd", "profile", "why", "restored", "sites", "gone", "spareAt") if e.get(k) is not None}
         for e in faults[-20:]]
     # A dry run leaves the last real report where it is: the next real run is compared with that one,
     # or a loss a dry run had already seen would be compared with itself and never told.

@@ -1279,7 +1279,7 @@ function signedInProof(entry, text) {
 // nothing: with no control on file it behaves as it always did. An empty browser that met an error, a
 // bot check or no answer saw nothing to compare with, so it is not kept and proves nothing.
 const CONTROL_DAYS = 14;
-const CONTROL_MS = 60000;
+const CONTROL_MS = Number(process.env.AGENT_BROWSER_CONTROL_MS) || 60000;      // env: tests only
 const CONTROL_WHY = 'an empty browser reads this page as signed in too, so the check proves nothing';
 function controlsFile() { return path.join(PROFILE_ROOT, 'controls.json'); }
 function controlSig(entry, start) {
@@ -1303,7 +1303,8 @@ function runControl(site, entry, start) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'od-control-'));
   try {
     const r = spawnSync(process.execPath, [__filename, 'session', '--site', site, '--url', start], {
-      encoding: 'utf8', timeout: CONTROL_MS,
+      // SIGKILL: a child asked politely mid-check swallowed it and waited for ever (312 s, review 1 Dec 2026).
+      encoding: 'utf8', timeout: CONTROL_MS, killSignal: 'SIGKILL',
       env: Object.assign({}, process.env, { AGENT_BROWSER_PROFILE_ROOT: root, AGENT_BROWSER_SITES_FILE: SITES_FILE,
         AGENT_BROWSER_LEDGER: path.join(root, 'ledger.jsonl'), AGENT_BROWSER_CONTROL: '1' }) });
     if (r.status !== 0) return { error: (r.stderr || String(r.error || 'the control did not run')).trim().slice(-200) };
@@ -1314,7 +1315,8 @@ function runControl(site, entry, start) {
   } catch (e) {
     return { error: String((e && e.message) || e).slice(0, 200) };
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    // Its Chrome may still be writing: that must not cost the verdict. The sweep above takes what is left.
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { console.error('WARNING: ' + root + ' was not removed: ' + e.message); }
   }
 }
 // Why a signed-in verdict proves nothing, or ''. `run` is null for a caller that may not wait.

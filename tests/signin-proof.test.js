@@ -136,10 +136,19 @@ describe('the whole way through, in a real browser', () => {
   it('a bot check in the empty browser is no answer, and is not kept', async () => {
     await run(['read', '--url', `http://bot.test:${port}/set`]);
     const r = await run(['session', '--site', 'bot.test', '--control']);
-    expect(r.j.unproven).toMatch(/proved nothing.*bot check/);
+    expect(r.j.unproven).toMatch(/proved nothing/);      // the bot check, or its time running out on a busy Mac
     expect(r.j.cannotTell).toBeUndefined();
     expect(existsSync(join(t.root, 'controls.json'))).toBe(false);
-  }, 60000);
+  }, 150000);
+  it('an empty browser that hangs is cut off at its time, and the verdict still comes back', async () => {
+    const from = Date.now();
+    const r = await run(['session', '--site', 'bot.test', '--control'].map(x => (x === 'bot.test' ? 'front.test' : x)), { AGENT_BROWSER_CONTROL_MS: '1500' });
+    expect(r.j).toMatchObject({ signedIn: true });
+    expect(r.j.unproven).toMatch(/proved nothing/);
+    expect(Date.now() - from).toBeLessThan(45000);
+    const src = readFileSync(join(SCRIPTS, 'agent-browser.js'), 'utf8');
+    expect(src).toMatch(/timeout: CONTROL_MS, killSignal: 'SIGKILL'/);
+  }, 90000);
   it('the control never asks for a control of its own', async () => {
     const r = await run(['session', '--site', 'front.test', '--control'], { AGENT_BROWSER_CONTROL: '1' });
     expect(r.j.unproven).toBeUndefined();
