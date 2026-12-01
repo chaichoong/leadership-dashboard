@@ -24,8 +24,8 @@ function allowed(urls) {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-describe('the Xero entry covers every Xero host', () => {
-  it('allows the host this finding was filed on, the four that were listed, and the sign-in door', () => {
+describe('the Xero entry lists the host this finding was filed on', () => {
+  it('allows refund.xero.com, the four already listed, and the sign-in door', () => {
     const urls = [
       'https://refund.xero.com/charities',            // the read that was refused on 29 Nov 2026
       'https://go.xero.com/Settings/Subscription',
@@ -33,15 +33,20 @@ describe('the Xero entry covers every Xero host', () => {
       'https://central.xero.com/s/',
       'https://reporting.xero.com/!AbCdE/v1/Run/1000',
       'https://login.xero.com/identity/user/login',
-      'https://apps.xero.com/uk',                     // a host nobody has listed
-      'https://xero.com/',
     ];
     expect(allowed(urls)).toEqual(urls.map(() => true));
+  });
+
+  it('leaves the narrowness round 2 decided exactly as it was', () => {
+    // The bare domain stays off the list, and so does a Xero host nobody has reviewed. That is the point
+    // of finding 20261201-queue-fixer-1512, and it is Kevin's call, not a guard for the fixer to flip.
+    expect(allowed(['https://xero.com/', 'https://apps.xero.com/uk'])).toEqual([false, false]);
   });
 
   it('does not let a look-alike domain through', () => {
     expect(allowed(['https://xero.com.fixture-phish.test/login',
                     'https://notxero.com/',
-                    'https://fixture-xero.test/'])).toEqual([false, false, false]);
+                    'https://fixture-xero.test/',
+                    'https://go.xero.com.evil.example/Settings'])).toEqual([false, false, false, false]);
   });
 });
