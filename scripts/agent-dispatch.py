@@ -5071,7 +5071,7 @@ def build_queue(args=None):
     for t in combined:
         sent = must_land.get(t["id"])
         if isinstance(sent, dict) and t.get("outcome") not in APPROVED \
-                and not rest_answered_by_card(t.get("notes"), sent.get("at")):
+                and not landed_since(t, _utc(sent.get("at"))):
             t["mustLand"] = ("Sent back once: this run must land it (submit its prepared work as its card, "
                              "block with the named wall, or complete it). Landing nothing again puts it in "
                              "Kevin's queue as a card.")
@@ -14409,6 +14409,18 @@ MUST_LAND_LEDGER = "must-land.json"
 MUST_LAND_MARK = "MUST LAND"
 NO_DOOR_ASK = ("Two robot runs left this task with nothing landed. What they wrote and what they could not do "
                "are below: what should its agent do?")
+# A SEND-BACK HAS A CLOCK (review of PR 1051): a task sent back that no run touches again (its agent no
+# longer built, the worklist cap passing it over, a hold that expired) would sit in the ledger for ever.
+# The sweep on every verify (sweep_must_land) cards any entry older than MUST_LAND_HOURS with nothing
+# landed since, and clears every entry whose task has landed by any route.
+MUST_LAND_HOURS = 48
+NO_DOOR_SWEPT_ASK = ("A robot left this task with nothing landed, and no run landed anything on it in the 48 hours "
+                     "after it was sent back. What it wrote and what it could not do are below: what should its "
+                     "agent do?")
+# The stamped Notes lines that mean something LANDED on a task: a card, a filing, a wall, a carry-out.
+LANDED_LINE_RE = re.compile(
+    r"^\[(?P<day>\d{1,2} \w{3} \d{4}) (?P<time>\d{2}:\d{2}) — [^\]\n]*\]\s*(?:SUBMITTED\b|FILED\b|BLOCKER OPEN\b"
+    r"|BLOCKER CLEARED\b|CARRIED OUT\b|HANDLED WITHOUT YOU\b|Escalated to Kevin\b)", re.M)
 
 
 def capacity_refusal(text):
@@ -14702,7 +14714,7 @@ def _in_process(fn, args):
     return json.loads(lines[-1]) if lines else {}
 
 
-def no_door_brief(t, tf, said, why, stamp, first=None, prepared=""):
+def no_door_brief(t, tf, said, why, stamp, first=None, prepared="", swept=False):
     """The decision brief for a task two runs left with nothing landed and no door: the task's name, what
     each robot wrote (its own words, and the work it prepared, if any) and what it could not do. `first`
     is the must-land ledger entry of the run that was sent back ({"at", "said", "why"}), `prepared` the
@@ -14715,11 +14727,17 @@ def no_door_brief(t, tf, said, why, stamp, first=None, prepared=""):
     sent = sent.astimezone(LONDON).strftime("%d %b %Y %H:%M") if sent else "an earlier run"
     wrote = [f"- First run ({sent}): " + (f"\"{_flat(first_said)}\"" if first_said else "it recorded no words."),
              f"- Second run ({stamp}): " + (f"\"{_flat(said)}\"" if str(said or "").strip() else "it recorded no words.")]
+    if swept:
+        wrote[1] = (f"- No second run happened: nothing landed on it in the {MUST_LAND_HOURS} hours after it was sent "
+                    f"back, and no run worked it (checked {stamp}).")
     parts = [
         f"WHAT THIS IS: the task \"{name}\", which a robot was working." + (f" Its description: {desc}" if desc else ""),
         f"WHAT HAS HAPPENED: a robot run left this task with nothing landed and no door, so on {sent} it was "
         "sent back to its agent once, told to land one of three: submit its prepared work as a card, record "
-        f"the wall that stops it with `block`, or close it. The next run, on {stamp}, landed none of them either. "
+        f"the wall that stops it with `block`, or close it. "
+        + (f"No run worked it again in the {MUST_LAND_HOURS} hours since, so nothing landed. " if swept else
+           f"The next run, on {stamp}, landed none of them either. ")
+        + 
         "Kevin, 1 Dec 2026: no more 'shall I?' cards, so this card carries what the robots wrote and what they "
         "could not do.",
         "WHAT THE ROBOTS WROTE:\n" + "\n".join(wrote),
@@ -14786,7 +14804,7 @@ def no_card_owner_problem(t, owed):
     return ""
 
 
-def card_no_door(rec, said, why, rundir, tier1=False, first=None):
+def card_no_door(rec, said, why, rundir, tier1=False, first=None, swept=False):
     """Put a task two runs left with nothing landed and no door in Kevin's queue as a decision card that
     carries what the robots wrote and what they could not do. `first` is its must-land ledger entry.
     Returns what was made; raises when no card could be made."""
@@ -14811,9 +14829,9 @@ def card_no_door(rec, said, why, rundir, tier1=False, first=None):
 
     def escalate(work):
         with open(path, "w") as fh:
-            fh.write(no_door_brief(t, tf, said, why, stamp, first, work))
+            fh.write(no_door_brief(t, tf, said, why, stamp, first, work, swept))
         return _in_process(cmd_escalate, argparse.Namespace(
-            task=t["id"], reason=NO_DOOR_ASK, brief_file=path, tier1=bool(tier1), email=None, ref=None,
+            task=t["id"], reason=NO_DOOR_SWEPT_ASK if swept else NO_DOOR_ASK, brief_file=path, tier1=bool(tier1), email=None, ref=None,
             property=None, no_gmail=False,
             plain_task="Two robot runs could not finish this task. Their words and what stopped them are on the card.",
             plain_approve="Its agent finishes the job with the piece your note gives and brings you the finished card."))
@@ -14865,6 +14883,97 @@ def kevin_acted_after_read(t, read_at):
             "hand-back poll")
 
 
+def landed_since(t, since):
+    """What landed on the task at or after SINCE (aware datetime; minute precision), or ''. Read from the
+    task alone, so any route counts (a run, a hand session, Kevin): it is at Approval, closed, on an open
+    wall, carries a verdict stamped since, or carries a stamped card, filing, wall or carry-out line since."""
+    st = str(t.get("status") or "")
+    if st in ("Approval", "Completed", "Cancelled"):
+        return f"it is {st}"
+    if task_blocker(t.get("notes")):
+        return "it is on an open wall"
+    if not since:
+        return ""
+    floor = since.astimezone(LONDON).replace(second=0, microsecond=0)
+    verdict = _utc(t.get("approvedAt"))
+    if verdict and verdict >= floor:
+        return "Kevin gave a verdict on it since"
+    for mm in LANDED_LINE_RE.finditer(str(t.get("notes") or "")):
+        try:
+            at = datetime.strptime(f"{mm.group('day')} {mm.group('time')}", "%d %b %Y %H:%M").replace(tzinfo=LONDON)
+        except ValueError:
+            continue
+        if at >= floor:
+            return "a card, filing, wall or carry-out was stamped on it since"
+    return ""
+
+
+def sweep_must_land(skip=(), rundir="", now=None, notices=None):
+    """THE SEND-BACK'S CLOCK, run by every verify whatever that run touched (the hand-back poll's verify
+    every 30 minutes included). Every must-land entry is judged on its task's live listing: landed since
+    the send-back by any route, closed, or held by a person: the entry is cleared. Older than
+    MUST_LAND_HOURS with nothing landed: the one card, carrying the first run's words and the fact that no
+    second run happened, then the entry is cleared. Kevin's dated park holds it (judged again next sweep).
+    An entry whose time cannot be read is judged as old (a card, never silence). Returns (cleared, cards,
+    problems). SKIP: the tasks this run's own no-card check already settled."""
+    now = now or datetime.now(LONDON)
+    try:
+        led = load_must_land()
+    except RuntimeError as e:
+        return set(), [], [f"{e}: no send-back can be judged, so none is cleared or carded this run"]
+    ids = [i for i in led if i not in set(skip) and NO_CARD_REC_RE.fullmatch(str(i))]
+    bad = [i for i in led if not NO_CARD_REC_RE.fullmatch(str(i))]
+    problems = [f"the must-land ledger holds an entry that names no task ({str(i)[:40]}), so it cannot be judged"
+                for i in bad]
+    if not ids:
+        return set(), [], problems
+    try:
+        recs = _list_by_id(TASKS, ids, list(AF.values()) + [SOME_DAY_FIELD, LMT_DUE_FIELD])
+    except Exception as e:                                # noqa: BLE001 — said loudly, never a pass
+        return set(), [], problems + [f"the tasks sent back to land could not be read ({str(e)[:160]}), so "
+                                      f"none is judged: {', '.join(ids)}"]
+    clear, cards = set(), []
+    people = {h["rec"] for h in HUMANS.values()} | {KEVIN_REC_ID}
+    for tid in ids:
+        entry, rec = led.get(tid), recs.get(tid)
+        if rec is None:
+            clear.add(tid)
+            if notices is not None:
+                notices.append(f"{tid} was sent back to land but is no longer a task on the board; its entry is cleared")
+            continue
+        t = task_view(rec)
+        began = _utc(entry.get("at")) if isinstance(entry, dict) else None
+        landed = landed_since(t, began) if began else (
+            f"it is {t['status']}" if t.get("status") in ("Approval", "Completed", "Cancelled") else "")
+        if landed or any(i in people for i in t.get("teamMemberIds") or []):
+            clear.add(tid)
+            continue
+        if began and now - began < timedelta(hours=MUST_LAND_HOURS):
+            continue
+        if kevin_park(t, now.date(), rec.get("fields", {}) or {}, now):
+            continue
+        first = entry if isinstance(entry, dict) else {}
+        why = (str(first.get("why") or "") if began else
+               "its send-back's time could not be read, so it is judged as overdue") or "nothing on the board carries it"
+        try:
+            card_no_door(rec, None, why, rundir or STATE_DIR,
+                         tier_match(TIER1_PATTERNS, t.get("name"), t.get("description"), t.get("notes")),
+                         first, swept=True)
+        except Exception as e:                            # noqa: BLE001 — the run fails on it, loudly
+            problems.append(f"{tid} was sent back to land {MUST_LAND_HOURS}+ hours ago with nothing landed since, "
+                            f"and no card could be made for Kevin: {str(e)[:400]}")
+            continue
+        print(f"INFO: {tid} was sent back to land and nothing landed in {MUST_LAND_HOURS} hours; it is in "
+              "Kevin's queue now as a decision card", file=sys.stderr)
+        cards.append({"task": tid, "card": "decision", "swept": True})
+        clear.add(tid)
+    try:
+        _ledger_drop(must_land_path(), load_must_land, "must-land", clear)
+    except Exception as e:                                # noqa: BLE001
+        problems.append(f"the must-land entries of {', '.join(sorted(clear))} could not be cleared: {str(e)[:200]}")
+    return clear, cards, problems
+
+
 NO_CARD_LOCK_TRIES = 50       # 0.2 s apart: ten seconds for the ledger lock, then no pass (a card)
 
 
@@ -14885,7 +14994,7 @@ def _ledger_add(path, loader, name, task_id, entry):
         try:
             led = loader()
             if task_id in led:
-                raise RuntimeError(f"the {name} ledger already holds it")
+                return False          # another verify got there first (a race): the caller decides
             led[task_id] = entry
             fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=os.path.basename(path) + ".", suffix=".tmp")
             try:
@@ -14898,13 +15007,51 @@ def _ledger_add(path, loader, name, task_id, entry):
                 raise
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+    return True
+
+
+def _ledger_drop(path, loader, name, task_ids):
+    """Remove TASK_IDS from the JSON ledger at PATH, under the same lock and atomic rename as
+    _ledger_add. Returns the ids removed."""
+    task_ids = set(task_ids or ())
+    if not task_ids or not os.path.exists(path):
+        return set()
+    with open(path + ".lock", "a") as lock:
+        for _ in range(NO_CARD_LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError(f"the {name} ledger's lock stayed busy")
+        try:
+            led = loader()
+            gone = task_ids & set(led)
+            if not gone:
+                return set()
+            for i in gone:
+                led.pop(i, None)
+            fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=os.path.basename(path) + ".", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as fh:
+                    json.dump(led, fh, indent=1)
+                os.replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+            return gone
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def start_no_card_pass(task_id, door, listed_notes, now):
     """Start the task's one pass: the ledger entry first (the source of truth), then a Notes line for
     reading."""
-    _ledger_add(pass_ledger_path(), load_pass_ledger, "pass", task_id,
-                {"began": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "door": door[:300]})
+    if not _ledger_add(pass_ledger_path(), load_pass_ledger, "pass", task_id,
+                       {"began": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "door": door[:300]}):
+        raise RuntimeError("the ledger already holds a pass for it")
     append_note_checked(task_id, listed_notes, f"[{now.strftime('%d %b %Y %H:%M')} — agent-dispatch] {NO_CARD_PASS_MARK} "
                                                f"({NO_CARD_PASS_HOURS} hours, once): left with no card at a door, "
                                                f"{door}. Left with nothing landed again after the 48 hours, it goes "
@@ -14915,16 +15062,21 @@ def start_no_card_pass(task_id, door, listed_notes, now):
 def send_back_once(task_id, said, why, listed_notes, now, run):
     """Send a task a run left with nothing landed and no door back to its agent, once: the must-land
     ledger entry first (the source of truth, with the run that sent it back), then a Notes line the
-    next run reads. The task stays with its agent and in its lane, so the next run is handed it again."""
-    _ledger_add(must_land_path(), load_must_land, "must-land", task_id,
-                {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "run": run,
-                 "said": " ".join(str(said or "").split())[:600], "why": " ".join(str(why or "").split())[:400]})
+    next run reads. The task stays with its agent and in its lane, so the next run is handed it again.
+    Returns False, writing nothing, when another verify sent it back first (two verifies racing on one
+    task: not a failure)."""
+    if not _ledger_add(must_land_path(), load_must_land, "must-land", task_id,
+                       {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "run": run,
+                        "said": " ".join(str(said or "").split())[:600],
+                        "why": " ".join(str(why or "").split())[:400]}):
+        return False
     append_note_checked(task_id, listed_notes, f"[{now.strftime('%d %b %Y %H:%M')} — agent-dispatch] {MUST_LAND_MARK} "
                                                "(once): a run left this task with nothing landed and nothing lined up "
                                                "to pick it up. The next run on it must land one of three: submit the "
                                                "prepared work as its card, record the wall that stops it with block, "
                                                "or complete it. If that run lands nothing either, Kevin gets one card "
                                                "carrying what the robots wrote and what they could not do.")
+    return True
 
 
 def _retry_once(read):
@@ -15046,6 +15198,13 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
             doors.append({"task": tid, "door": door})
             continue
         first = sent_back.get(tid)
+        if isinstance(first, dict) and landed_since(t, _utc(first.get("at"))):
+            # It landed after that send-back (a card, a wall, a close, by any route): this miss is a first one.
+            try:
+                _ledger_drop(must_land_path(), load_must_land, "must-land", {tid})
+                first = None
+            except Exception as e:                        # noqa: BLE001 — kept: a card rather than silence
+                problems.append(f"{tid}'s old send-back could not be cleared: {str(e)[:160]}")
         # The send-back this very run made (a second verify of the same run) is not a second run.
         again = first is not None and not (run_key and str((first or {}).get("run") or "") == run_key)
         if dry_run:
@@ -15065,7 +15224,9 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
             continue
         if first is None:
             try:
-                send_back_once(tid, words, why, t["notes"], now, run_key)
+                if not send_back_once(tid, words, why, t["notes"], now, run_key):
+                    print(f"INFO: {tid} was sent back by another verify at the same moment; nothing more written",
+                          file=sys.stderr)
             except Exception as e:                        # noqa: BLE001 — said loudly, whichever half failed
                 try:
                     held = tid in load_must_land()
@@ -15176,6 +15337,11 @@ def cmd_verify(args):
         actions, dry_run, rundir, owed_new_work(queue, handback_only, owed_override), landed=landed,
         notices=no_card_notices, read_at=_utc((queue or {}).get("generatedAt")), handbacks=handed_back)
     problems += no_card_problems
+    # THE SEND-BACK'S CLOCK: every verify, whatever this run touched. The self-check writes nothing.
+    swept_cards = []
+    if not dry_run:
+        _cleared, swept_cards, swept_problems = sweep_must_land(skip=settled, rundir=rundir, notices=no_card_notices)
+        problems += swept_problems
     rested = []
     ledger = ledger_last_events() if failed else {}
     for a in failed:
@@ -15527,7 +15693,7 @@ def cmd_verify(args):
                       # Kevin's queue with none after a second run; and the hand-backs his verdict made.
                       "parkedWithDoor": [d for d in doors if not d.get("sentBack")],
                       "sentBackToLand": [d["task"] for d in doors if d.get("sentBack")],
-                      "cardedNoDoor": no_door_cards,
+                      "cardedNoDoor": no_door_cards + swept_cards,
                       "handBackOwed": handed_back,
                       **({"noCardNotices": no_card_notices} if no_card_notices else {}),
                       "dryRun": dry_run}))

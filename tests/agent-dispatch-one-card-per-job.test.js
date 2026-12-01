@@ -33,9 +33,11 @@ const NAME = 'INBOUND: council asks for the HMO licence renewal form at 9 Exampl
 // tasks: {id: {status, outcome, approvedAtH (hours from now), notes, teamMember}}
 // actions: the run report's actions. readAtH: the run's queue read, hours from now.
 // sentBack: the must-land ledger before this verify, {id: {atH, run}} ('same' = this run's own folder).
+// owed: the worklist ids (default every task); race: another verify sends the task back between this
+// verify's ledger read and its own write. A task's submittedH stamps a SUBMITTED line that many hours from now.
 function verify({ tasks, actions, readAtH = -0.5, sentBack = null, ledgerText = null, runs = 1, prepared = null,
-                  dryRun = false }) {
-  const cfg = { tasks, actions, readAtH, sentBack, ledgerText, runs, prepared, dryRun };
+                  dryRun = false, owed = null, race = false }) {
+  const cfg = { tasks, actions, readAtH, sentBack, ledgerText, runs, prepared, dryRun, owed, race };
   const script = `
 import importlib.util, json, os, re, io, sys, types, tempfile, contextlib
 from datetime import datetime, timedelta, timezone
@@ -51,24 +53,27 @@ m.NO_CARD_RETRY_PAUSE = 0
 rundir = os.path.join(tmp, 'run'); os.makedirs(rundir)
 if cfg["sentBack"] is not None:
     open(os.path.join(tmp, 'must-land.json'), 'w').write(json.dumps({tid: {
-        "at": iso(e["atH"]), "run": rundir if e["run"] == "same" else e["run"],
+        "at": e["atRaw"] if "atRaw" in e else iso(e["atH"]), "run": rundir if e["run"] == "same" else e["run"],
         "said": "first run: the council form needs the licence number, which is not on the task",
         "why": "it names no task by its id"} for tid, e in cfg["sentBack"].items()}))
 if cfg["ledgerText"] is not None:
     open(os.path.join(tmp, 'must-land.json'), 'w').write(cfg["ledgerText"])
 if cfg["prepared"]:
     open(os.path.join(rundir, ${JSON.stringify(T)} + '.md'), 'w').write(cfg["prepared"])
-report = {"startedAt": iso(cfg["readAtH"]), "queueCounts": {"worklist": len(cfg["tasks"]), "openTasksRead": 50},
+owed = cfg["owed"] if cfg["owed"] is not None else list(cfg["tasks"])
+report = {"startedAt": iso(cfg["readAtH"]), "queueCounts": {"worklist": len(owed), "openTasksRead": 50},
           "actions": cfg["actions"], "parkedFlags": [], "skippedTier2": [], "ceoReview": {"reviewed": 1}}
 open(os.path.join(rundir, 'report.json'), 'w').write(json.dumps(report))
 open(os.path.join(rundir, 'queue.json'), 'w').write(json.dumps({"generatedAt": iso(cfg["readAtH"]),
-    "worklist": [{"id": i, "kind": "new"} for i in cfg["tasks"]]}))
+    "worklist": [{"id": i, "kind": "new"} for i in owed]}))
 AF = m.AF
 store = {}
 for tid, t in cfg["tasks"].items():
     store[tid] = {AF["name"]: t.get("name", ${JSON.stringify(NAME)}), AF["description"]: "",
                   AF["status"]: t.get("status", "Today"), AF["dueDate"]: NOW.date().isoformat(),
-                  AF["notes"]: t.get("notes", ""), AF["teamMember"]: t.get("teamMember", [${JSON.stringify(AGENT)}]),
+                  AF["notes"]: t.get("notes", "") + (("\\n\\n[" + (NOW + timedelta(hours=t["submittedH"])).astimezone(m.LONDON)
+                      .strftime("%d %b %Y %H:%M") + " — agent-dispatch] SUBMITTED (round 1) as Admin with no new file")
+                      if t.get("submittedH") is not None else ""), AF["teamMember"]: t.get("teamMember", [${JSON.stringify(AGENT)}]),
                   AF["inboundTask"]: True, AF["agentOutput"]: t.get("agentOutput", ""),
                   AF["approvalOutcome"]: t.get("outcome"), AF["approvalFeedback"]: "",
                   AF["approvedAt"]: iso(t["approvedAtH"]) if t.get("approvedAtH") is not None else None,
@@ -85,6 +90,17 @@ def fake_patch(tid, fields):
     store.setdefault(tid, {}).update(fields)
     return {}
 m.get_task, m.query_records, m.patch_task = fake_get_task, fake_query_records, fake_patch
+if cfg["race"]:
+    # This verify reads the ledger empty; the other verify's entry is written before this one writes.
+    real_load, reads = m.load_must_land, [0]
+    def racing_load():
+        reads[0] += 1
+        if reads[0] == 1:
+            open(os.path.join(tmp, 'must-land.json'), 'w').write(json.dumps({tid: {"at": iso(0), "run": "/the/other/run",
+                "said": "", "why": ""} for tid in cfg["tasks"]}))
+            return {}
+        return real_load()
+    m.load_must_land = racing_load
 m.history = lambda **kw: {"terms": ["ref EXAMPLE"], "searched": ["tasks", "Gmail"], "notes": [], "entries": []}
 m.ledger_last_events = lambda: {}
 m.overdue_lessons = lambda: []
@@ -209,7 +225,9 @@ describe('R2: nothing landed and no door goes back to its agent once; only a lat
     const r = verify({ tasks: { [T]: {} }, actions: [NOTHING], ledgerText: '{not json' });
     expect(isAnyCard(r.final[T])).toBe(true);
     expect(r.err).toContain('WARNING: the must-land ledger cannot be read');
-    expect(r.out.noCardNotices.join(' ')).toContain('must-land ledger');
+    // and the sweep cannot judge any send-back, so the run fails loudly (an alarm, never silence)
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('no send-back can be judged');
   });
 
   it('the self-check names what the control will do and writes nothing', () => {
@@ -232,6 +250,78 @@ describe('R2: nothing landed and no door goes back to its agent once; only a lat
       actions: [{ task: T, kind: 'new', ok: false, error: "You've hit your weekly limit" }] });
     expect(paused.mustLand).toBeNull();
     expect(isAnyCard(paused.final[T])).toBe(false);
+  });
+});
+
+// Review of PR 1051: a send-back has a clock, is cleared when the task lands, and a race is not a failure.
+const OLD = { atH: -49, run: '/an/earlier/run' };
+describe('a send-back has a clock: every verify sweeps the must-land ledger, whatever the run touched', () => {
+  it('a 49-hour-old send-back on a task no run touched becomes the one card: the first run\'s words, and no second run', () => {
+    const r = verify({ tasks: { [T]: {} }, actions: [], owed: [], sentBack: { [T]: OLD } });
+    const out = r.final[T].agentOutput;
+    expect(isAnyCard(r.final[T])).toBe(true);
+    expect(out).toMatch(/^DECIDE: A robot left this task with nothing landed, and no run landed anything on it in the 48 hours/);
+    expect(out).toContain('first run: the council form needs the licence number');
+    expect(out).toContain('No second run happened');
+    expect(r.out.cardedNoDoor).toEqual([{ task: T, card: 'decision', swept: true }]);
+    expect(r.mustLand).toEqual({});           // cleared once carded
+  });
+
+  it('CONTROL: a 47-hour-old send-back is left alone: no card, the entry stays', () => {
+    const r = verify({ tasks: { [T]: {} }, actions: [], owed: [], sentBack: { [T]: { atH: -47, run: '/an/earlier/run' } } });
+    expect(isAnyCard(r.final[T])).toBe(false);
+    expect(r.writes).toEqual([]);
+    expect(Object.keys(r.mustLand)).toEqual([T]);
+  });
+
+  it('an entry whose time cannot be read is judged overdue: a card, never silence', () => {
+    const r = verify({ tasks: { [T]: {} }, actions: [], owed: [], sentBack: { [T]: { atRaw: 'not a time', run: '/x' } } });
+    expect(isAnyCard(r.final[T])).toBe(true);
+    expect(r.final[T].agentOutput).toContain("its send-back's time could not be read");
+    expect(r.mustLand).toEqual({});
+  });
+
+  it('a task a person holds, or a closed task, is never carded: its entry is cleared', () => {
+    const roy = verify({ tasks: { [T]: { teamMember: ['reclbdjfVev3bqNHS'] } }, actions: [], owed: [], sentBack: { [T]: OLD } });
+    expect(roy.writes).toEqual([]);
+    expect(roy.mustLand).toEqual({});
+    const done = verify({ tasks: { [T]: { status: 'Completed' } }, actions: [], owed: [], sentBack: { [T]: OLD } });
+    expect(done.writes).toEqual([]);
+    expect(done.mustLand).toEqual({});
+  });
+});
+
+describe('a send-back is cleared when the task lands, by any route', () => {
+  it('a task that landed (a card stamped after its send-back) has its entry cleared by the sweep, untouched by the run', () => {
+    const r = verify({ tasks: { [T]: { submittedH: -10 } }, actions: [], owed: [], sentBack: { [T]: { atH: -20, run: '/x' } } });
+    expect(r.writes).toEqual([]);
+    expect(r.mustLand).toEqual({});
+  });
+
+  it('weeks later a single miss is a FIRST send-back, never a card saying two runs in a row landed nothing', () => {
+    const r = verify({ tasks: { [T]: { submittedH: -400 } }, actions: [NOTHING],
+      sentBack: { [T]: { atH: -500, run: '/a/run/weeks/ago' } } });
+    expect(r.code).toBe(0);
+    expect(isAnyCard(r.final[T])).toBe(false);
+    expect(r.out.sentBackToLand).toEqual([T]);
+    expect(r.mustLand[T].run).toBe(r.rundir);          // a new entry, for this run
+    expect(r.final[T].notes).toContain('MUST LAND (once)');
+  });
+
+  it('CONTROL: with nothing landed since the send-back, a later miss is still the card', () => {
+    const r = verify({ tasks: { [T]: { submittedH: -30 } }, actions: [NOTHING], sentBack: { [T]: { atH: -20, run: '/x' } } });
+    expect(isAnyCard(r.final[T])).toBe(true);
+  });
+});
+
+describe('two verifies racing on one task', () => {
+  it('the other verify sent it back first: this one writes nothing more and does not fail the run', () => {
+    const r = verify({ tasks: { [T]: {} }, actions: [NOTHING], race: true });
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('was sent back by another verify at the same moment');
+    expect(r.writes).toEqual([]);
+    expect(r.out.sentBackToLand).toEqual([T]);
+    expect(r.mustLand[T].run).toBe('/the/other/run');
   });
 });
 

@@ -324,6 +324,9 @@ RETIRED = [
     (r"90%\+, 30 days", "2026-11-16",
      "the trust bar (20+ decisions, 90%+, clean last 10, rolling 30 days) must hold on every day of "
      "the last 90 days before any robot or category moves up a level"),
+    (r"(?i)should its agent finish it now", "2026-12-01",
+     "no 'shall I?' cards: a task with nothing landed goes back to its agent once to land it, and only a "
+     "second miss (or 48 hours with nothing landed) reaches Kevin, as one card carrying what the robots wrote"),
 ]
 
 # A line that is describing the old rule, not stating it.

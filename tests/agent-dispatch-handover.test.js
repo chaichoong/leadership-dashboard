@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
@@ -203,7 +204,7 @@ describe('agent-dispatch handover', () => {
   });
 
   it('verify knows the handover kind, so handed-over work does not alarm', () => {
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     const verify = src.slice(src.indexOf('def cmd_verify('));
     expect(verify, 'verify would report a handover as an unfinished action')
       .toMatch(/elif kind == "handover":/);

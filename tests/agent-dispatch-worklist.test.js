@@ -12,6 +12,7 @@
 // no new approvals are produced, so next run has nothing to do but more
 // hand-backs. Back-tested — reverting select_worklist to `combined[:CAP]` makes
 // "never starves new work" fail.
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { resolve } from 'path';
@@ -94,7 +95,7 @@ describe('agent-dispatch worklist selection', () => {
   it('is actually wired into the queue builder, not just defined', () => {
     // Without this, reverting the call site to `combined[:CAP_PER_RUN]` leaves
     // every test above passing while production starves new work again.
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     expect(src).toMatch(/worklist\s*=\s*select_worklist\(/);
     expect(src).not.toMatch(/worklist\s*=\s*combined\[:\s*CAP_PER_RUN\s*\]/);
   });

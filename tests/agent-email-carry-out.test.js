@@ -10,6 +10,7 @@
 // sent with a closing sentence telling the recipient that an AI agent was
 // waiting on approval to send it. agent-dispatch's own SKILL.md already told
 // agents the send path stripped it. The send path did not.
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { resolve, dirname } from 'path';
@@ -94,7 +95,7 @@ describe('carry-out line stripping', () => {
 
   it('agent-dispatch imports the pattern rather than keeping its own copy', () => {
     // One pattern: what submit DEMANDS and what the send path STRIPS cannot drift.
-    const src = execFileSync('cat', [resolve(SCRIPTS, 'agent-dispatch.py')], { encoding: 'utf8' });
+    const src = readFileSync(resolve(SCRIPTS, 'agent-dispatch.py'), 'utf8');
     expect(src).toMatch(/from agent_email_format import[\s\S]{0,200}CARRY_OUT_RE/);
     expect(src).not.toMatch(/^CARRY_OUT_RE\s*=\s*re\.compile/m);
   });
