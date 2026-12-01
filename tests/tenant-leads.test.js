@@ -25,8 +25,8 @@
 //   * ... without `e in held` / `e in ours`  -> "never an opt-out or a tenant" fails
 //   * monitor() not naming a gone advert     -> "gone or unknown is amber and named" fails
 // Back-tested (1 Dec 2026, Roy's email replies; the exact rent; false alarms):
-//   * roy_mail() without the In-Reply-To check   -> "only a reply from Roy to our own email counts" fails
-//   * roy_mail() without the signature cut       -> "his words stop at the quote or his signature" fails
+//   * roy_mail.parse() without In-Reply-To         -> "only a reply from Roy to our own email counts" fails
+//   * roy_mail.parse() without the signature cut    -> "his words stop at the quote or his signature" fails
 //   * do_roy() not skipping a message id it has  -> "a reply is added to its task once" fails
 //   * roy_ask_verdicts() without ASK_WRAP        -> "the wrapped reply" fails
 //   * roy_ask_verdicts() without ASK_SEND_ALL    -> "the wrapped reply" fails
@@ -1129,7 +1129,7 @@ def tries(m):
     wx = w9(); fx = FakeWriter(); tl.run(wx, DAY, fx, only="roy", replies=lambda: [], roy_inbox=lambda: [m]); return len(fx.patches)
 out["refused"] = [tries(msg(frm="Someone <roy@example.com>")), tries(msg(irt="")), tries(msg(body="All yes\\n")),
                   tries(msg(body=REPLY.replace("recREFCHECK000001", "recNOTOURS0000001")))]
-out["words"] = [x[3] for x in tl.roy_mail([msg(), msg("m2", "Alan yes\\n\\nOn Mon, 2 Nov 2026 at 14:03, Agile Lets <info@agilelets.co.uk>\\nwrote:\\n> Ref: recREFCHECK000001")], ROY)]
+out["words"] = [x[3] for x in tl.roy_mail.parse([msg(), msg("m2", "Alan yes\\n\\nOn Mon, 2 Nov 2026 at 14:03, Agile Lets <info@agilelets.co.uk>\\nwrote:\\n> Ref: recREFCHECK000001")], ROY)]
 # Blank Notes are a stop, never a rebuild.
 wb = w9(); wb["tasks"][0]["fields"][TK["notes"]] = ""; fb = FakeWriter()
 out["blank"] = [tl.run(wb, DAY, fb, only="roy", replies=lambda: [], roy_inbox=lambda: [msg()])[2], fb.patches]
