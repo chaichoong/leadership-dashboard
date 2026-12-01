@@ -2059,15 +2059,81 @@ def redo_requested(path=None):
                 continue
             print("redo: episode %d Learnings rebuild FAILED, kept for the next night (%s)" % (day, str(ex)[-200:]), file=sys.stderr)
             if "no diary section" in str(ex):
-                # the finder found nothing Kevin says is there: the fixer lane's job, never a person's to stumble on (7 Oct 2026)
+                # the finder found nothing Kevin says is there: the fixer lane's job, never a person's to stumble on
+                # (7 Oct 2026) — unless there is nothing in the episode to find, which only Kevin can answer (1 Dec 2026)
                 try:
                     import approval
                     card = approval.load_state().get(str(day)) or {}
                     if card.get("verdict") == "changes":
-                        block_sent_back(day, card, "Kevin sent episode %d back for its Learnings from my diary section. The Learnings rebuild looked through "
-                                        "the episode's captions for the spoken 'learnings from my diary' line (render.lfmd_window) and found none." % day, code=finder_code())
+                        found, where = lfmd_candidate_anywhere(day)
+                        if found is False:
+                            ask_kevin_no_learnings(day, card, where, path=path)
+                        else:
+                            block_sent_back(day, card, "Kevin sent episode %d back for its Learnings from my diary section. The Learnings rebuild looked through "
+                                            "the episode's captions for the spoken 'learnings from my diary' line (render.lfmd_window) and found none, but %s, "
+                                            "so the finder may be reading it wrongly." % (day, where), code=finder_code())
                 except (Exception, SystemExit) as bx:
                     print("redo: episode %d not blocked for the fixer lane (%s)" % (day, str(bx)[-200:]), file=sys.stderr)
+
+
+# A WALL THE FIXER CANNOT CLEAR IS NOT THE FIXER'S (findings 20261011-agent-dispatch-826 and
+# 20261201-phase-3-1509). When Kevin sends an episode back for its Learnings section and the rebuild finds no
+# diary line, the day was blocked with a TOOL wall on the clip finder, every time. For episode 2212 that wall
+# stood 118 hours: the finder is not at fault, because the episode's own captions (340 segments, 532 s) hold
+# nothing that could be the spoken line anywhere — there is no Learnings section in that recording to cut. No
+# change to the finder can ever clear such a day, so each fixer run that claimed it failed to reproduce it
+# while the card kept waiting. Those two cases are now told apart: a candidate the finder rejected is still
+# the fixer's TOOL wall, and an episode with no candidate at all is a question for Kevin.
+def lfmd_candidate_anywhere(day, srt=None, root=None):
+    """(found, where): whether ANYTHING in this episode's full captions could be the spoken Learnings line.
+
+    Asked with the finder's own readers, never a second opinion: lfmd_matches (the exact route and the loose
+    one, with the show's name and an aside already set aside) and the near-miss guard that catches whisper
+    mis-hearing "diary" as "dive" or "dire". found is None when the captions could not be read, which is NOT
+    CHECKED and never "there is nothing there" — an unreadable file must keep the day with the fixer."""
+    path = srt
+    if not path:
+        if root is None:
+            try:
+                import publish
+                root = publish.PUBLISH_CACHE
+            except Exception as ex:                                # noqa: BLE001
+                return None, "the publish cache could not be read (%s)" % str(ex)[-100:]
+        path = os.path.join(root, str(day), output_names(day)["full_srt"])
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh: text = fh.read()
+    except OSError as ex:
+        return None, "its captions could not be read at %s (%s)" % (path, ex.__class__.__name__)
+    segments = srt_segments(text)
+    if not segments:
+        return None, "its captions at %s hold no caption lines" % path
+    talk = " ".join(t for _, _, t in segments)
+    hit = next(lfmd_matches(talk), None) or DIARY_NEAR_MISS_RE.search(talk)
+    if hit:
+        return True, "its captions say %r" % " ".join(hit.group(0).split())[:120]
+    return False, ("the clip finder's exact and loose routes and the near-miss guard read all %d caption lines "
+                   "(%s) and nothing in the episode could be the spoken line" % (len(segments), os.path.basename(path)))
+
+
+def ask_kevin_no_learnings(day, card, where, path=None, mark=None, drop=None):
+    """Put the day back to Kevin as a question instead of blocking it for the fixer: his note asks for a
+    Learnings section this recording does not contain, so neither the finder nor a person can cut one.
+
+    The day comes OFF the rebuild list, because every further night would fail in the same way, and the reason
+    is written where his card and the morning report already read it (content_report reads redo_not_queued's
+    `why`). Nothing is published and no verdict is touched: his two answers are to name the window himself
+    (`<day>@start-end` on the rebuild list) or to let the episode go out with no Learnings clip."""
+    import approval
+    mark, drop = mark or approval.mark, drop or _drop_day
+    why = ("episode %d has no Learnings from my diary section to cut: %s. This is a question for you, not a fix: "
+           "either give the window yourself (put `%d@start-end` on the Learnings rebuild list) or let the episode "
+           "publish with no Learnings clip. Nothing is published while it waits." % (day, where, day))
+    drop(path or REDO_LFMD_FILE, day)
+    mark(day, redo_not_queued={"for": (card or {}).get("synced"),
+                               "at": dt.datetime.now().isoformat(timespec="seconds"), "why": why[:400]},
+         redo_blocked=None)
+    print("redo: episode %d: no Learnings section exists in the recording; asked Kevin instead of the fixer lane" % day)
+    return why
 
 
 def set_cut(day, at=None, clear=False, ledger=None, save=None):

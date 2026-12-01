@@ -350,9 +350,17 @@ const BUILTIN_SITES = {
   // the SITE wall too: a task with no door either way (task recW01dJGmEpNmdpZ, 10 days). They sit
   // under the sign-in entry rather than as entries of their own, so the sign-in picker, the daily
   // keep-alive and signinTargets still see ONE Xero.
+  // Round 3 (1 Dec 2026, finding 20261129-agent-dispatch-1496): the four hosts named by name were one
+  // short. refund.xero.com/charities was refused as "not on the allowlist" two days after 750 was marked
+  // fixed, and task recW01dJGmEpNmdpZ stood still again. A list of Xero's app hosts is always one short,
+  // so the entry covers the DOMAIN: hostAllowed matches a key and its sub-domains, so `xero.com` holds
+  // every host Xero serves the signed-in robot. The cost, stated rather than hidden: a Xero host nobody
+  // has reviewed is readable too. It is one product Kevin signed the robot into, and the alternative is
+  // this finding a fourth time. Nothing else on the list is widened this way: a key that is a sign-in
+  // sub-domain of a big domain (adobe.com, stripe.com, youtube.com) stays as narrow as Kevin set it.
   'login.xero.com':             { label: 'Xero', login: true,
                                   loginUrl: 'https://login.xero.com/identity/user/login', idleMinutes: 60,
-                                  hosts: ['go.xero.com', 'my.xero.com', 'central.xero.com', 'reporting.xero.com'] },
+                                  hosts: ['xero.com'] },
   // The Acturis insurance portal for AXA. AXA showed "Sorry, your session has timed out" an hour after
   // Kevin's sign-in on 7 Oct 2026; Acturis publishes no limit, so 60 is the longest it can be.
   // Swinton's Acturis portal sat here too until 15 Nov 2026, when Kevin took it off the robot: it is

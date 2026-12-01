@@ -1,0 +1,100 @@
+// AN EPISODE WITH NO LEARNINGS SECTION IS A QUESTION FOR KEVIN, NOT A WALL FOR THE FIXER
+//
+// Findings 20261011-agent-dispatch-826 (8 sightings since 11 Oct 2026) and 20261201-phase-3-1509.
+// When Kevin sends an episode back for its Learnings from my diary section and the rebuild finds no diary
+// line, render.redo_requested blocked the day with a TOOL wall on the clip finder — every time, whatever the
+// recording held. Episode 2212 sat on that wall for 118 hours: its own captions (340 segments, 532 s) hold
+// nothing that could be the spoken line anywhere, so no change to the finder could ever clear it, and each
+// fixer run that claimed it failed to reproduce it while the card kept waiting.
+//
+// Driven against the real render.lfmd_candidate_anywhere and render.ask_kevin_no_learnings. Captions are
+// invented, in 2212's shape: the show's own name in the intro (which the finder sets aside by design) and no
+// Learnings line in the body. Nothing is published, no card is written and no network door is opened.
+
+import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const CE = resolve(__dirname, '../scripts/content-engine');
+
+// The LAST line only: these functions print what they did for the night's log, above their JSON.
+function py(code) {
+  const out = execFileSync('python3', ['-c', `import sys; sys.path.insert(0, ${JSON.stringify(CE)})\n${code}`],
+    { encoding: 'utf8', timeout: 60000 }).trim();
+  return out.split('\n').pop();
+}
+
+function cue(n, from, to, text) {
+  return `${n}\n00:0${Math.floor(from / 60)}:${String(from % 60).padStart(2, '0')},000 --> 00:0${Math.floor(to / 60)}:${String(to % 60).padStart(2, '0')},000\n${text}\n`;
+}
+
+// 2212's shape: the show's name in the intro, then an episode about a training plan. No Learnings line.
+const NO_SECTION = [
+  cue(1, 30, 35, 'Welcome back to the diary of a Runpreneur, day two two one two.'),
+  cue(2, 40, 45, 'I am out on the lanes this morning and it is cold.'),
+  cue(3, 350, 356, 'A training plan that cannot bend is a training plan that breaks you.'),
+  cue(4, 520, 528, 'Right, that is me. Thanks for running with me. See you tomorrow.'),
+].join('\n');
+
+// The same episode where he DOES say it, mis-heard by whisper as "dive" — the near-miss guard's case.
+const NEAR_MISS = [
+  cue(1, 30, 35, 'Welcome back to the diary of a Runpreneur, day two two one two.'),
+  cue(2, 300, 306, 'So the learnings from my dive today, and there are three of them.'),
+  cue(3, 520, 528, 'Right, that is me. See you tomorrow.'),
+].join('\n');
+
+function srtFile(body, day = 2212) {
+  const root = mkdtempSync(join(tmpdir(), 'ce-no-lfmd-'));
+  mkdirSync(join(root, String(day)));
+  writeFileSync(join(root, String(day), `Episode_${day}_Full_Episode_YT.srt`), body);
+  return root;
+}
+
+function candidate(root, day = 2212) {
+  return JSON.parse(py(`import json, render
+print(json.dumps(render.lfmd_candidate_anywhere(${day}, root=${JSON.stringify(root)})))`));
+}
+
+describe('an episode with no Learnings section', () => {
+  it('reads 2212\'s shape as no candidate anywhere, with what it read', () => {
+    const [found, where] = candidate(srtFile(NO_SECTION));
+    expect(found).toBe(false);
+    expect(where).toMatch(/read all 4 caption lines/);
+    expect(where).toMatch(/Episode_2212_Full_Episode_YT\.srt/);
+  });
+
+  it('reads a mis-heard line as a candidate, so the finder keeps the fixer\'s wall', () => {
+    const [found, where] = candidate(srtFile(NEAR_MISS));
+    expect(found).toBe(true);
+    expect(where).toMatch(/its captions say/);
+  });
+
+  it('says NOT CHECKED, never "nothing is there", when the captions cannot be read', () => {
+    const [found, where] = candidate(mkdtempSync(join(tmpdir(), 'ce-empty-')));
+    expect(found).toBeNull();
+    expect(where).toMatch(/could not be read/);
+    const [emptyFound, emptyWhere] = candidate(srtFile(''));
+    expect(emptyFound).toBeNull();
+    expect(emptyWhere).toMatch(/no caption lines/);
+  });
+
+  it('asks Kevin: the day comes off the rebuild list, with his two answers and no fixer wall', () => {
+    const box = mkdtempSync(join(tmpdir(), 'ce-ask-'));
+    const list = join(box, 'redo.txt');
+    writeFileSync(list, '2212 Kevin asked for the Learnings section\n2213 another day\n');
+    const out = JSON.parse(py(`import json, render
+marked = {}
+def mark(day, **kw): marked[str(day)] = kw
+why = render.ask_kevin_no_learnings(2212, {"synced": "2026-11-26T09:30:00", "task": "recFixture0000001"},
+                                    "its captions hold no Learnings line", path=${JSON.stringify(list)}, mark=mark)
+print(json.dumps({"why": why, "marked": marked, "list": open(${JSON.stringify(list)}).read()}))`));
+    expect(out.list).toBe('2213 another day\n');                       // off the list: every night would fail the same way
+    expect(out.marked['2212'].redo_not_queued.why).toMatch(/question for you, not a fix/);
+    expect(out.marked['2212'].redo_not_queued.why).toMatch(/2212@start-end/);
+    expect(out.marked['2212'].redo_not_queued.why).toMatch(/publish with no Learnings clip/);
+    expect(out.marked['2212'].redo_blocked).toBeNull();                // never the fixer's wall
+    expect(out.why).toMatch(/Nothing is published while it waits/);
+  });
+});

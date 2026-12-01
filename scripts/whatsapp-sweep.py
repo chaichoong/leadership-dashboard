@@ -412,7 +412,12 @@ def selftest():
 # and never a send or a draft. A name that matches more than LOOKUP_MAX_CHATS
 # chats is refused, so a vague search cannot turn into reading everything.
 LOOKUP_MAX_CHATS = 3
-LOOKUP_MAX_MESSAGES = 100
+# A newest-N cap is not a window (finding 20261119-agent-dispatch-1367): on 19 Nov 2026 a 90-day lookup
+# read 40 messages per chat, which was 9 days of one busy chat, and the answer read as "nothing was said
+# about it". The window is what bounds a lookup, so the default is the cap and a chat that reaches it says
+# so, with the date it read back to, rather than returning a quiet partial answer.
+LOOKUP_MAX_MESSAGES = 1000
+LOOKUP_DEFAULT_MESSAGES = 300
 LOOKUP_MAX_DAYS = 365
 
 # A LOOKUP THE AGENT CANNOT MAKE IS QUEUED, NOT LOST (finding 20261011-agent-dispatch-834).
@@ -519,7 +524,79 @@ def lookup_digits(who):
     return d
 
 
-def lookup(who, days=60, limit=40, task=None):
+# A MESSAGE WITH NO TEXT IS STILL A MESSAGE (finding 20261119-agent-dispatch-1367). The lookup skipped every
+# row with no ZTEXT, so on 19 Nov 2026 the photos and videos Kevin asked about were 8 of the 40 rows read and
+# none of them reached the answer. A media row now comes back with its kind, its mime type and the local file
+# path WhatsApp holds it at, which is what lets the post-run step copy a named photo into the task folder.
+# ZWAMEDIAITEM is joined on its own ZMESSAGE key; a database without that table (an older copy, and the
+# fixtures) still returns every row, and the answer says the file paths were NOT CHECKED rather than claiming
+# there was no media.
+LOOKUP_SQL = """
+    SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date, %s
+           gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,
+           s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name
+    FROM ZWAMESSAGE m
+    JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
+    LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
+    %s
+    WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ?
+    ORDER BY m.ZMESSAGEDATE DESC LIMIT ?
+"""
+LOOKUP_MEDIA_COLS = "mi.ZMEDIALOCALPATH AS media_path, mi.ZVCARDSTRING AS media_mime, mi.ZTITLE AS media_title,"
+LOOKUP_MEDIA_JOIN = "LEFT JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE = m.Z_PK"
+
+
+def has_table(conn, name):
+    return bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1", (name,)).fetchone())
+
+
+def table_columns(conn, name):
+    return {str(r[1]).upper() for r in conn.execute("PRAGMA table_info(%s)" % name).fetchall()}
+
+
+def lookup_rows(conn, chat_pk, since, limit):
+    """(rows, with_media). The columns are built from what the database actually holds, asked of it rather
+    than assumed: WhatsApp's layout has changed before, and a copy written for a test holds only the columns
+    that test needs. A missing column would otherwise raise and lose the whole answer."""
+    cols = table_columns(conn, "ZWAMESSAGE")
+    with_media = has_table(conn, "ZWAMEDIAITEM")
+    select = LOOKUP_MEDIA_COLS if with_media else ""
+    if "ZMESSAGETYPE" in cols:
+        select = "m.ZMESSAGETYPE AS msg_type, " + select
+    rows = conn.execute(LOOKUP_SQL % (select, LOOKUP_MEDIA_JOIN if with_media else ""),
+                        (chat_pk, since, limit)).fetchall()
+    return rows, with_media
+
+
+def lookup_message(frm, row, with_media):
+    """One message for the lookup answer. A text message reads as it always did; a row with no text carries
+    its kind and, when the media table was read, the file WhatsApp holds it at."""
+    keys = row.keys()
+    msg_type = row["msg_type"] if "msg_type" in keys else None
+    mime = (row["media_mime"] or "") if with_media and "media_mime" in keys else ""
+    text = row["text"] or ""
+    msg = {"from": frm, "at": apple_ts_to_iso(row["date"]), "text": text[:1000]}
+    # A plain text message reads exactly as it did before. With no ZMESSAGETYPE column there is nothing to
+    # read the kind off, so a row that has text is text, which is what the older behaviour assumed.
+    if text and msg_type in (None, TEXT_MESSAGE_TYPE):
+        return msg
+    # The mime type is WhatsApp's own word for what the file is, so it is preferred over the type number,
+    # which is not documented anywhere this repo can cite.
+    msg["kind"] = mime or ("text" if text else "no text (message type %s)" % msg_type)
+    if not with_media:
+        msg["mediaPath"] = "NOT CHECKED"
+    else:
+        path = row["media_path"] if "media_path" in keys else None
+        title = row["media_title"] if "media_title" in keys else None
+        if path:
+            msg["mediaPath"] = path
+        if title:
+            msg["mediaTitle"] = title
+    return msg
+
+
+def lookup(who, days=60, limit=LOOKUP_DEFAULT_MESSAGES, task=None):
     who = " ".join(str(who or "").split())
     digits = lookup_digits(who)
     by_number = len(digits) >= 7
@@ -558,31 +635,34 @@ def lookup(who, days=60, limit=40, task=None):
         return 2
     since = now_apple_ts() - days * 86400
     out = []
+    media_read = True
     for c in chats:
-        rows = conn.execute(
-            """
-            SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date,
-                   gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,
-                   s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name
-            FROM ZWAMESSAGE m
-            JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
-            LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
-            WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ?
-            ORDER BY m.ZMESSAGEDATE DESC LIMIT ?
-            """, (c["pk"], since, limit)).fetchall()
+        rows, with_media = lookup_rows(conn, c["pk"], since, limit)
+        media_read = media_read and with_media
         msgs = []
         for r in reversed(rows):
-            if not r["text"]:
-                continue
             if r["from_me"]:
                 frm = "kevin"
             else:
                 jid, name = sender_identity(r)
                 frm = name or jid
-            msgs.append({"from": frm, "at": apple_ts_to_iso(r["date"]), "text": r["text"][:1000]})
-        out.append({"chat": c["name"], "jid": c["jid"], "group": jid_is_group(c["jid"]), "messages": msgs})
-    print(json.dumps({"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
-                      "note": "read-only; nothing was sent, drafted or marked"}, indent=1))
+            msgs.append(lookup_message(frm, r, with_media))
+        chat = {"chat": c["name"], "jid": c["jid"], "group": jid_is_group(c["jid"]), "messages": msgs}
+        # A chat that filled the cap was NOT read to the end of the window. Say so with the date it
+        # reached, so a partial read is never read as "nothing was said" (finding 1367).
+        if len(rows) >= limit:
+            chat["truncated"] = True
+            chat["readBackTo"] = apple_ts_to_iso(rows[-1]["date"])
+            chat["truncatedNote"] = (f"the newest {limit} messages only, back to {chat['readBackTo'][:10]}, not the "
+                                     f"whole {days} days: ask again with --days from that date back, or a higher "
+                                     f"--limit (at most {LOOKUP_MAX_MESSAGES})")
+        out.append(chat)
+    answer = {"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
+              "note": "read-only; nothing was sent, drafted or marked"}
+    if not media_read:
+        answer["mediaNote"] = ("NOT CHECKED: this WhatsApp database has no ZWAMEDIAITEM table, so a photo or "
+                               "video message is listed with its type and no file path")
+    print(json.dumps(answer, indent=1))
     return 0
 
 
@@ -617,7 +697,7 @@ def main(argv):
         if not who:
             print("lookup requires --who <contact name or phone number>", file=sys.stderr)
             return 2
-        return lookup(who, opt("--days", "60"), opt("--limit", "40"), opt("--task"))
+        return lookup(who, opt("--days", "60"), opt("--limit", str(LOOKUP_DEFAULT_MESSAGES)), opt("--task"))
     print(f"unknown command {cmd}", file=sys.stderr)
     return 2
 
