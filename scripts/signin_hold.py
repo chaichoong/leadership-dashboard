@@ -67,7 +67,8 @@ WHY = "did not stay signed in"      # the panel line's `how`; os/agents/index.ht
 # browser that could not read its cookies and deleted every one, four runs a day. A sign-in or a read
 # inside that time says nothing about whether the SITE holds a session. Counted, they stopped the daily
 # ask for YouTube Studio and Facebook, which a job needs, so nobody asked Kevin for either.
-WIPED = (("2026-11-24T00:17:00Z", "2026-11-29T12:23:34Z"),)      # start counts, end does not
+# The other profiles lost theirs once, when that Chrome first opened them on 24 Nov. Start counts, end does not.
+WIPED = {"default": ("2026-11-24T00:17:00Z", "2026-11-29T12:23:34Z"), "": ("2026-11-24T00:17:00Z", "2026-11-24T14:00:00Z")}
 
 # A sign-in page by its address, for `session` lines written before 29 Sep 2026,
 # which carry no signinPage. The same test as agent-dispatch.py SIGNIN_DOOR_URL_RE.
@@ -87,9 +88,10 @@ def _at(ts):
     return d.astimezone(timezone.utc)
 
 
-def _wiped(at):
-    """True when AT (an aware UTC datetime) falls in a time the robot's own sign-ins were being deleted."""
-    return any(_at(a) <= at < _at(b) for a, b in WIPED)
+def _wiped(at, profile="default"):
+    """True when AT (an aware UTC datetime) falls in a time PROFILE's sign-ins were being deleted by us."""
+    a, b = WIPED.get(profile or "default") or WIPED[""]
+    return _at(a) <= at < _at(b)
 
 
 def load_events(path=None):
@@ -157,7 +159,7 @@ def unheld_signins(events, host, url_host=None, profile="default"):
         if not isinstance(e, dict) or (e.get("profile") or "default") != profile:
             continue
         at = _at(e.get("at"))
-        if not at or _wiped(at):
+        if not at or _wiped(at, profile):
             continue
         if e.get("cmd") == "login" and e.get("host") in hosts:
             timeline.append((at, "login"))
@@ -239,7 +241,7 @@ def kevin_login_after(events, hosts, since, profile="default"):
             continue
         at = _at(e.get("at"))
         h = str(e.get("host") or e.get("site") or "").lower()
-        if not at or _wiped(at) or (since_at and at <= since_at):
+        if not at or (since_at and at <= since_at):
             continue
         if h not in hosts and str(e.get("forWall") or "").lower() not in hosts:
             continue
@@ -257,12 +259,14 @@ def kevin_signin_failed(events, hosts, since, profile="default"):
     if not login:
         return None
     login_at = _at(login[0])
+    if _wiped(login_at, profile):
+        return None                 # we deleted it: not his try failing
     reads = []
     for e in events or []:
         if not isinstance(e, dict) or e.get("cmd") != "session" or (e.get("profile") or "default") != profile:
             continue
         at = _at(e.get("at"))
-        if not at or _wiped(at) or at <= login_at or str(e.get("site") or "").lower() not in hosts:
+        if not at or _wiped(at, profile) or at <= login_at or str(e.get("site") or "").lower() not in hosts:
             continue
         r = _read(e)
         if r:
@@ -274,3 +278,25 @@ def kevin_signin_failed(events, hosts, since, profile="default"):
     if first_at - login_at > timedelta(hours=TRY_READ_HOURS):
         return None
     return (login[0], first_iso, login[1])
+
+
+# A CHECK THAT CANNOT TELL (1 Dec 2026). On a site whose page reads the same signed in or out, no read
+# after his window ever says "out", so nothing above would stop the same sign-in being asked for again
+# and again. His own window closing is then the best evidence there is: for UNPROVEN_TRY_HOURS it stands.
+UNPROVEN_TRY_HOURS = 24
+
+
+def kevin_unproven_try(events, hosts, profile="default", now=None):
+    """(login_at, host) when his window on HOSTS closed in the last UNPROVEN_TRY_HOURS and the newest
+    read of them, on that profile, is one that cannot tell; else None."""
+    now = now or datetime.now(timezone.utc)
+    login = kevin_login_after(events, hosts, (now - timedelta(hours=UNPROVEN_TRY_HOURS)).isoformat(), profile)
+    if not login:
+        return None
+    hosts = {str(h).lower() for h in hosts if h}
+    newest = None
+    for e in events or []:
+        if isinstance(e, dict) and e.get("cmd") == "session" and (e.get("profile") or "default") == profile \
+                and str(e.get("site") or "").lower() in hosts and _at(e.get("at")):
+            newest = e
+    return login if newest and newest.get("signedIn") and newest.get("unproven") else None

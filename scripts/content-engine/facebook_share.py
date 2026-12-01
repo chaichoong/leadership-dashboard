@@ -170,7 +170,9 @@ def signed_in():
 def _look_signed_in():
     r = subprocess.run(["node", lane(), "session", "--site", "www.facebook.com"], capture_output=True, text=True, timeout=240)
     out = r.stdout
-    try: return bool(json.loads(out[out.index("{"):]).get("signedIn"))
+    try:
+        d = json.loads(out[out.index("{"):])
+        return bool(d.get("signedIn")) and not d.get("unproven")
     except Exception: return False
 
 

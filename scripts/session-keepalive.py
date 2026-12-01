@@ -163,6 +163,7 @@ def session_state(result):
 # quarter of those that were in, is something of ours.
 MASS_LOSS_MIN = 3
 MASS_LOSS_SHARE = 0.25
+STORE_ERRORS = 5
 
 
 def mass_loss(before, after):
@@ -206,10 +207,11 @@ def file_finding(title, detail):
         raise RuntimeError((r.stderr or r.stdout or "findings.py refused it").strip()[:200])
 
 
-def read_site(host, entry, timeout=300, profile="", url=""):
-    """`agent-browser.js session` on HOST: the main profile, or PROFILE from its own sign-in page URL."""
+def read_site(host, entry, timeout=300, profile="", url="", control=False):
+    """CONTROL lets the check compare itself with an empty browser (the daily run only: it takes a moment).
+    `agent-browser.js session` on HOST: the main profile, or PROFILE from its own sign-in page URL."""
     cmd = [node_bin(), os.path.join(REPO, "scripts", "agent-browser.js"), "session", "--site", host]
-    cmd += (["--profile", profile] if profile else []) + (["--url", url] if url else [])
+    cmd += (["--control"] if control else []) + (["--profile", profile] if profile else []) + (["--url", url] if url else [])
     try:
         # 300: a site the robot signs itself back in to (Amazon) walks twice around a 20-second window.
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -554,7 +556,7 @@ def cmd_run(dry_run=False):
         # One site's failure must never stop the rest being checked, and an
         # unchecked site must read as unknown, never as fine.
         try:
-            res = read_site(host, entry)
+            res = read_site(host, entry, control=True)
         except Exception as e:                              # noqa: BLE001
             res = {"error": str(e)[:300]}
         state = session_state(res)
@@ -621,7 +623,7 @@ def cmd_run(dry_run=False):
         pent = profile_entry(all_sites, host, prof)
         label = pent.get("label") or "%s (%s)" % (all_sites[host].get("label") or host, prof)
         try:
-            res = read_site(host, all_sites[host], profile=prof, url=pent.get("loginUrl") or "")
+            res = read_site(host, all_sites[host], profile=prof, url=pent.get("loginUrl") or "", control=True)
         except Exception as e:                              # noqa: BLE001
             res = {"error": str(e)[:300]}
         state = session_state(res)
@@ -675,7 +677,17 @@ def cmd_run(dry_run=False):
             row["error"] = res.get("error", "")
         report["sites"][key] = row
     lost = mass_loss(before.get("sites"), report["sites"])
-    faults = store_faults(before.get("at")) if before.get("at") else []
+    # Read up to a mark of its own, so one event is told once; a dry run moves nothing. No mark yet, or an
+    # unreadable report: the last day, never nothing.
+    upto = datetime.now(timezone.utc)
+    since = before.get("storeSeenTo") or (upto - timedelta(days=1)).isoformat()
+    events = store_faults(since)
+    report["storeSeenTo"] = before.get("storeSeenTo") if dry_run and before.get("storeSeenTo") else since if dry_run else upto.isoformat()
+    # A wipe, mended or not, is always told. A spare that could not be taken is told when it keeps happening:
+    # one clash with another program over the file mends itself at the next step.
+    faults = [e for e in events if e.get("cmd") != "store-error"]
+    errors = [e for e in events if e.get("cmd") == "store-error"]
+    faults += errors if len(errors) >= STORE_ERRORS else []
     report["massLoss"], report["storeFaults"] = lost, [
         {k: e.get(k) for k in ("at", "cmd", "profile", "why", "restored", "rows", "left", "spareAt") if e.get(k) is not None}
         for e in faults[-20:]]

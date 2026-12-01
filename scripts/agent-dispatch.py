@@ -10986,7 +10986,7 @@ def ledger_session_verdict(host, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES, pa
     if now - at > timedelta(minutes=max_age_minutes):
         return None
     return {"signedIn": bool(newest.get("signedIn")), "botCheck": bool(newest.get("botCheck")),
-            "unproven": str(newest.get("unproven") or ""),
+            **({"unproven": str(newest["unproven"])} if newest.get("unproven") else {}),
             "url": str(newest.get("url") or ""), "at": str(newest["at"]), "source": "ledger"}
 
 
@@ -11127,7 +11127,7 @@ def session_walk(host, timeout=SIGNIN_WALK_TIMEOUT, profile=None, url=None):
         return {"error": "the robot's own refresh did not finish (" + str(d.get("selfRefresh"))[:150] + ")",
                 "refreshNotRun": True}
     return {"signedIn": bool(d.get("signedIn")), "botCheck": bool(d.get("botCheck")),
-            "unproven": str(d.get("unproven") or ""),
+            **({"unproven": str(d["unproven"])} if d.get("unproven") else {}),
             "url": str(d.get("url") or ""), "at": now_iso(), "source": "walk"}
 
 
@@ -11137,6 +11137,16 @@ def proven_signed_in(v):
     signed in too: 20 of 23 sites did. Such a verdict never clears a wall, never hands work back and
     never overrules an agent that says it met a sign-in page."""
     return bool(v and v.get("signedIn") and not v.get("unproven"))
+
+
+def unproven_try(v, host, sites, profile="default", events=None):
+    """(login_at, host) when verdict V cannot tell and Kevin's own window on HOST closed in the last day:
+    his sign-in then stands as the answer, so he is never asked twice in a day for a site whose check
+    cannot see it (review, 1 Dec 2026). Else None."""
+    if not (v and v.get("signedIn") and v.get("unproven")):
+        return None
+    events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
+    return signin_hold.kevin_unproven_try(events, wall_hosts(host, host, sites), profile)
 
 
 def session_check(host, use_ledger=False, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES,
@@ -11212,6 +11222,11 @@ def signin_verify_line(output, sites=None, check=None):
         return (f"its SIGN-IN NEEDED line names {m['site']!r}, but {host} stops the robot with a bot "
                 f"check (\"verify you are human\", seen at {str(v.get('at') or '')[:16]}). "
                 + BOT_CHECK_ROUTE), output
+    tried = unproven_try(v, host, sites)
+    if tried:
+        return (f"its SIGN-IN NEEDED line names {m['site']!r}, and Kevin signed the robot in to it at {tried[0][:16]}. "
+                "This site's check cannot tell signed in from signed out, so he is not asked again the same day. "
+                + KEVIN_TRIED_ROUTE), output
     if not proven_signed_in(v):
         return "", output
     label = sites[host].get("label") or host
@@ -11505,7 +11520,7 @@ def cmd_signin_waiting(args):
             g["sessionCheck"] = {"state": "bot-check", "source": v["source"], "at": v["at"], "landedOn": v["url"][:160]}
             bot_checked.append(g)
             continue
-        if v.get("signedIn") and not proven_signed_in(v):
+        if v.get("signedIn") and not proven_signed_in(v) and not unproven_try(v, g["host"], sites):
             # The check cannot tell on this site, so the window opens and Kevin's own sign-in decides.
             g["sessionCheck"] = {"state": "unverified", "why": v["unproven"][:200]}
             waiting.append(g)
@@ -12641,7 +12656,9 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         # a session check newer than the wall that found it live.
         profile = b.get("profile") or "default"
         v = ledger_session_verdict(b["subject"], max_age_minutes=IDLE_HOURS * 60, profile=profile)
-        if proven_signed_in(v) and v["at"] > b["since"]:
+        # A check that cannot tell clears a wall only on Kevin's own sign-in after it.
+        his = unproven_try(v, b["subject"], sites, profile)
+        if v and v["at"] > b["since"] and (proven_signed_in(v) or (his and his[0] > b["since"])):
             who = f" ({profile})" if b.get("profile") else ""
             return f"the robot's session on {b['subject']}{who} was live at {v['at'][:16]}"
         # A site kept on per-profile sign-ins (Utilita's flats) never hands a task
@@ -12651,7 +12668,8 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         if walk and b.get("profile"):
             door = profile_door(b["subject"], b["profile"], sites)
             w = walk(b["subject"], profile=b["profile"], url=door or None) if door else {}
-            if proven_signed_in(w):
+            his = unproven_try(w, b["subject"], sites, b["profile"])
+            if proven_signed_in(w) or (his and his[0] > b["since"]):
                 return f"the robot's session on {b['subject']} ({b['profile']}) is live"
     if b["kind"] == "TOOL" and b.get("finding"):
         status = fstates.get(b["finding"], "")
@@ -12710,6 +12728,10 @@ def kevin_tried_reason(kind, host, sites, since, profile="default", events=None)
     entry = site_reachable(host, sites)
     events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
     if kind == "SIGN-IN":
+        u = signin_hold.kevin_unproven_try(events, wall_hosts(host, entry, sites), profile)
+        if u:
+            return (f"Kevin signed the robot in to {u[1]} at {u[0][:16]}, and this site's check cannot tell signed in "
+                    "from signed out, so he is not asked again the same day")
         f = signin_hold.kevin_signin_failed(events, wall_hosts(host, entry, sites), since, profile)
         return (f"Kevin's sign-in window on {f[2]} closed at {f[0][:16]} and the robot's next check still "
                 f"landed on the sign-in page ({f[1][:16]})") if f else ""

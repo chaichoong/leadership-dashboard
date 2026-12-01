@@ -1,9 +1,10 @@
 // A sign-in is shown as signed in only when the check could have said otherwise (Kevin, 1 Dec 2026:
 // "some of it might be guesswork"). Run in a browser that had never signed in anywhere, 20 of the 23
 // checks that read "signed in" that morning read signed in there too. Hosts and dates are invented.
-import { describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import http from 'node:http';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -51,15 +52,117 @@ describe('the empty-browser control', () => {
     expect(ab.controlUnproven('b.test', E, 'https://b.test/account', run, at)).toBe('');
     expect(runs).toBe(3);
   });
-  it('signed out or a bot check in the empty browser is a difference, so the verdict stands', () => {
+  it('signed out in the empty browser is a difference, so the verdict stands', () => {
     expect(ab.controlUnproven('c.test', E, 'https://c.test/', () => ({ reads: 'out' }), at)).toBe('');
-    expect(ab.controlUnproven('d.test', E, 'https://d.test/', () => ({ reads: 'bot-check' }), at)).toBe('');
   });
-  it('a control that cannot run is never read as proof, and is not remembered', () => {
-    expect(ab.controlUnproven('e.test', E, 'https://e.test/', () => ({ error: 'no browser' }), at)).toMatch(/could not be run/);
+  it('a control that saw nothing is never read as proof, and is not remembered', () => {
+    expect(ab.controlUnproven('e.test', E, 'https://e.test/', () => ({ error: 'no browser' }), at)).toMatch(/proved nothing/);
     expect(ab.storedControl('e.test', E, 'https://e.test/', at)).toBeNull();
     expect(ab.controlUnproven('e.test', E, 'https://e.test/', () => ({ reads: 'out' }), at)).toBe('');
   });
+  it('a caller that may not wait runs no browser and, with nothing on file, behaves as before', () => {
+    expect(ab.controlUnproven('f.test', E, 'https://f.test/', null, at)).toBe('');
+    ab.controlUnproven('f.test', E, 'https://f.test/', () => ({ reads: 'in' }), at);
+    expect(ab.controlUnproven('f.test', E, 'https://f.test/', null, at)).toMatch(/proves nothing/);
+  });
+});
+
+// The real command and the real Chrome, against a server in this process. allowed names end .test.
+describe('the whole way through, in a real browser', () => {
+  let server, port, hits, fail, t;
+  const page = (body) => `<!doctype html><title>Practice</title><body>${body}</body>`;
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      const has = /sid=/.test(req.headers.cookie || '');
+      hits.push(`${has ? 'cookie' : 'empty'} ${req.url}`);
+      if (req.url === '/set') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sid=1; Max-Age=999999' }); return res.end(page('set')); }
+      if (req.url === '/account') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(page(has ? 'My account' : '<input type="password">')); }
+      if (req.url === '/challenge' && !hits.includes('passed')) { hits.push('passed'); res.writeHead(403, { 'content-type': 'text/html' }); return res.end(page('One moment<script>setTimeout(()=>location.reload(),300)</script>')); }
+      if (req.url === '/broken' || (fail && !has)) { res.writeHead(502, { 'content-type': 'text/html' }); return res.end(page('Bad gateway')); }
+      res.writeHead(200, { 'content-type': 'text/html' }); res.end(page('Welcome'));
+    });
+    await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+    port = server.address().port;
+  });
+  afterAll(() => server.close());
+  beforeEach(() => {
+    hits = []; fail = false;
+    const h = mkdtempSync(join(tmpdir(), 'signin-e2e-'));
+    const site = (path) => ({ label: 'Practice', login: true, loginUrl: `http://acct.test:${port}${path}` });
+    t = { root: join(h, 'profiles'), sites: join(h, 'sites.json'), ledger: join(h, 'ledger.jsonl') };
+    writeFileSync(t.sites, JSON.stringify({ 'acct.test': site('/account'), 'front.test': { ...site('/front'), loginUrl: `http://front.test:${port}/front` },
+      'chal.test': { ...site('/'), loginUrl: `http://chal.test:${port}/challenge` }, 'err.test': { ...site('/'), loginUrl: `http://err.test:${port}/broken` } }));
+  });
+  const run = (args, extra = {}) => new Promise((ok) => {
+    const c = spawn(process.execPath, [join(SCRIPTS, 'agent-browser.js'), ...args], { stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, AGENT_BROWSER_PROFILE_ROOT: t.root, AGENT_BROWSER_SITES_FILE: t.sites, AGENT_BROWSER_LEDGER: t.ledger,
+        AGENT_BROWSER_TEST_RESOLVER: ['acct', 'front', 'chal', 'err'].map(x => `${x}.test=127.0.0.1`).join(','), ...extra } });
+    let out = '', err = '';
+    c.stdout.on('data', d => { out += d; }); c.stderr.on('data', d => { err += d; });
+    c.on('exit', (code) => { let j = null; try { j = JSON.parse(out); } catch { j = null; } ok({ code, err, j,
+      ledger: existsSync(t.ledger) ? readFileSync(t.ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] }); });
+  });
+  const url = (p) => `http://acct.test:${port}${p}`;
+
+  it('a page only an account sees is proved, a page anyone sees is not, and the control carries no cookie', async () => {
+    await run(['read', '--url', url('/set')]);
+    hits.length = 0;
+    const acct = await run(['session', '--site', 'acct.test', '--control']);
+    expect(acct.j, acct.err).toMatchObject({ signedIn: true });
+    expect(acct.j.unproven).toBeUndefined();
+    expect(hits).toContain('cookie /account');
+    expect(hits).toContain('empty /account');
+    const front = await run(['session', '--site', 'front.test', '--control']);
+    expect(front.j.unproven).toMatch(/proves nothing/);
+    expect(front.ledger.at(-1)).toMatchObject({ cmd: 'session', site: 'front.test', signedIn: true, unproven: front.j.unproven });
+    expect(readdirSync(t.root).sort()).toEqual(['.spare', 'controls.json', 'default']);
+  }, 90000);
+  it('without --control no second browser is opened', async () => {
+    await run(['session', '--site', 'front.test']);
+    expect(hits.filter(x => x.endsWith('/front'))).toHaveLength(1);
+  }, 60000);
+  it('an error seen only by the empty browser is not kept as its answer', async () => {
+    await run(['read', '--url', `http://front.test:${port}/set`]);
+    fail = true;
+    const r = await run(['session', '--site', 'front.test', '--control']);
+    expect(r.j.unproven).toMatch(/proved nothing.*502/);
+    expect(existsSync(join(t.root, 'controls.json'))).toBe(false);
+  }, 60000);
+  it('a 403 challenge that then lets the robot in is not an error page; an error page is', async () => {
+    const ok = await run(['session', '--site', 'chal.test']);
+    expect(ok.j, ok.err).toMatchObject({ signedIn: true });
+    expect(ok.j.unproven).toBeUndefined();
+    expect((await run(['session', '--site', 'err.test'])).j.unproven).toMatch(/error page \(502\)/);
+  }, 60000);
+  it('a wipe between two steps is mended before the second one opens, and the ledger says so', async () => {
+    await run(['read', '--url', url('/set')]);
+    const db = join(t.root, 'default', 'Default', 'Cookies');
+    const sq = (q) => execFileSync('sqlite3', ['-init', '/dev/null', db, q], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    for (let i = 0; i < 6; i++) sq(`INSERT INTO cookies SELECT creation_utc, 'p${i}.test', top_frame_site_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, last_access_utc, has_expires, is_persistent, priority, samesite, source_scheme, source_port, last_update_utc, source_type, has_cross_site_ancestor FROM cookies WHERE host_key='acct.test' LIMIT 1;`);
+    await run(['read', '--url', url('/account')]);            // the step that takes the spare
+    expect(readdirSync(join(t.root, '.spare', 'default')).some(n => n.endsWith('.db'))).toBe(true);
+    sq('DELETE FROM cookies;');
+    hits.length = 0;
+    const r = await run(['session', '--site', 'acct.test']);
+    expect(hits).toContain('cookie /account');
+    expect(r.j).toMatchObject({ signedIn: true });
+    const line = r.ledger.find(l => l.cmd === 'store-restored');
+    expect(line).toMatchObject({ profile: 'default', gone: 7 });
+    expect(JSON.stringify(r.ledger)).not.toMatch(/encrypted|763131/i);
+  }, 90000);
+});
+
+it('Kevin\'s window: the file is looked at before it opens, and the spare is taken after his sign-in is on the ledger', () => {
+  const src = readFileSync(join(SCRIPTS, 'agent-browser.js'), 'utf8');
+  const at = src.indexOf("if (cmd === 'login') {"), body = src.slice(at, src.indexOf("if (cmd === 'session') {", at));
+  const order = ['stood = keepSignins(dir);', "spawn('open'", "ledger({ cmd: 'login'", 'spareAfterSignin(dir, stood);'].map(x => body.indexOf(x));
+  expect(order.every(n => n > 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  expect(ab.kevinSignedInSince('default', 0)).toBe(false);
+  writeFileSync(process.env.AGENT_BROWSER_LEDGER, '{"at":"2026-12-01T08:00:00Z","cmd":"login","host":"a.test","profile":"default"}\n');
+  expect(ab.kevinSignedInSince('default', Date.parse('2026-12-01T07:00:00Z'))).toBe(true);
+  expect(ab.kevinSignedInSince('default', Date.parse('2026-12-01T08:00:00Z'))).toBe(false);
+  expect(ab.kevinSignedInSince('spotify', 0)).toBe(false);
 });
 
 describe('pages that were read as signed in on 1 Dec 2026', () => {
@@ -114,6 +217,56 @@ print('---JSON---'); print(json.dumps([
   bool(proven), bool(unproven)]))`, { dir: root });
     expect(r).toEqual([true, false, true, false]);
   });
+  it('a site that cannot be judged is asked for once a day at most, and Kevin\'s sign-in clears its wall', () => {
+    const r = py(`
+from datetime import timedelta
+m = load('ad','agent-dispatch.py')
+sites = {'a.test': {'login': True, 'loginUrl': 'https://a.test/', 'label': 'A', 'profiles': [{'profile':'two','loginUrl':'https://a.test/'}]}}
+now = datetime.now(timezone.utc)
+iso = lambda h: (now - timedelta(hours=h)).isoformat()
+led = os.path.join(arg['dir'], 'm.jsonl'); m.BROWSER_LEDGER = led
+def put(loginh, readh, profile='default'):
+    rows = [{'at': iso(loginh),'cmd':'login','host':'a.test','profile':profile}] if loginh else []
+    rows.append({'at': iso(readh),'cmd':'session','site':'a.test','profile':profile,'signedIn':True,'unproven':'x'})
+    open(led,'w').write(''.join(json.dumps(x)+'\\n' for x in rows))
+u = {'signedIn': True, 'unproven':'x','url':'u','at':'t'}
+out = "SIGN-IN NEEDED: A (https://a.test/)\\n\\nneeds it"
+wall = lambda p='': {'kind':'SIGN-IN','subject':'a.test','since':iso(10),'profile':p,'finding':''}
+got = {}
+put(2, 1)
+got['sameDayLine'] = bool(m.signin_verify_line(out, sites, lambda h: u)[0])
+got['sameDayWall'] = bool(m.kevin_tried_reason('SIGN-IN','a.test',sites,iso(48)))
+got['clears'] = bool(m.blocker_clear_reason(wall(), sites, {}))
+put(2, 1, 'two')
+got['profileClears'] = bool(m.blocker_clear_reason(wall('two'), sites, {}, walk=lambda h, profile, url: u))
+got['otherProfile'] = bool(m.blocker_clear_reason(wall(), sites, {}))
+put(12, 1); got['olderThanWall'] = bool(m.blocker_clear_reason(wall(), sites, {}))
+put(30, 1); got['nextDayLine'] = bool(m.signin_verify_line(out, sites, lambda h: u)[0]); got['nextDayWall'] = bool(m.kevin_tried_reason('SIGN-IN','a.test',sites,iso(48)))
+put(0, 1); got['neverAsked'] = bool(m.signin_verify_line(out, sites, lambda h: u)[0])
+print('---JSON---'); print(json.dumps(got))`, { dir: root });
+    expect(r).toEqual({ sameDayLine: true, sameDayWall: true, clears: true, profileClears: true, otherProfile: false,
+      olderThanWall: false, nextDayLine: false, nextDayWall: false, neverAsked: false });
+  });
+  it('the app opens a window for it the first time, and hands the work back after', () => {
+    const r = py(`
+import io, contextlib, argparse
+from datetime import timedelta
+m = load('ad','agent-dispatch.py')
+sites = {'a.test': {'login': True, 'loginUrl': 'https://a.test/', 'label': 'A'}}
+led = os.path.join(arg['dir'], 'w.jsonl'); m.BROWSER_LEDGER = led
+m.load_login_sites = lambda *a, **k: sites
+m.signin_waiting = lambda *a, **k: [{'host':'a.test','loginUrl':'https://a.test/','label':'A','shortSession':False,'tasks':[{'id':'rec1','name':'n'}]}]
+m.session_check = lambda *a, **k: {'signedIn': True, 'unproven':'x','url':'u','at':'t','source':'walk'}
+m.signin_done = lambda *a, **k: {'handedBack': ['rec1']}
+def go(rows):
+    open(led,'w').write(''.join(json.dumps(x)+'\\n' for x in rows))
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b): m.cmd_signin_waiting(argparse.Namespace(no_walk=False, dry_run=False, site=None))
+    d = json.loads(b.getvalue()); return [len(d['sites']), len(d['alreadyLive'])]
+now = datetime.now(timezone.utc).isoformat()
+print('---JSON---'); print(json.dumps([go([]), go([{'at':(datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat(),'cmd':'login','host':'a.test','profile':'default'},{'at':now,'cmd':'session','site':'a.test','profile':'default','signedIn':True,'unproven':'x'}])]))`, { dir: root });
+    expect(r).toEqual([[1, 0], [0, 1]]);
+  });
   it('the panel shows it as cannot tell', () => {
     const r = py(`
 m = load('es','estate-status.py')
@@ -158,6 +311,69 @@ describe('a loss across many sites at once', () => {
   });
 });
 
+describe('the 06:40 run itself', () => {
+  const runOnce = (before, reads, events, dry = false) => py(`
+import io, contextlib
+m = load('ka','session-keepalive.py')
+d = arg['dir']; m.STATE_DIR = d; m.STATUS = os.path.join(d,'status.json'); m.SCHEDULE = os.path.join(d,'none.json')
+open(m.SCHEDULE,'w').write('{}')
+if arg['before'] is not None: open(m.STATUS,'w').write(json.dumps(arg['before']))
+led = os.path.join(d,'led.jsonl'); open(led,'w').write(''.join(json.dumps(e)+'\\n' for e in arg['events'])); m.signin_hold.LEDGER = led
+m.load_sites = lambda: {h: {'login': True, 'loginUrl': 'https://%s/' % h, 'label': h} for h in arg['reads']}
+asked = []
+def read(h, e, **k):
+    asked.append(bool(k.get('control'))); return arg['reads'][h]
+m.read_site = read
+m.waiting_groups = lambda: []
+filed = []
+m.file_finding = lambda t, x: filed.append([t, x])
+o, e = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e): code = m.cmd_run(dry_run=arg['dry'])
+print('---JSON---'); print(json.dumps({'code': code, 'filed': filed, 'err': e.getvalue(), 'counts': json.loads(o.getvalue())['counts'], 'after': json.load(open(m.STATUS)), 'control': all(asked)}))`,
+  { dir: mkdtempSync(join(tmpdir(), 'signin-ka-')), before, reads, events, dry });
+  const IN = { signedIn: true, url: 'u' }, OUT = { signedIn: false, signinPage: true, url: 'u' }, UN = { signedIn: true, unproven: 'x', url: 'u' };
+  const was = (hosts) => ({ at: '2026-12-01T06:40:00+00:00', sites: Object.fromEntries(hosts.map(h => [h, { state: 'signed-in' }])) });
+  const H = ['a.test', 'b.test', 'c.test', 'd.test'];
+  const store1 = { at: new Date(Date.now() - 3600e3).toISOString(), cmd: 'store-restored', profile: 'default', restored: 20 };
+  it('a good morning is green, files nothing and compares every site with an empty browser', () => {
+    const r = runOnce(was(H), Object.fromEntries(H.map(h => [h, IN])), []);
+    expect(r).toMatchObject({ code: 0, filed: [], control: true, counts: { 'signed-in': 4, unproven: 0 } });
+  });
+  it('a mass loss is red, named, and one finding', () => {
+    const r = runOnce(was(H), { 'a.test': OUT, 'b.test': OUT, 'c.test': OUT, 'd.test': IN }, []);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/MASS SIGN-OUT: 3 sign-ins .*a\.test, b\.test, c\.test/);
+    expect(r.filed).toHaveLength(1);
+  });
+  it('a mended wipe is red and filed once, not again the next morning', () => {
+    const reads = Object.fromEntries(H.map(h => [h, IN]));
+    const first = runOnce(was(H), reads, [store1]);
+    expect(first.code).toBe(1);
+    expect(first.filed).toHaveLength(1);
+    const next = runOnce(first.after, reads, [store1]);
+    expect(next).toMatchObject({ code: 0, filed: [] });
+  });
+  it('a dry run files nothing and does not use the event up', () => {
+    const reads = Object.fromEntries(H.map(h => [h, IN]));
+    const dry = runOnce({ ...was(H), storeSeenTo: new Date(Date.now() - 7200e3).toISOString() }, reads, [store1], true);
+    expect(dry.filed).toEqual([]);
+    expect(runOnce(dry.after, reads, [store1]).filed).toHaveLength(1);
+  });
+  it('no report to read is the last day looked at, never nothing', () => {
+    expect(runOnce(null, { 'a.test': IN }, [store1]).code).toBe(1);
+  });
+  it('one clash over the file is not an alarm; five are', () => {
+    const e = (n) => Array.from({ length: n }, () => ({ ...store1, cmd: 'store-error', why: 'locked' }));
+    expect(runOnce(was(H), { 'a.test': IN }, e(1)).code).toBe(0);
+    expect(runOnce(was(H), { 'a.test': IN }, e(5)).code).toBe(1);
+  });
+  it('a site the check cannot judge is counted apart and raises nothing', () => {
+    const r = runOnce(was(H), { 'a.test': UN, 'b.test': UN, 'c.test': UN, 'd.test': IN }, []);
+    expect(r).toMatchObject({ code: 0, filed: [], counts: { 'signed-in': 1, unproven: 3, 'signed-out': 0 } });
+    expect(r.after.sites['a.test']).toEqual(expect.objectContaining({ state: 'unproven', unproven: 'x' }));
+  });
+});
+
 describe('sign-ins we deleted ourselves, 24 to 29 Nov 2026', () => {
   const S = 'studio.test';
   const login = (at) => ({ at, cmd: 'login', host: S, profile: 'default' });
@@ -171,6 +387,14 @@ describe('sign-ins we deleted ourselves, 24 to 29 Nov 2026', () => {
     const r = py(`print('---JSON---'); print(json.dumps([sh._wiped(sh._at(x)) for x in arg]))`,
       ['2026-11-24T00:16:59Z', '2026-11-24T00:17:00Z', '2026-11-29T12:23:33Z', '2026-11-29T12:23:34Z']);
     expect(r).toEqual([false, true, true, false]);
+  });
+  it('another profile lost its own once, on 24 Nov, and is judged as usual after that', () => {
+    expect(py(`print('---JSON---'); print(json.dumps([sh._wiped(sh._at(x), 'spotify') for x in arg]))`,
+      ['2026-11-24T02:00:00Z', '2026-11-24T14:00:00Z', '2026-11-27T08:00:00Z'])).toEqual([true, false, false]);
+  });
+  it('an answer to a "which site" wall given then is still remembered', () => {
+    expect(py(`print('---JSON---'); print(json.dumps(sh.kevin_login_after(arg, {'asked.test'}, '2026-11-20T00:00:00Z')))`,
+      [{ at: '2026-11-27T09:00:00Z', cmd: 'login', host: 'b.test', forWall: 'asked.test', profile: 'default' }])).toEqual(['2026-11-27T09:00:00Z', 'b.test']);
   });
   it('his own try inside it is not held against him', () => {
     const fail = (a, b) => py(`print('---JSON---'); print(json.dumps(bool(sh.kevin_signin_failed(arg, {'${S}'}, '2026-11-01T00:00:00Z'))))`, [login(a), read(b, false)]);
@@ -189,6 +413,16 @@ f._look_signed_in = lambda: (n.append(1), False)[1]
 got = [f.signed_in() for _ in range(30)]
 print('---JSON---'); print(json.dumps([len(n), any(got)]))`, {});
     expect(r).toEqual([1, false]);
+  });
+  it('a verdict that cannot tell is not a sign-in there either', () => {
+    expect(py(`
+sys.path.insert(0, os.path.join(${JSON.stringify(SCRIPTS)}, 'content-engine'))
+import facebook_share as f, types
+res = []
+for d in arg:
+    f.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(d)))
+    res.append(f._look_signed_in())
+print('---JSON---'); print(json.dumps(res))`, [{ signedIn: true }, { signedIn: true, unproven: 'x' }, { signedIn: false }])).toEqual([true, false, false]);
   });
   it('the publisher asks through that one door', () => {
     const src = readFileSync(join(SCRIPTS, 'content-engine', 'publish.py'), 'utf8');

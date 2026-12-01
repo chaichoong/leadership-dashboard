@@ -1081,36 +1081,36 @@ function persistSessionCookies(dir, ttlMs) {
 // The spare copy of the sign-ins (scripts/signin-store.js, 1 Dec 2026). Called with the profile free,
 // before anything opens it. A wipe is mended here, so the step that follows finds its sign-ins; an
 // ordinary look takes a spare now and then. It must never stop a step: a fault goes on the ledger.
-const signinStore = require('./signin-store');
 function keepSignins(dir) {
   const profile = path.basename(dir);
   let r;
   try {
-    r = signinStore.guard(dir, { signedInSince: (ms) => kevinDomainsSince(profile, ms) });
+    const signinStore = require('./signin-store');          // here, so a missing file is a ledger line, never a dead robot
+    r = signinStore.guard(dir, { signedInSince: (ms) => kevinSignedInSince(profile, ms) });
     if (r.state === 'restored' || r.state === 'wiped') ledger({ cmd: 'store-' + r.state, profile, ...r });
-    else if (r.state !== 'none') signinStore.snapshot(dir);
+    else if (r.state !== 'none') signinStore.snapshot(dir);  // never over a wipe that stands unmended
   } catch (e) {
     r = { state: 'error', why: String((e && e.message) || e).slice(0, 200) };
     ledger({ cmd: 'store-error', profile, why: r.why });
   }
   return r;
 }
-// After Kevin's own window: his new sign-in is worth a spare at once.
-function spareAfterSignin(dir) {
-  try { signinStore.snapshot(dir, { force: true }); } catch (e) {
+// After Kevin's own window, and after its ledger line, so his sign-in is inside the spare and never
+// "since" it. Not after a window opened on a wipe that could not be mended: that file is no record.
+function spareAfterSignin(dir, before) {
+  if (before && before.state === 'wiped') return;
+  try { require('./signin-store').snapshot(dir, { force: true }); } catch (e) {
     ledger({ cmd: 'store-error', profile: path.basename(dir), why: String((e && e.message) || e).slice(0, 200) });
   }
 }
-// The domains Kevin has signed in to on PROFILE since MS: a restore leaves those exactly as he left them.
-function kevinDomainsSince(profile, ms) {
-  const out = new Set();
+// Has Kevin signed in on PROFILE since MS?
+function kevinSignedInSince(profile, ms) {
   for (const line of fs.existsSync(LEDGER) ? fs.readFileSync(LEDGER, 'utf8').split('\n') : []) {
     if (!line.includes('"login"')) continue;
     let r; try { r = JSON.parse(line); } catch { continue; }
-    if (r.cmd !== 'login' || (r.profile || 'default') !== profile || !(Date.parse(r.at) > ms)) continue;
-    for (const h of [r.host, r.forWall]) if (h) out.add(signinDomain(h));
+    if (r.cmd === 'login' && (r.profile || 'default') === profile && Date.parse(r.at) > ms) return true;
   }
-  return [...out];
+  return false;
 }
 
 // Signed out: a password box, GOV.UK One Login's own pages, or a URL that is
@@ -1273,8 +1273,12 @@ function signedInProof(entry, text) {
 // control: the site's own check, run in an empty throwaway browser. When the empty browser reads signed
 // in too, the verdict proves nothing and carries `unproven`. signedIn itself is left as it was, so a
 // caller that does not know the word behaves as before; one that does never treats it as a yes.
-// The control is kept beside the sign-ins and re-read when it is a fortnight old or the check changes.
+// Only the 06:40 keep-alive runs a control (`session --control`), a fortnight apart or when the check
+// changes, and it is kept beside the sign-ins. Every other caller reads what is kept and waits for
+// nothing: with no control on file it behaves as it always did. An empty browser that met an error, a
+// bot check or no answer saw nothing to compare with, so it is not kept and proves nothing.
 const CONTROL_DAYS = 14;
+const CONTROL_MS = 60000;
 const CONTROL_WHY = 'an empty browser reads this page as signed in too, so the check proves nothing';
 function controlsFile() { return path.join(PROFILE_ROOT, 'controls.json'); }
 function controlSig(entry, start) {
@@ -1286,30 +1290,38 @@ function storedControl(site, entry, start, now = Date.now()) {
   const c = readControls()[`${site} ${start}`];
   return c && c.sig === controlSig(entry, start) && now - Date.parse(c.at) < CONTROL_DAYS * 86400000 ? c : null;
 }
-// Run the site's own check in an empty browser. { reads: 'in' | 'out' | 'bot-check' } or { error }.
+// Run the site's own check in an empty browser. { reads: 'in' | 'out' } or { error }.
 function runControl(site, entry, start) {
   const { spawnSync } = require('child_process');
+  // A control killed part way (its caller timed out) leaves its folder behind: swept here, an hour old.
+  for (const n of fs.readdirSync(os.tmpdir())) {
+    const f = path.join(os.tmpdir(), n);
+    try { if (n.startsWith('od-control-') && Date.now() - fs.statSync(f).mtimeMs > 3600000) fs.rmSync(f, { recursive: true, force: true }); } catch { /* another run took it */ }
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'od-control-'));
   try {
     const r = spawnSync(process.execPath, [__filename, 'session', '--site', site, '--url', start], {
-      encoding: 'utf8', timeout: 120000,
+      encoding: 'utf8', timeout: CONTROL_MS,
       env: Object.assign({}, process.env, { AGENT_BROWSER_PROFILE_ROOT: root, AGENT_BROWSER_SITES_FILE: SITES_FILE,
         AGENT_BROWSER_LEDGER: path.join(root, 'ledger.jsonl'), AGENT_BROWSER_CONTROL: '1' }) });
     if (r.status !== 0) return { error: (r.stderr || String(r.error || 'the control did not run')).trim().slice(-200) };
     const d = JSON.parse(r.stdout);
-    return { reads: d.botCheck ? 'bot-check' : d.signedIn ? 'in' : 'out' };
+    if (d.botCheck) return { error: 'a bot check stopped the empty browser' };
+    if (d.unproven) return { error: String(d.unproven) };
+    return { reads: d.signedIn ? 'in' : 'out' };
   } catch (e) {
     return { error: String((e && e.message) || e).slice(0, 200) };
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-// Why a signed-in verdict proves nothing, or ''. A control that cannot be run is never read as proof.
+// Why a signed-in verdict proves nothing, or ''. `run` is null for a caller that may not wait.
 function controlUnproven(site, entry, start, run = runControl, now = Date.now()) {
   let c = storedControl(site, entry, start, now);
   if (!c) {
+    if (!run) return '';
     const got = run(site, entry, start);
-    if (got.error) return 'the empty-browser control could not be run (' + got.error + ')';
+    if (got.error) return 'the empty-browser control proved nothing (' + got.error + ')';
     c = { sig: controlSig(entry, start), at: new Date(now).toISOString(), reads: got.reads };
     try {
       const all = Object.assign(readControls(), { [`${site} ${start}`]: c });
@@ -4744,14 +4756,14 @@ async function main() {
       // Still open when the 15 minutes ran out (8 Oct 2026): written on the ledger line for diagnosis
       // only. It is NOT used to excuse the window (review): closing the last window with the red
       // button leaves Chrome running, so a real try would read as walked away and be asked for again.
-      let timedOut = false;
+      let timedOut = false, stood = null;
       try {
         // A step that passed its last hold check a moment ago launches within
         // a second or two; wait for it to show before looking for a free profile.
         await new Promise(r => setTimeout(r, 3000));
         await waitForProfile(dir, 5 * 60 * 1000,
           'the robot is still finishing a step in its browser. Nothing is wrong: try this sign-in again in a minute.');
-        keepSignins(dir);
+        stood = keepSignins(dir);
         spawn('open', ['-na', 'Google Chrome', '--args', `--user-data-dir=${dir}`,
           '--use-mock-keychain', '--no-first-run', url], { stdio: 'ignore' }).unref();
         console.log(`Plain Chrome window open for ${host} (no automation attached). Log in, then Cmd+Q that window.`);
@@ -4775,10 +4787,10 @@ async function main() {
         releaseSigninHold(dir);
       }
       const kept = persistSessionCookies(dir);
-      if (!timedOut) spareAfterSignin(dir);                            // a window still open is still writing
       console.log(`Kept ${kept} session cookie(s) alive (${SESSION_COOKIE_HOURS} hours, or the site's own sessionCookieHours).`);
       ledger({ cmd: 'login', host, profile, mode: 'plain-chrome-mock-keychain', sessionCookiesKept: kept,
                ...(forWall ? { forWall } : {}), ...(timedOut ? { timedOut: true } : {}) });
+      if (!timedOut) spareAfterSignin(dir, stood);                     // a window still open is still writing
       return;
     }
     let timedOut = false;
@@ -4811,7 +4823,10 @@ async function main() {
     const shot = arg(rest, 'shot');
     const walk = Array.isArray(entry.sessionWalk) ? entry.sessionWalk : [];
     const walkOnce = () => withPage(profile, false, async (page) => {
-      const answered = await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      // The answer to the page it ENDS on: a challenge answers 403 and then lets the robot through.
+      let status = 0;
+      page.on('response', (r) => { try { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); } catch { /* a page that went away */ } });
+      await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 45000 });
       await page.waitForTimeout(3000);
       // A short check on the door itself would stop the walk at its first click.
       await settleBotCheck(page);
@@ -4849,7 +4864,6 @@ async function main() {
       const verdict = sessionVerdict(url, passwordFields, proofText, title, doors);
       const png = await shoot(page, shot);
       // The site's own error page is not the account either (1 Dec 2026).
-      const status = answered ? answered.status() : 0;
       if (verdict.signedIn && status >= 400) verdict.unproven = `the site answered with an error page (${status})`;
       return { site, signedIn: verdict.signedIn, botCheck: verdict.botCheck, url, title, passwordFields, walked: clicked, text, screenshot: png,
                signinPage: onSigninPage(url, passwordFields, text, title, doors), ...(verdict.door ? { door: verdict.door } : {}),
@@ -4862,7 +4876,7 @@ async function main() {
       : await withSelfRefresh(entry, path.join(PROFILE_ROOT, profile || 'default'), walkOnce, plainRefresh,
         (result) => ledger({ cmd: 'refresh', site, profile, result }));
     if (!asControl && res.signedIn && !res.unproven) {
-      const why = controlUnproven(site, entry, start);
+      const why = controlUnproven(site, entry, start, rest.includes('--control') ? runControl : null);
       if (why) res.unproven = why;
     }
     ledger({ cmd: 'session', site, url: res.url, signedIn: res.signedIn, botCheck: res.botCheck, signinPage: res.signinPage, profile,
@@ -5351,7 +5365,7 @@ module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCrede
                    profileProcs, plainWindowOpen, pickOption, settleBotCheck, withPage, lastKeptCount: () => lastKept, onSigninPage,
                    assertHandoverPlan, fillTokens, runHandover, handoverPlanPath, HANDOVER_DIR, waitForWindowClose, FINAL_ACTION_RE,
                    plainRefresh, withSelfRefresh, selfRefreshEntry, isRefreshWindowLine, holdBy,
-                   doorLanding, controlUnproven, storedControl, controlSig, CONTROL_DAYS, keepSignins, kevinDomainsSince, isBotCheck, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
+                   doorLanding, controlUnproven, storedControl, controlSig, CONTROL_DAYS, keepSignins, kevinSignedInSince, isBotCheck, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
                    loadStandingFacts, declarationWords, DECLARATION_TOPIC_RE, factsOf,
                    loadDeclarationMaps, loadExactCovers, mappedDeclarations, clickMappedNo, NEVER_ROBOT_RE, storedFactsFor, snapshotForm, checkPlannerSteps, carryOn, valueInFacts, valueInLine, pickInLine, gasLineProblem,
                    movedOn, assertNotFinalAction, PLANNER_SCHEMA, isoFromUkDate, CARRY_PAST_RE, NEVER_PAST_RE, MOVE_ON_RE,
