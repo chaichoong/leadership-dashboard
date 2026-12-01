@@ -7905,6 +7905,8 @@ const SIGNIN_STATE = {
     // a sign-in cannot fix that, so the line carries no button.
     'bot-check':     { order: 1, label: 'Bot check',       style: ['var(--warning-bg)', 'var(--warning)'] },
     'unchecked':     { order: 1, label: 'Not checked yet', style: ['var(--warning-bg)', 'var(--warning)'] },
+    // Reads signed in, but so does a browser that never signed in anywhere (1 Dec 2026): not proof.
+    'unproven':      { order: 1, label: 'Cannot tell',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
     'you-signed-in': { order: 2, label: 'You signed in',   style: ['var(--info-bg)', 'var(--info)'] },
     'signed-in':     { order: 3, label: 'Signed in',       style: ['var(--success-bg)', 'var(--success)'] },
     'on-demand':     { order: 4, label: 'When needed',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
@@ -7939,8 +7941,9 @@ function signinLineHtml(ln){
             : 'Short login: sign in when a task asks for it')
         : ln.state === 'you-signed-in' ? `You signed in ${estateAgo(ln.at)}. The robot confirms it at its next check.`
         : ln.state === 'bot-check' ? `Stops the robot with a "verify you are human" check (seen ${estateAgo(ln.at)}). Signing in will not help.`
+        : ln.state === 'unproven' ? `The page looks the same signed in or out, so this check cannot tell (seen ${estateAgo(ln.at)}). Sign in when a task asks for it.`
         : ln.at ? `Checked ${estateAgo(ln.at)} by the ${ln.how || 'robot'}` : 'Not checked yet';
-    const act = (signinNeedsYou(ln) || ln.state === 'on-demand') ? signinButton(ln) : '';
+    const act = (signinNeedsYou(ln) || ln.state === 'on-demand' || ln.state === 'unproven') ? signinButton(ln) : '';
     return `<div class="rs-line" data-rs-line="${esc(ln.state)}">
         <div><span class="rs-label">${esc(ln.label)}</span>
             <span class="agent-pill" style="background:${st.style[0]};color:${st.style[1]};margin-left:6px">${esc(st.label)}</span>
@@ -8017,21 +8020,23 @@ function renderSignins(){
     const lines = p.lines.slice().sort((a, b) => order(a) - order(b) || String(a.label).localeCompare(String(b.label)));
     const pick = st => lines.filter(ln => ln.state === st);
     const needs = lines.filter(signinNeedsYou);
-    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check');
+    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check'), unsure = pick('unproven');
+    // Never "All good" or a bare "signed in" count over sites the check cannot judge.
+    const cant = unsure.length ? `, ${unsure.length} the check cannot tell` : '';
     const needNames = needs.map(ln => ln.label);
     setCount(needNames.length, needNames.length > 0);
     const summary = needNames.length
         ? `<span><strong>${needNames.length === 1 ? 'One sign-in needs' : needNames.length + ' sign-ins need'} you:</strong> ${esc(needNames.join(', '))}.</span>`
         : bot.length
         // Never "All good" beside a site that stops the robot (review, 25 Sep 2026).
-        ? `<span><strong>No sign-in needed.</strong> ${bot.length === 1 ? 'One site stops' : bot.length + ' sites stop'} the robot with a bot check, which a sign-in cannot fix: ${esc(bot.map(ln => ln.label).join(', '))}. ${ok.length} signed in, ${od.length} sign in when a task needs them.</span>`
-        : `<span><strong>All good.</strong> ${ok.length} signed in, ${od.length} sign in when a task needs them${mine.length ? `, ${mine.length} you signed in (the robot confirms at its next check)` : ''}.</span>`;
+        ? `<span><strong>No sign-in needed.</strong> ${bot.length === 1 ? 'One site stops' : bot.length + ' sites stop'} the robot with a bot check, which a sign-in cannot fix: ${esc(bot.map(ln => ln.label).join(', '))}. ${ok.length} signed in, ${od.length} sign in when a task needs them${cant}.</span>`
+        : `<span><strong>${unsure.length ? 'No sign-in needed.' : 'All good.'}</strong> ${ok.length} signed in, ${od.length} sign in when a task needs them${cant}${mine.length ? `, ${mine.length} you signed in (the robot confirms at its next check)` : ''}.</span>`;
     const toggle = `<button type="button" class="btn btn-sm" data-rs-toggle aria-expanded="${_signinsOpen}">${_signinsOpen ? 'Hide the list' : 'Show all ' + lines.length}</button>`;
     // Always on show: what needs him, what stops the robot, and what he has just signed in to.
     const shown = needs.concat(bot, mine);
     let rest = '';
     if(_signinsOpen){
-        rest = ok.concat(od).map(signinLineHtml).join('');
+        rest = ok.concat(unsure, od).map(signinLineHtml).join('');
         if((p.unlisted || []).length) rest += `<div class="rs-note">No sign-in page on file yet, so not listed: ${esc(p.unlisted.join(', '))}. On your Mac, use + Add a new site with each one's sign-in page to add it here.</div>`;
         if((p.skipped || []).length) rest += `<div class="rs-note">Could not list: ${esc(p.skipped.join('; '))}.</div>`;
     }

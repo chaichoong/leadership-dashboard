@@ -105,6 +105,19 @@ test.describe('Robot sign-ins panel on a Mac', () => {
     await expect(panel.locator('[data-rs-signin="portal.bwlegal.co.uk"]')).toHaveAttribute('href', 'robotsignin://site/portal.bwlegal.co.uk');
   });
 
+  test('a site whose check cannot tell is never counted as signed in, nor as needing him (1 Dec 2026)', async ({ page }) => {
+    const panel = await open(page, [signinRow([line('Pingen (letters)', 'app.pingen.com', 'signed-in'),
+      line('Practice shop', 'shop.test', 'unproven', { how: 'robot check' })])]);
+    await expect(panel).toContainText('No sign-in needed. 1 signed in, 0 sign in when a task needs them, 1 the check cannot tell.');
+    await expect(panel).not.toContainText('All good');
+    await expect(page.locator('#signinsCount')).toHaveText('0');
+    await panel.locator('[data-rs-toggle]').click();
+    const ln = panel.locator('[data-rs-line="unproven"]');
+    await expect(ln).toContainText('Cannot tell');
+    await expect(ln).toContainText('this check cannot tell');
+    await expect(panel.locator('[data-rs-signin="shop.test"]')).toHaveAttribute('href', 'robotsignin://site/shop.test');
+  });
+
   test('the keyboard stays on a Sign in button through a redraw, and the change is said once', async ({ page }) => {
     const panel = await open(page, [signinRow(MIXED)]);
     await panel.locator('[data-rs-signin="utilita-apt1"]').focus();

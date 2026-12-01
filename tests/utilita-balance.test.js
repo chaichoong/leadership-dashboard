@@ -662,7 +662,7 @@ print('SIGNEDIN=' + str(r['signedIn']))
         // job lists under `signins` (the podcast upload's `spotify` profile), checked from that profile's
         // own sign-in page. Its main-profile loop never passes one, and no job lists a Utilita flat, so
         // Utilita is still never checked on the wrong profile.
-        expect(keepalive).toMatch(/\n            res = read_site\(host, entry\)\n/);
+        expect(keepalive).toMatch(/\n            res = read_site\(host, entry, control=True\)\n/);
         const schedule = JSON.parse(readFileSync(resolve(root, 'scripts/job-schedule.json'), 'utf8'));
         expect(JSON.stringify(Object.values(schedule).map(v => (v && v.signins) || null))).not.toMatch(/utilita/i);
     });
