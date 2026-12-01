@@ -1338,6 +1338,25 @@ def _iso(d):
     return d.strftime("%Y-%m-%dT%H:%M:%S.000Z") if d else None
 
 
+NOTHING_NEEDS_IT = "nothing needs it"        # the panel line's `how`; os/agents/index.html words it for Kevin
+
+
+NEEDED_FRESH_HOURS = 26                     # one daily run, and a late one
+
+
+def nothing_needs(now, keep, host, profile):
+    """True only when the keep-alive's report RECORDED that nothing uses this sign-in (1 Dec 2026). The
+    panel said "28 sign-ins need you" on a day two did: every signed-out site counted, the rule Kevin
+    ended for cards on 7 Oct. A row that was never looked at, a report with no such field (Utilita's
+    flats have an hourly reader and no row here) or an old report says nothing, so the site still counts.
+    A task that stops on a hidden one raises its own card and wall, which the page lists by itself."""
+    at = _utc(keep.get("at"))
+    if not at or now - at > timedelta(hours=NEEDED_FRESH_HOURS):
+        return False
+    key = host if profile == "default" else "%s (%s)" % (host, profile)
+    return ((keep.get("sites") or {}).get(key) or {}).get("needed") is False
+
+
 def signin_payload(now, src):
     """The panel's list, pure: one line per sign-in with its state, when and how it was known."""
     sites = src.get("sites") or {}
@@ -1411,6 +1430,8 @@ def signin_payload(now, src):
         elif last and last[1] == "signed-out" and profile == "default" \
                 and signin_hold.unheld_signins(history, host, url_host):
             state, at, how = "on-demand", last[0], signin_hold.WHY
+        elif last and last[1] == "signed-out" and nothing_needs(now, keep, host, profile):
+            state, at, how = "on-demand", last[0], NOTHING_NEEDS_IT
         elif last:
             state, at, how = last[1], last[0], last[2]
         else:

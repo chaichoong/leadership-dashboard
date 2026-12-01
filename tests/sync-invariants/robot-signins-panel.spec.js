@@ -118,6 +118,14 @@ test.describe('Robot sign-ins panel on a Mac', () => {
     await expect(panel.locator('[data-rs-signin="shop.test"]')).toHaveAttribute('href', 'robotsignin://site/shop.test');
   });
 
+  test('a signed-out site nothing needs is not asked for, and says why (1 Dec 2026)', async ({ page }) => {
+    const panel = await open(page, [signinRow([line('Pingen (letters)', 'app.pingen.com', 'signed-in'),
+      line('Practice shop', 'shop.test', 'on-demand', { how: 'nothing needs it' })])]);
+    await expect(panel).toContainText('All good. 1 signed in, 1 sign in when a task needs them.');
+    await panel.locator('[data-rs-toggle]').click();
+    await expect(panel.locator('[data-rs-line="on-demand"]')).toContainText('Signed out, and nothing needs it now: sign in when a task asks for it');
+  });
+
   test('the keyboard stays on a Sign in button through a redraw, and the change is said once', async ({ page }) => {
     const panel = await open(page, [signinRow(MIXED)]);
     await panel.locator('[data-rs-signin="utilita-apt1"]').focus();

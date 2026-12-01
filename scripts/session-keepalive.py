@@ -676,6 +676,22 @@ def cmd_run(dry_run=False):
         elif state == "unknown":
             row["error"] = res.get("error", "")
         report["sites"][key] = row
+    # Whether anything uses each sign-in, recorded for every site whatever its state, so the panel asks only
+    # for what is needed and never reads "nobody looked" as "nobody needs it" (review, 1 Dec 2026). A site
+    # whose card is filed under its sign-in page's host is needed when that host is. Not recorded at all
+    # when the waiting read or the job list could not be read.
+    if not needs_error and not needs_problems:
+        try:
+            if groups is None:
+                groups = waiting_groups()
+            for key, row in report["sites"].items():
+                h, prof = split_need(key)
+                doors = {h} if prof else {h, card_host(h, all_sites.get(h) or {}, all_sites)}
+                row["needed"] = any(need_key(d, prof) in needs or waiting_on(d, groups, prof)[0] for d in doors)
+        except Exception as e:                              # noqa: BLE001
+            for row in report["sites"].values():
+                row.pop("needed", None)
+            report["neededError"] = str(e)[:200]
     lost = mass_loss(before.get("sites"), report["sites"])
     # Read up to a mark of its own, so one event is told once. No mark yet, or an
     # unreadable report: the last day, never nothing.

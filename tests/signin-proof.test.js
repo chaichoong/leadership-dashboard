@@ -401,6 +401,55 @@ print('---JSON---'); print(json.dumps([json.loads(row['payload'])['lines'][0]['s
   });
 });
 
+describe('the panel asks for a sign-in only when something needs it', () => {
+  const states = (keep, extra = {}) => py(`
+m = load('es','estate-status.py')
+hosts = ['job.test','task.test','idle.test']
+t = [{'label':h,'host':h,'url':'https://%s/' % h,'profile':'default'} for h in hosts] + [{'label':'two','host':'job.test','url':'https://job.test/','profile':'two'}]
+led = [{'at':'2026-12-02T07:00:00Z','cmd':'session','site':h,'signedIn':False,'signinPage':True} for h in hosts] + [{'at':'2026-12-02T07:00:00Z','cmd':'session','site':'job.test','profile':'two','signedIn':False,'signinPage':True}]
+p = m.signin_payload(datetime(2026,12,2,8,0,tzinfo=timezone.utc), {'targets':t,'sites':{h:{'login':True,'loginUrl':'https://%s/' % h} for h in hosts},'keepalive':arg,'ledger':led})
+print('---JSON---'); print(json.dumps([[l['label'], l['state'], l['how']] for l in p['lines']]))`, keep);
+  const no = { needed: false, state: 'signed-out' }, yes = { needed: true, state: 'signed-out' };
+  const keep = { at: '2026-12-02T06:40:00+00:00', sites: { 'job.test': yes, 'task.test': yes, 'idle.test': no } };
+  const asked = (k) => states(k).filter(x => x[1] === 'signed-out').map(x => x[0]);
+  it('needed: shown as signed out. Recorded as not needed: sign in when needed', () => {
+    expect(states(keep).find(x => x[0] === 'idle.test')).toEqual(['idle.test', 'on-demand', 'nothing needs it']);
+    expect(asked(keep)).toEqual(['job.test', 'task.test', 'two']);           // the profile has no row: nobody looked
+  });
+  it('a profile is judged on its own row', () => {
+    expect(asked({ ...keep, sites: { ...keep.sites, 'job.test (two)': no } })).toEqual(['job.test', 'task.test']);
+  });
+  it.each([['no row', { ...keep, sites: {} }], ['a row nobody filled in', { ...keep, sites: { 'idle.test': { state: 'signed-out', waiting: [] } } }],
+    ['a report 27 hours old', { ...keep, at: '2026-12-01T05:00:00+00:00' }], ['a report with no time', { sites: keep.sites }], ['no report', {}]])('%s hides nothing', (_n, k) => {
+    expect(asked(k)).toContain('idle.test');
+  });
+});
+
+describe('the 06:40 run records what is needed', () => {
+  const needed = (over) => py(`
+import io, contextlib
+m = load('ka','session-keepalive.py'); d = arg['dir']; m.STATE_DIR = d; m.STATUS = os.path.join(d,'status.json'); m.SCHEDULE = os.path.join(d,'s.json')
+open(m.SCHEDULE,'w').write(json.dumps(arg['schedule'])); m.signin_hold.LEDGER = os.path.join(d,'none')
+m.load_sites = lambda: {h: {'login': True, 'loginUrl': u, 'label': h} for h, u in arg['sites'].items()}
+m.read_site = lambda h, e, **k: {'signedIn': True, 'unproven': 'x'} if h == 'unsure.test' else {'signedIn': True}
+def groups():
+    if arg['groups'] is None: raise RuntimeError('HTTP 503')
+    return arg['groups']
+m.waiting_groups = groups; m.file_finding = lambda *a: None
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()): m.cmd_run()
+print('---JSON---'); print(json.dumps({k: r.get('needed', 'not recorded') for k, r in json.load(open(m.STATUS))['sites'].items()}))`,
+  Object.assign({ dir: mkdtempSync(join(tmpdir(), 'signin-need-')), schedule: { pub: { cron: '0 * * * *', mode: 'wrapped', signins: ['job.test'] } },
+    sites: { 'job.test': 'https://job.test/', 'task.test': 'https://task.test/', 'unsure.test': 'https://unsure.test/', 'folded.test': 'https://door.test/', 'door.test': 'https://door.test/' },
+    groups: [{ host: 'task.test', tasks: [{ id: 'rec1', name: 'work' }] }, { host: 'door.test', tasks: [{ id: 'rec2', name: 'work' }] }] }, over));
+  it('for every site whatever its state: a job, a task, or a task on the sign-in page it shares', () => {
+    expect(needed({})).toEqual({ 'job.test': true, 'task.test': true, 'unsure.test': false, 'folded.test': true, 'door.test': true });
+  });
+  it('nothing is recorded when the waiting read fails, or a job\'s list cannot be read', () => {
+    expect(new Set(Object.values(needed({ groups: null })))).toEqual(new Set(['not recorded']));
+    expect(new Set(Object.values(needed({ schedule: { pub: { cron: '0 * * * *', signins: 'job.test' } } })))).toEqual(new Set(['not recorded']));
+  });
+});
+
 describe('a loss across many sites at once', () => {
   const day = (ins, outs = []) => Object.fromEntries([...ins.map(k => [k, { state: 'signed-in' }]), ...outs.map(k => [k, { state: 'signed-out' }])]);
   const loss = (before, after) => py(`m = load('ka','session-keepalive.py'); print('---JSON---'); print(json.dumps(m.mass_loss(arg['b'], arg['a'])))`, { b: before, a: after });
