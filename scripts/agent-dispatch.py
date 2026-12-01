@@ -1853,7 +1853,7 @@ def run_window_problem(task_id, live_view, snapshot):
 
 # ONE CARD PER JOB, part 3: A SUBMIT NEVER ANSWERS AN APPROVAL IT DID NOT SEE (Kevin, 1 Dec 2026: "No
 # more 'shall I?' cards. The agent prepares the work first, and you approve it once"). A run read its
-# queue, submitted a card, Kevin approved it minutes later, and the same run then submitted a second
+# queue, submitted a card, Kevin gave his approval minutes later, and the same run then submitted a second
 # round of the same work (a reformat, a fix to its draft). Submit clears Approval Outcome and Approved
 # At by design, so his approval was wiped and the same job came back to him as a new card: 4 times in
 # 17 Nov to 1 Dec 2026. Staleness is decided from two recorded times only, never from words: when the
