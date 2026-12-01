@@ -301,6 +301,49 @@ describe('the same email is the same words, not the same subject (1 Dec 2026)', 
     expect(b.calls).toHaveLength(0);
   });
 
+  // Review of PR 1050: a small edit can change the meaning, and a share of a long email can hide a paragraph.
+  const LATER = '2099-01-01T00:00:00.000Z';
+  const QUOTE = 'TO: lettings@example-agent.test\nSUBJECT: Re: Holding deposit, Flat 3\n---\nHello Sam,\n\n'
+    + 'We can take the holding deposit of £450 for Flat 3 and hold the room for the applicant until the references come back.\n\n'
+    + 'Kind regards,\nKevin Brittain';
+  it('an amount changed by one word is a new email and sends', () => {
+    const a = run({ cmd: 'send', rows: [], output: QUOTE });
+    const b = run({ cmd: 'send', rows: a.ledger, output: QUOTE.replace('£450', '£540'), approvedAt: LATER });
+    expect(b.message).toBeUndefined();
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('"can" to "cannot" is a new email and sends', () => {
+    const a = run({ cmd: 'send', rows: [], output: QUOTE });
+    const b = run({ cmd: 'send', rows: a.ledger, output: QUOTE.replace('We can take', 'We cannot take'), approvedAt: LATER });
+    expect(b.message).toBeUndefined();
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('a new 30-word paragraph in a long email is a new email and sends', () => {
+    const para = 'The inventory for the flat is attached and the meter readings were taken at the handover. '
+      + 'Please check the smoke alarms, the boiler pressure and the window locks before the tenant collects the keys. ';
+    const long = 'TO: lettings@example-agent.test\nSUBJECT: Re: Handover pack\n---\nHello Sam,\n\n'
+      + para.repeat(16) + '\n\nKind regards,\nKevin Brittain';
+    const extra = 'We would also like a short note on the condition of the garden, the shed and the side gate, '
+      + 'so the next inspection compares like with like at every visit.';
+    expect(extra.split(/\s+/).length).toBe(30);
+    const a = run({ cmd: 'send', rows: [], output: long });
+    expect(a.ledger.slice(-1)[0].bodyWords.length).toBeGreaterThan(500);   // 30 is under 5% of the combined length
+    const b = run({ cmd: 'send', rows: a.ledger, output: long.replace('\n\nKind regards', `\n\n${extra}\n\nKind regards`), approvedAt: LATER });
+    expect(b.message).toBeUndefined();
+    expect(b.calls).toHaveLength(1);
+  });
+
+  it('a date-only edit or a greeting-only edit is still the same email and is refused', () => {
+    const a = first();
+    for (const card of [ORIGINAL.replace('of 17 November', 'of 2 December 2026'), ORIGINAL.replace('Hello Sam,', 'Dear Sam,')]) {
+      const b = run({ cmd: 'send', rows: a.ledger, output: card, approvedAt: LATER });
+      expect(b.calls).toHaveLength(0);
+      expect(b.message).toMatch(/this email already went to/);
+    }
+  });
+
   it('the sent row keeps word hashes, never the words', () => {
     const row = first().ledger.slice(-1)[0];
     expect(row.bodyWords.length).toBeGreaterThan(30);

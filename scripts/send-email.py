@@ -347,9 +347,11 @@ def body_hash(body):
 # compared after dropping: quoted history ("> " lines, "On ... wrote:", "Original Message"), the greeting
 # line, the sign-off block, dates and times, case and punctuation. What is left is kept as one short hash
 # per word (never the text), and two bodies are the same when they differ by no more than
-# max(BODY_SAME_MIN_WORDS, BODY_SAME_SHARE of their combined length) words added or removed.
+# max(BODY_SAME_MIN_WORDS, BODY_SAME_SHARE of their combined length) words added or removed, never more
+# than BODY_SAME_MAX_WORDS, with the same numbers and no negation or reversal among the changed words.
 BODY_SAME_MIN_WORDS = 4
-BODY_SAME_SHARE = 0.05
+BODY_SAME_SHARE = 0.02
+BODY_SAME_MAX_WORDS = 12
 _MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|"
            r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
 _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
@@ -367,9 +369,8 @@ _SIGNOFF_RE = re.compile(r"^(?:kind regards|best regards|warm regards|regards|be
 _QUOTE_START_RE = re.compile(r"^(?:on .{0,300}wrote:|-{2,}\s*original message\s*-*|_{5,})$")
 
 
-def body_words(body):
-    """The words of an email body that make it this email, each as a short hash (see THE SAME EMAIL)."""
-    import hashlib
+def _body_tokens(body):
+    """The words of an email body that make it this email, in order (see THE SAME EMAIL)."""
     lines = []
     for raw in str(body or "").lower().splitlines():
         line = raw.strip()
@@ -385,18 +386,57 @@ def body_words(body):
         if i != filled[0] and _SIGNOFF_RE.match(lines[i]):
             lines = lines[:i]
             break
-    text = "\n".join(lines)
+    text = "\n".join(lines).replace("’", "'")
     for rx in _DATE_RES:
         text = rx.sub(" ", text)
-    return [hashlib.sha256(w.encode("utf-8")).hexdigest()[:8] for w in re.findall(r"[a-z0-9£$€%]+", text)]
+    return re.findall(r"[a-z0-9£$€%]+(?:'[a-z]+)?", text)
 
 
-def same_words(a, b):
-    """True when two body_words() lists are the same email: they differ by only a trivial edit."""
+def _word_hash(word):
+    import hashlib
+    return hashlib.sha256(word.encode("utf-8")).hexdigest()[:8]
+
+
+def body_words(body):
+    """The words of an email body that make it this email, each as a short hash (see THE SAME EMAIL)."""
+    return [_word_hash(w) for w in _body_tokens(body)]
+
+
+def body_numbers(body):
+    """The words of a body that hold a digit once dates are gone (amounts, references, counts), hashed and
+    sorted. Any difference here makes a NEW email however small (review of PR 1050): a corrected amount
+    or reference is exactly the edit Kevin approves to put right."""
+    return sorted(_word_hash(w) for w in _body_tokens(body) if re.search(r"\d", w))
+
+
+# A changed word from this list makes a NEW email however few words changed (review of PR 1050): "can" to
+# "cannot" or "accept" to "decline" is one word and the opposite meaning.
+_REVERSAL_HASHES = {_word_hash(w) for w in (
+    "not", "no", "never", "cannot", "can't", "won't", "don't", "unable", "accept", "refuse", "decline",
+    "agree", "disagree", "yes", "withdraw", "cancel", "confirm")}
+
+
+def same_words(a, b, numbers_a=None, numbers_b=None):
+    """True when two body_words() lists are the same email: they differ by only a trivial edit.
+
+    Never the same when the numbers differ (a row written before numbers were kept is compared on its
+    words alone) or when a changed word is a negation or a reversal. Otherwise at most
+    max(BODY_SAME_MIN_WORDS, BODY_SAME_SHARE of the combined length) words, capped at BODY_SAME_MAX_WORDS,
+    may be added or removed: a new paragraph in a long email is a new email."""
+    from collections import Counter
     from difflib import SequenceMatcher
-    kept = sum(blk.size for blk in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
-    changed = len(a) + len(b) - 2 * kept
-    return changed <= max(BODY_SAME_MIN_WORDS, int(BODY_SAME_SHARE * (len(a) + len(b))))
+    if numbers_a is not None and numbers_b is not None and Counter(numbers_a) != Counter(numbers_b):
+        return False
+    changed = 0
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        moved = a[i1:i2] + b[j1:j2]
+        if _REVERSAL_HASHES.intersection(moved):
+            return False
+        changed += len(moved)
+    limit = min(BODY_SAME_MAX_WORDS, max(BODY_SAME_MIN_WORDS, int(BODY_SAME_SHARE * (len(a) + len(b)))))
+    return changed <= limit
 
 
 def _ts(value):
@@ -457,6 +497,7 @@ def second_send_problem(task_id, mail):
         return {str(a).lower() for a in (to or []) + (cc or [])}
     mine_all = people(mail.get("to"), mail.get("cc"))
     words, whole = body_words(mail.get("body")), body_hash(mail.get("body"))
+    numbers = body_numbers(mail.get("body"))
     for r in rows:
         # The same email to ANY of the same people, on TO or CC on either side: a minor edit that adds a
         # CC, a second TO, or moves the first person to CC never sends them a second copy (review rounds
@@ -470,7 +511,8 @@ def second_send_problem(task_id, mail):
             continue
         row_subject = subject_key(r.get("subject"))
         if r.get("event") is not None and isinstance(r.get("bodyWords"), list):
-            same = same_words(words, r["bodyWords"])
+            row_numbers = r.get("bodyNumbers") if isinstance(r.get("bodyNumbers"), list) else None
+            same = same_words(words, r["bodyWords"], numbers if row_numbers is not None else None, row_numbers)
         elif r.get("event") is not None and r.get("bodyHash"):
             same = r["bodyHash"] == whole
         else:
@@ -958,7 +1000,7 @@ def _cmd_send(args):
                    "from": mail["from"] or PERSONAL_SENDER,
                    "to": mail["to"], "cc": mail["cc"],
                    "subject": mail["subject"], "bodyHash": body_hash(mail["body"]),
-                   "bodyWords": body_words(mail["body"])})
+                   "bodyWords": body_words(mail["body"]), "bodyNumbers": body_numbers(mail["body"])})
 
     try:
         result = worker_call(SEND_URL, payload)
@@ -978,7 +1020,8 @@ def _cmd_send(args):
                    "from": mail["from"] or "(default)",
                    "to": mail["to"], "cc": mail["cc"],
                    "subject": mail["subject"], "bodyHash": body_hash(mail["body"]),
-                   "bodyWords": body_words(mail["body"]), "taskName": mail["taskName"],
+                   "bodyWords": body_words(mail["body"]), "bodyNumbers": body_numbers(mail["body"]),
+                   "taskName": mail["taskName"],
                    "messageId": result.get("id"),
                    "threadId": result.get("threadId")})
     # The dated trail (Kevin, 8 Sep 2026): a send that only lives in a local
@@ -2013,7 +2056,7 @@ def _resolve_intent(args):
                        "from": last.get("from"), "to": to,
                        **({"cc": last["cc"]} if "cc" in last else {}),
                        "subject": last.get("subject"), "bodyHash": last.get("bodyHash"),
-                       **({"bodyWords": last["bodyWords"]} if "bodyWords" in last else {}),
+                       **{k: last[k] for k in ("bodyWords", "bodyNumbers") if k in last},
                        "recovered": True, "messageId": hits[0].get("id"),
                        "note": f"found in {account} Sent by resolve-intent"})
         print(json.dumps({"resolved": args.task, "went": True, "account": account,
