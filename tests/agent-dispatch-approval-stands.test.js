@@ -7,11 +7,11 @@
 // B. A submit equal to the card Kevin approved as-is (and still on the task, approved_text_changed False) is
 //    refused, nothing written, his approval kept, and verify reads it as a hand-back owed, never a park.
 // C. Any difference goes to him as a card exactly as before, with one code-written CHANGED SINCE APPROVED line.
-// D. A decision card whose recommended option sends something carries the work prepared; his plain approval
-//    carries that work, unchanged, without a second card.
+//    BOUNDED: only while the approval is at most 7 days old and has been used for at most 2 refusals; after
+//    that the same card goes back to him, saying nothing changed and why it is back.
 // E. Money, legal, merge, signature, Your step and sign-in cards, minor edits and words: as before.
 //
-// These drive the real cmd_escalate, cmd_route, cmd_submit, cmd_annotate and settle_no_cards. Only Airtable is
+// These drive the real cmd_submit, cmd_annotate and settle_no_cards. Only Airtable is
 // swapped for an in-memory board whose LAST_MODIFIED_TIME({Agent Output}) follows the writes, so the real
 // approved_text_changed() runs. Every name, address and amount is invented.
 import { describe, it, expect } from 'vitest';
@@ -42,8 +42,8 @@ const PLAIN_APPROVE = 'The robot sends one email to the run organiser.';
 //   annotate {note}               the real cmd_annotate
 //   verify {actions, readAt}      the real settle_no_cards (readAt: 'before' the last submit, or 'start')
 //   stands {output, agent, tier1} approval_stands() alone (for the excluded kinds)
-function run(steps, { changedCheck = 'real' } = {}) {
-  const cfg = { steps, changedCheck, T, AGENT, NAME, PLAIN_TASK, PLAIN_APPROVE };
+function run(steps, { changedCheck = 'real', baseAgoH = 6 } = {}) {
+  const cfg = { steps, changedCheck, baseAgoH, T, AGENT, NAME, PLAIN_TASK, PLAIN_APPROVE };
   const script = `
 import importlib.util, json, os, io, re, sys, types, tempfile, contextlib
 from datetime import datetime, timedelta, timezone
@@ -52,7 +52,7 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 cfg = json.loads(${JSON.stringify(JSON.stringify(cfg))})
 AF, T = m.AF, cfg["T"]
-BASE = datetime.now(timezone.utc) - timedelta(hours=6)
+BASE = datetime.now(timezone.utc) - timedelta(hours=cfg["baseAgoH"])
 tick = [0]
 def now():
     tick[0] += 1
@@ -145,6 +145,8 @@ for st in cfg["steps"]:
         r["handbacks"] = hb
         try: r["mustLand"] = json.load(open(os.path.join(tmp, m.MUST_LAND_LEDGER)))
         except Exception: r["mustLand"] = None
+    elif op == "corrupt":
+        open(os.path.join(tmp, m.APPROVAL_STANDS_LEDGER), "w").write("not json\\n")
     elif op == "stands":
         f = dict(store)
         for k, v in (st.get("fields") or {}).items():
@@ -271,7 +273,7 @@ describe('C: anything different is a card that says what changed, at the top', (
     const { results } = run([...approvedCard(), { op: 'submit', output: card({ word: 'Hi' }),
       plainApprove: 'Changed since you approved on 1 Dec 2026: nothing. The robot sends one email.' }]);
     expect(results[2].err).toContain('a line only the dispatcher writes');
-    const a = run([{ op: 'annotate', note: 'PREPARED WORK APPROVED [2026-12-01T10:00:00.000Z] sha256:' + '0'.repeat(64) }]).results[0];
+    const a = run([{ op: 'annotate', note: '[01 Dec 2026 10:00 — agent-dispatch] CHANGED SINCE APPROVED (round 2): nothing.' }]).results[0];
     expect(a.code).toBe(1);
     expect(a.err).toContain('a line only the dispatcher writes');
   });
@@ -304,92 +306,53 @@ describe('E: money and legal cards ask every time, exactly as before', () => {
   });
 });
 
-const prepared = (body) => `WHAT THIS IS:
-The organiser of the Example 10k asked whether our club team is entering.
+describe('B is bounded: an approval that cannot be carried out comes back to Kevin, never a loop', () => {
+  const backLine = /: nothing \(back because it could not be carried out: (.*)\)\.$/;
 
-WHAT HAS HAPPENED:
-They emailed on 28 Nov 2026 with the team list form. The entry fee is £150.00.
-
-OPTIONS:
-A. Confirm the entry by email now.
-B. Leave it until the team list is final.
-
-RECOMMENDED: A, the form closes on Friday.
-
-PREPARED WORK (approving this card approves it):
-${body}
-END PREPARED WORK`;
-
-describe('D: the work prepared with the question is approved once', () => {
-  const chain = (submitted, approve = { op: 'approve' }, extra = []) => run([
-    { op: 'escalate', brief: prepared(card()), acts: 'email' }, approve, ...extra, { op: 'route' },
-    { op: 'submit', output: submitted }]).results;
-
-  it('escalate with an outbound recommendation refuses a card with no prepared work', () => {
-    const r = run([{ op: 'escalate', brief: prepared(card()).split('PREPARED WORK')[0], acts: 'email' }]).results[0];
-    expect(r.err).toMatch(/--recommended-acts email: the recommended option reaches the world, and the brief carries no prepared work/);
-    const ok = run([{ op: 'escalate', brief: prepared(card()), acts: 'email' }]).results[0];
-    expect(ok.code, ok.err).toBe(0);
-    expect(ok.output).toContain('PREPARED WORK (approving this card approves it):');
-    const none = run([{ op: 'escalate', brief: prepared(card()), acts: 'none' }]).results[0];
-    expect(none.err).toContain('says the recommended option sends nothing');
-    const bad = run([{ op: 'escalate', brief: prepared(card().replace('**Carrying this out will involve:**', 'Then:')), acts: 'email' }]).results[0];
-    expect(bad.err).toContain('its prepared work is not a card that can be carried out');
+  it('the first two identical resubmits are refused; the third goes to him as a card saying nothing changed', () => {
+    const { results, ledger } = run([...approvedCard(), { op: 'submit', output: card() }, { op: 'submit', output: card() },
+      { op: 'submit', output: card() }]);
+    expect(results[2].err).toContain('Kevin approved this exact card');
+    expect(results[3].err).toContain('Kevin approved this exact card');
+    expect(ledger.trim().split('\n')).toHaveLength(2);
+    const third = results[4];
+    expect(third.code, third.err).toBe(0);
+    expect(third.status).toBe('Approval');
+    expect(third.outcome).toBe('');
+    expect(changedLine(third.notes)).toMatch(/^Changed since you approved on \d{1,2} [A-Z][a-z]{2} \d{4}: nothing \(back because/);
+    expect(changedLine(third.notes).match(backLine)[1]).toBe('refused as unchanged 2 times since then');
   });
 
-  it('after "Approved as-is", the same work is carried under that approval: no second card', () => {
-    const r = chain(card());
-    const routed = r[2], s = r[3];
-    expect(routed.notes).toMatch(/— agent-dispatch\] PREPARED WORK APPROVED \[.*\] sha256:[0-9a-f]{64}/);
-    expect(routed.outcome).toBe('');                   // the decision itself was carried out, as before
-    expect(s.code, s.err).toBe(0);
-    expect(s.status).toBe('Today');
-    expect(s.outcome).toBe('Approved as-is');
-    expect(s.approvedAt).toBe(r[1].approvedAt);        // his time, not a new one
-    expect(s.output).toBe(card());
-    expect(s.notes).toMatch(/— agent-dispatch\] CARRIED UNDER APPROVAL \(round 1\): this card is the prepared work Kevin approved as-is/);
-    expect(s.out).toContain('"carriedUnderApproval": true');
+  it('a new approval starts a new count', () => {
+    const { results } = run([...approvedCard(), { op: 'submit', output: card() }, { op: 'submit', output: card() },
+      { op: 'approve' }, { op: 'submit', output: card() }]);
+    expect(results[5].err).toContain('Kevin approved this exact card');
   });
 
-  it('anything different is a normal card with what changed at the top', () => {
-    const s = chain(card({ amount: '£175.00' }))[3];
-    expect(s.status).toBe('Approval');
-    expect(s.outcome).toBe('');
-    expect(changedLine(s.notes)).toMatch(/: the amount \(£150\.00, now £175\.00\); the words\.$/);
+  it('an approval more than 7 days old is not used: the card goes back to him, saying why', () => {
+    const { results } = run([...approvedCard(), { op: 'submit', output: card() }], { baseAgoH: 24 * 7 + 2 });
+    expect(results[2].code, results[2].err).toBe(0);
+    expect(results[2].status).toBe('Approval');
+    expect(changedLine(results[2].notes).match(backLine)[1]).toBe('approved more than 7 days ago');
   });
 
-  it('any other answer than "Approved as-is" gives no shortcut', () => {
-    for (const approve of [{ op: 'approve', outcome: 'Approved with minor edits' },
-                           { op: 'approve', feedback: 'Yes, but wait for the team list' }]) {
-      const r = chain(card(), approve);
-      expect(r[2].notes).not.toContain('PREPARED WORK APPROVED');
-      expect(r[3].status).toBe('Approval');
-      expect(r[3].outcome).toBe('');
-    }
+  it('CONTROL: an approval just under 7 days old is still used', () => {
+    const { results } = run([...approvedCard(), { op: 'submit', output: card() }], { baseAgoH: 24 * 7 - 3 });
+    expect(results[2].err).toContain('Kevin approved this exact card');
   });
 
-  it('the agent cannot change the prepared work after his approval and keep the shortcut', () => {
-    // Rewritten after he approved: approved_text_changed is True, so no stamp and no shortcut.
-    const swapped = run([{ op: 'escalate', brief: prepared(card()), acts: 'email' }, { op: 'approve' },
-      { op: 'edit', output: 'DECIDE: Send the confirmation?\n\n' + prepared(card({ to: 'someone@else.test' })) },
-      { op: 'route' }, { op: 'submit', output: card({ to: 'someone@else.test' }) }]).results;
-    expect(swapped[3].notes).not.toContain('PREPARED WORK APPROVED');
-    expect(swapped[4].status).toBe('Approval');
-    // Rewritten after the stamp: the hash no longer matches, so no shortcut.
-    const after = run([{ op: 'escalate', brief: prepared(card()), acts: 'email' }, { op: 'approve' }, { op: 'route' },
-      { op: 'edit', output: 'DECIDED (Kevin, 1 Dec 2026): Approved as-is\n\nDECIDE: x\n\n' + prepared(card({ to: 'someone@else.test' })) },
-      { op: 'submit', output: card({ to: 'someone@else.test' }) }]).results;
-    expect(after[2].notes).toContain('PREPARED WORK APPROVED');
-    expect(after[4].status).toBe('Approval');
-    expect(after[4].outcome).toBe('');
+  it('an unreadable refusal count sends the card to Kevin, never another refusal', () => {
+    const { results } = run([...approvedCard(), { op: 'corrupt' }, { op: 'submit', output: card() }]);
+    expect(results[3].code, results[3].err).toBe(0);
+    expect(results[3].status).toBe('Approval');
+    expect(results[3].notes).toMatch(/NOT CHECKED BY CODE \(round 1\): approval check: it could not run/);
   });
+});
 
-  it('a payment prepared on a decision card still comes back as its own card', () => {
-    const pay = 'MARK FOR PAYMENT\nPAYEE: Example Run Club\nAMOUNT: £150.00\nDUE: 2026-12-05\n\n'
-      + '**Carrying this out will involve:** listing £150.00 to Example Run Club on Friday\'s payment run.';
-    const r = run([{ op: 'escalate', brief: prepared(pay), acts: 'payment' }, { op: 'approve' }, { op: 'route' },
-      { op: 'stands', output: pay }]).results;
-    expect(r[0].code, r[0].err).toBe(0);
-    expect(r[3].stands).toBeNull();
+describe('a decision card is never judged by B or C', () => {
+  it('a DECIDE card he approved, then a submit of the same words: a card exactly as before', () => {
+    const decide = 'DECIDE: Send the confirmation?\n\n' + card();
+    const r = run([...approvedCard(decide), { op: 'stands', output: decide }]).results[2];
+    expect(r.stands).toBeNull();
   });
 });

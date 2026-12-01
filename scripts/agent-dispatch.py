@@ -5280,28 +5280,25 @@ def role_agent_problem(rec_id, roster, verb):
 DECIDED_NOTE_MARK = "Decision carried out"
 
 
-def decision_carry_out_fields(tf, stamp, task_id=None):
+def decision_carry_out_fields(tf, stamp):
     """The fields that close an ANSWERED decision card when the foreman makes
     the move Kevin named (route or handover). Without this the card kept its
     outcome and its DECIDE: line, so build_queue filed it as `decided` on
     every run, the board routed it again every slot, and after seven days
     it was escalated again with the same question (review finding, 15 Sep
-    2026). Returns {} when the task is not an answered card. With TASK_ID, a
-    card carrying prepared work he approved as-is also gets the stamp that lets
-    that work through unchanged, never asked again (prepared_approval_stamp)."""
+    2026). Returns {} when the task is not an answered card."""
     if not (is_decide_card(tf.get(AF["agentOutput"])) and sel(tf.get(AF["approvalOutcome"]))):
         return {}
     outcome = sel(tf.get(AF["approvalOutcome"]))
     feedback = str(tf.get(AF["approvalFeedback"]) or "").strip()
     verdict = outcome + (f" — {feedback}" if feedback else "")
     prior = str(tf.get(AF["agentOutput"]) or "").strip()
-    prepared = prepared_approval_stamp(task_id, tf) if task_id else ""
     return {
         AF["approvalOutcome"]: None,
         AF["approvedAt"]: None,
         AF["sentForApprovalBy"]: [],
         AF["agentOutput"]: (f"DECIDED (Kevin, {stamp}): {verdict}\n\n" + prior)[:95000],
-        "_note": f"[{stamp} — agent-dispatch] {DECIDED_NOTE_MARK}: {verdict}" + (f"\n\n{prepared}" if prepared else ""),
+        "_note": f"[{stamp} — agent-dispatch] {DECIDED_NOTE_MARK}: {verdict}",
     }
 
 
@@ -5318,7 +5315,7 @@ def cmd_route(args):
     fields = {AF["teamMember"]: [args.to]}
     tf = (get_task(args.task).get("fields", {}) or {})
     stamp = datetime.now(LONDON).strftime("%d %b %Y")
-    decided = decision_carry_out_fields(tf, stamp, args.task)
+    decided = decision_carry_out_fields(tf, stamp)
     verdict_moved = False
     if decided:
         note = decided.pop("_note")
@@ -5643,63 +5640,6 @@ def decision_track_record(task_id, tf, emails=(), refs=(), properties=(), gmail=
         return f"{TRACK_RECORD_MARK} not built ({str(e)[:120]})"
 
 
-def prepared_format_help():
-    """The prepared-work format, said where an escalate is refused for it (D)."""
-    return (
-        "       The recommended option reaches the world, so the work goes on the card, prepared, and his yes\n"
-        "       approves it (Kevin, 1 Dec 2026: \"The agent prepares the work first, and you approve it once\").\n"
-        "       In the brief, on lines of their own:\n"
-        f"         {PREPARED_OPEN}\n"
-        "         <the card exactly as you would submit it: TO:/FROM:/SUBJECT:/---/body, a POST letter, a TEXT TO\n"
-        "          text, or a MARK FOR PAYMENT block, ending with the **Carrying this out will involve:** line>\n"
-        f"         {PREPARED_CLOSE}\n"
-        "       After his plain approval, submit that card word for word and it is carried out under it. A payment\n"
-        "       still comes back to him as its own card, every time.")
-
-
-def brief_outside_prepared(brief):
-    """The brief with its one prepared-work block (markers included) taken out, for the brief's own checks."""
-    lines = str(brief or "").splitlines()
-    opens = [i for i, ln in enumerate(lines) if ln.strip() == PREPARED_OPEN]
-    closes = [i for i, ln in enumerate(lines) if ln.strip() == PREPARED_CLOSE]
-    if len(opens) != 1 or len(closes) != 1 or closes[0] <= opens[0]:
-        return str(brief or "")
-    return "\n".join(lines[:opens[0]] + lines[closes[0] + 1:])
-
-
-def prepared_work_problem(acts, brief, task_name="", task_id=""):
-    """Why a decision card's prepared work is missing or cannot be carried out, or '' (D). ACTS is what the
-    RECOMMENDED option does, declared by the agent (--recommended-acts): never read from its words."""
-    if acts not in RECOMMENDED_ACTS:
-        return f"--recommended-acts must be one of {', '.join(RECOMMENDED_ACTS)}, not {acts!r}"
-    marked = PREPARED_OPEN in brief or PREPARED_CLOSE in brief
-    if acts == "none":
-        return ("the brief carries a prepared work block, but --recommended-acts says the recommended option sends "
-                "nothing: say what it sends (email, letter, text or payment)" if marked else "")
-    block = prepared_block(brief)
-    if not block:
-        return (f"--recommended-acts {acts}: the recommended option reaches the world, and the brief carries no "
-                "prepared work (exactly one block, its two marker lines each on a line of its own).\n"
-                + prepared_format_help())
-    problem = carry_out_problem(block) or stands_mark_problem(block)
-    if not problem and (YOUR_STEP_MARK in block or SIGNIN_NEEDED_RE.search(block) or kevin_only_steps(block)):
-        problem = "a Your step, sign-in or KEVIN ONLY step is never prepared work: it comes back to him as its own card"
-    if problem:
-        return f"its prepared work is not a card that can be carried out: {problem}"
-    if acts == "payment":
-        return "" if PAYMENT_CARD_RE.search(block) else (
-            "--recommended-acts payment: the prepared work carries no MARK FOR PAYMENT block")
-    kind = detect_kind(block)
-    if (acts == "letter") != (kind == "post"):
-        return (f"--recommended-acts {acts}, but the prepared work is a {kind} card: prepare the "
-                f"{'POST letter' if acts == 'letter' else acts} the recommended option sends")
-    try:
-        validate_any_submission(block, task_name=task_name, task_id=task_id)
-    except EmailFormatError as exc:
-        return f"its prepared work would be refused at submit: {exc}"
-    return ""
-
-
 def cmd_escalate(args):
     """Submit the task to Kevin's gate as a decision card with its brief.
     Idempotent: a task already at Approval carrying a briefed DECIDE: card is
@@ -5763,13 +5703,8 @@ def cmd_escalate(args):
     except (OSError, UnicodeDecodeError) as e:
         sys.exit(f"REFUSED: the brief file for {args.task} could not be read ({str(e)[:160]}).\n" + BRIEF_FORMAT_HELP)
     said = kevin_said(tf)
-    # The prepared work is a card in its own format, so its TO: and carrying-out lines are read inside its
-    # markers only, never as the brief's own (1 Dec 2026).
-    problem = (decision_brief_problem(brief_outside_prepared(brief), ask, tf.get(AF["name"]) or "", said)
-               or plain_summary_problem(getattr(args, "plain_task", None), getattr(args, "plain_approve", None))
-               or prepared_work_problem(getattr(args, "recommended_acts", None) or "none", brief,
-                                        tf.get(AF["name"]) or "", args.task)
-               or stands_mark_problem(ask, getattr(args, "plain_task", None), getattr(args, "plain_approve", None)))
+    problem = (decision_brief_problem(brief, ask, tf.get(AF["name"]) or "", said)
+               or plain_summary_problem(getattr(args, "plain_task", None), getattr(args, "plain_approve", None)))
     if problem:
         sys.exit(f"REFUSED: {args.task} is not ready for Kevin: {problem}.\n" + BRIEF_FORMAT_HELP)
     problem = approve_line_step_problem(getattr(args, "plain_approve", None))
@@ -6012,7 +5947,7 @@ def cmd_decided(args):
     lead = (getattr(args, "on_card", None) or "").strip()
     if lead and lead != args.task:
         return decided_on_card(args.task, tf, lead, (getattr(args, "until", None) or "").strip(), stamp)
-    fields = decision_carry_out_fields(tf, stamp, args.task)
+    fields = decision_carry_out_fields(tf, stamp)
     if not fields:
         sys.exit(f"REFUSED: {args.task} is not an answered decision card (a DECIDE: card with Kevin's verdict "
                  "on it), so there is no answer to record. If ONE card he answered covers this task and names "
@@ -6156,7 +6091,7 @@ def cmd_handover(args):
             f"({args.to}): {reason}")
     # An answered decision card handed on IS the decision being carried out:
     # close the card too, or it is filed as `decided` on every later run.
-    decided = decision_carry_out_fields(tf, stamp, args.task)
+    decided = decision_carry_out_fields(tf, stamp)
     if decided:
         note = decided.pop("_note") + "\n\n" + note
     patch_task(args.task, {
@@ -8252,7 +8187,9 @@ def cmd_submit(args):
                  "YYYY-MM-DD`). If a wall stops you, record it:\n"
                  f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN|SITE|TOOL|KEVIN "
                  "--subject <what> --why \"<what you saw>\"\n"
-                 "       If the work must change, change it: a changed card goes to Kevin with what changed at the top.")
+                 "       If the work must change, change it: a changed card goes to Kevin with what changed at the top.\n"
+                 f"       This refusal holds at most {STANDS_MAX_REFUSALS} times and {STANDS_MAX_DAYS} days per approval; "
+                 "after that the same card goes back to Kevin, saying it could not be carried out.")
 
     # THE RULES THE ROBOTS KEPT BREAKING (16 Nov 2026), each a refusal that says what it found and what
     # to write instead. The bank and the book are read only when the output is the shape a rule is about.
@@ -8668,41 +8605,8 @@ def cmd_submit(args):
     # approvals page shows it at the top of the card (apvChangedSince in os/agents/index.html).
     if stands and stands["mode"] == "changed":
         stamps.append(note_line("agent-dispatch", f"{CHANGED_MARK} (round {round_no}): {stands['banner']}"))
-    if stands and stands["mode"] == "carry":
-        when = _utc(stands["at"]).astimezone(LONDON)
-        stamps.append(note_line("agent-dispatch", f"{CARRIED_UNDER_MARK} (round {round_no}): this card is the "
-                                f"prepared work Kevin approved as-is on {when.day} {when.strftime('%b %Y %H:%M')} on "
-                                "the decision card, unchanged (who it goes to, the amounts and the words match), so "
-                                "it is carried out under that approval and not asked again."))
     tf[AF["notes"]] = append_notes(tf.get(AF["notes"]), *stamps)
     tf["_receiptAdded"] = True
-
-    # THE PREPARED WORK HE ALREADY APPROVED (D): written as the approved work card, his approval kept (restored
-    # to the time he gave it when the decision was carried out), and handed back to be carried out.
-    if stands and stands["mode"] == "carry":
-        carry = {
-            AF["agentOutput"]: output[:95000],
-            AF["taskType"]: args.type,
-            AF["status"]: "Today",
-            AF["sentForApprovalBy"]: [args.agent],
-            AF["teamMember"]: [args.agent],
-            AF["approvalOutcome"]: "Approved as-is",
-            AF["approvalFeedback"]: None,
-            AF["approvedAt"]: stands["at"],
-            AF["completion"]: None,
-            AF["notes"]: str(tf.get(AF["notes"]) or "")[-90000:],
-            **plain_summary_fields(args),
-        }
-        patch_task(args.task, carry)
-        back = get_task(args.task).get("fields", {}) or {}
-        if sel(back.get(AF["approvalOutcome"])) != "Approved as-is" or not (back.get(AF["agentOutput"]) or "").strip():
-            sys.exit(f"ERROR: submit of {args.task} did not stick: the prepared work was written under Kevin's "
-                     "approval, but the task does not read back approved with the card. Retry the submit.")
-        print(json.dumps({"submitted": args.task, "carriedUnderApproval": True, "approvedAt": stands["at"],
-                          "status": "Today", "type": args.type, "chars": len(output),
-                          "why": "the prepared work Kevin approved on the decision card, unchanged: carry it out now",
-                          **({"notChecked": unchecked} if unchecked else {})}))
-        return 0
 
     files_itself = informational_only(output, args.type, tier1=bool(getattr(args, "tier1", False)))
     if not files_itself and is_inbound and args.type in REPORT_TYPES \
@@ -8903,8 +8807,7 @@ def cmd_annotate(args):
         sys.exit(f"ERROR: refusing a note on {args.task} that writes the '{DECIDED_NOTE_MARK}' mark. Only "
                  "the dispatcher writes it, when it carries out Kevin's answer on a decision card.")
     if stands_mark_problem(args.note):
-        # Only the dispatcher writes these (1 Dec 2026): a typed one would tell Kevin's card what changed, or
-        # carry work under an approval he gave for something else.
+        # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
         sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
@@ -10251,39 +10154,29 @@ def approved_text_changed(task_id):
 # ─── YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026) ───────────────────────────────────────────
 # Kevin: "Your approval stands through a snag. The system records what you approved: who it goes to, the
 # amount and the exact words. If a retry changes none of those, it carries on without asking. If anything
-# differs, you get a card that says what changed at the top." And: "No more 'shall I?' cards. The agent
-# prepares the work first, and you approve it once."
-#   B. While "Approved as-is" stands with no words of his, and approved_text_changed() proves the Agent
-#      Output is the card he saw, that card IS what he approved. A submit equal to it (whitespace aside) is
-#      refused: nothing written, his approval kept, the run told to carry it out or record the wall. Verify
-#      reads the refusal from APPROVAL_STANDS_LEDGER as a hand-back owed, never a park.
-#   C. Anything different goes to him exactly as before, plus one code-written Notes line for the round
-#      (CHANGED_MARK) that the approvals page shows at the top of the card. An agent never writes it.
-#   D. A decision card whose recommended option sends an email, letter or text, or instructs a payment, carries
-#      that work prepared between PREPARED_OPEN and PREPARED_CLOSE (escalate --recommended-acts). His plain
-#      "Approved as-is" approves that block: route/handover/decided stamp PREPARED_APPROVED_MARK with its hash,
-#      and a later submit equal to the block is written as the approved work, with a dated
-#      CARRIED_UNDER_MARK line, never asked again. Anything else is a card under C.
+# differs, you get a card that says what changed at the top."
+#   A. While "Approved as-is" stands with no words of his, and approved_text_changed() proves the Agent
+#      Output is the card he saw, that card IS what he approved. No new ledger.
+#   B. A submit equal to it (whitespace aside, so on who it goes to, every amount and the words) is refused:
+#      nothing written, his approval kept, the run told to carry it out or record the wall. Verify reads the
+#      refusal from APPROVAL_STANDS_LEDGER as a hand-back owed, never a park. BOUNDED so it cannot loop: only
+#      while the approval is at most STANDS_MAX_DAYS old and has been used for at most STANDS_MAX_REFUSALS
+#      refusals; after that the same card goes back to him, saying nothing changed and why it is back.
+#   C. Anything different goes to him exactly as before (the wipe stays), plus one code-written Notes line for
+#      the round (CHANGED_MARK) that the approvals page shows at the top of the card. An agent never writes it.
 #   E. Money and legal cards ask every time (stands_excluded), and so does a card with a document, which code
-#      cannot compare. Every check that cannot run falls back to a card. Equality and headers only: no fuzzy
-#      matching, no word lists.
+#      cannot compare, and a decision card. Every check that cannot run falls back to a card. Equality and
+#      headers only: no fuzzy matching, no word lists.
 APPROVAL_STANDS_LEDGER = "approval-stands.jsonl"
 CHANGED_MARK = "CHANGED SINCE APPROVED"
 CHANGED_LEAD = "Changed since you approved on"
-PREPARED_OPEN = "PREPARED WORK (approving this card approves it):"
-PREPARED_CLOSE = "END PREPARED WORK"
-PREPARED_APPROVED_MARK = "PREPARED WORK APPROVED"
-CARRIED_UNDER_MARK = "CARRIED UNDER APPROVAL"
-RECOMMENDED_ACTS = ("none", "email", "letter", "text", "payment")
-STANDS_MARKS = (CHANGED_MARK, CHANGED_LEAD, PREPARED_APPROVED_MARK, CARRIED_UNDER_MARK)
+STANDS_MARKS = (CHANGED_MARK, CHANGED_LEAD)
+STANDS_MAX_DAYS = 7
+STANDS_MAX_REFUSALS = 2
 STANDS_DOC_NOTE = "the document (code cannot check it is the one you approved)"
 _STANDS_AMOUNT_RE = re.compile(r"(?:£|\bGBP)[ \t]?(\d[\d,]*(?:\.\d+)?)", re.I)
 _STANDS_RECIPIENT_RE = re.compile(r"^[ \t]*(?:TO|CC|BCC|TEXT TO|PAYEE|PAY TO)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
 _STANDS_DOC_RE = re.compile(r"^[ \t]*(?:DOCUMENT|ATTACH)[ \t]*:", re.I | re.M)
-_PREPARED_STAMP_RE = re.compile(r"^\[[^\]\n]* — agent-dispatch\] " + re.escape(PREPARED_APPROVED_MARK)
-                                + r" \[(?P<at>[^\]\n]+)\] sha256:(?P<h>[0-9a-f]{64})", re.M)
-_CARRIED_UNDER_RE = re.compile(r"^\[(?P<day>\d{1,2} \w{3} \d{4}) \d{2}:\d{2} — agent-dispatch\] "
-                               + re.escape(CARRIED_UNDER_MARK) + r"\b", re.M)
 
 
 def stands_words(text):
@@ -10352,8 +10245,9 @@ def stands_changes(old, new):
     return changes
 
 
-def stands_banner(approved_at, changes, document=False):
-    """The one line the approvals page shows at the top of the card, built only from the comparison."""
+def stands_banner(approved_at, changes, document=False, back=""):
+    """The one line the approvals page shows at the top of the card, built only from the comparison. BACK says
+    why an unchanged card is back with him (B's bound)."""
     when = _utc(approved_at)
     if when is None:
         raise ValueError(f"the approval time {approved_at!r} cannot be read")
@@ -10361,6 +10255,8 @@ def stands_banner(approved_at, changes, document=False):
     parts = [f"{label} ({was}, now {now})" if (was or now) else label for label, was, now in changes]
     if document:
         parts.append(STANDS_DOC_NOTE)
+    if back:
+        parts.append(f"nothing (back because it could not be carried out: {_stands_list([back])})")
     return f"{CHANGED_LEAD} {local.day} {local.strftime('%b %Y')}: " + "; ".join(parts) + "."
 
 
@@ -10413,92 +10309,57 @@ def standing_approval(task_id, tf):
     return str(at)
 
 
-def prepared_block(text):
-    """The prepared work a decision card carries between PREPARED_OPEN and PREPARED_CLOSE (each a line of its
-    own, exactly once, above any quoted earlier draft), or ''."""
-    lines = str(text or "").partition(EARLIER_OUTPUT_MARK)[0].splitlines()
-    opens = [i for i, ln in enumerate(lines) if ln.strip() == PREPARED_OPEN]
-    closes = [i for i, ln in enumerate(lines) if ln.strip() == PREPARED_CLOSE]
-    if len(opens) != 1 or len(closes) != 1 or closes[0] <= opens[0]:
-        return ""
-    return "\n".join(lines[opens[0] + 1:closes[0]]).strip()
-
-
-def prepared_hash(block):
-    return hashlib.sha256(stands_words(block).encode("utf-8")).hexdigest()
-
-
-def prepared_approval_stamp(task_id, tf):
-    """The Notes line route, handover and decided add when they carry out Kevin's plain "Approved as-is" on a
-    decision card that carries prepared work (D), or ''. Written only while the card is the one he saw; any
-    read that fails writes nothing, so the work then comes to him as a card."""
-    block = prepared_block(tf.get(AF["agentOutput"]))
-    if not (task_id and block):
-        return ""
+def stands_refusals(task_id, approved_at):
+    """How many identical submits were refused under THIS approval (B), from APPROVAL_STANDS_LEDGER. A ledger
+    that cannot be read raises: the caller then sends the card to Kevin, never another refusal."""
     try:
-        at = standing_approval(task_id, tf)
-    except Exception as e:                                # noqa: BLE001 — no stamp: the work comes as a card
-        print(f"WARNING: {task_id}: the prepared work on its decision card is not carried under the approval, "
-              f"because it could not be proved unchanged ({str(e)[:160]})", file=sys.stderr)
-        return ""
-    if not at:
-        return ""
-    return note_line("agent-dispatch", f"{PREPARED_APPROVED_MARK} [{at}] sha256:{prepared_hash(block)}: Kevin "
-                                       "approved the decision card as-is, so a submit equal to its prepared work "
-                                       "is carried under that approval.")
+        with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER)) as fh:
+            lines = [ln for ln in fh if ln.strip()]
+    except FileNotFoundError:
+        return 0
+    used = 0
+    for ln in lines:
+        row = json.loads(ln)
+        if row.get("task") == task_id and row.get("approvedAt") == approved_at:
+            used += 1
+    return used
 
 
-def prepared_from_decision(task_id, tf):
-    """(block, approved at) when this task holds a decision card whose prepared work Kevin approved as-is,
-    either with his verdict still standing or carried out with code's PREPARED_APPROVED_MARK stamp and the
-    block unchanged since (its hash). ('', '') otherwise. Raises on a failed read."""
-    stored = str(tf.get(AF["agentOutput"]) or "")
-    notes = str(tf.get(AF["notes"]) or "")
-    if is_decide_card(stored):
-        at = standing_approval(task_id, tf)
-        block = prepared_block(stored) if at else ""
-        return (block, at) if block else ("", "")
-    if not stored.startswith("DECIDED (Kevin") or sel(tf.get(AF["approvalOutcome"])) \
-            or sel(tf.get(AF["status"])) == "Approval":
-        return "", ""
-    stamps = list(_PREPARED_STAMP_RE.finditer(notes))
-    if not stamps:
-        return "", ""
-    last = stamps[-1]
-    # A card submitted after the stamp was a new card: that approval is spent.
-    if re.search(r"\] " + SUBMITTED_MARK + r" \(round \d+\)", notes[last.end():]):
-        return "", ""
-    block = prepared_block(stored.partition("\n\n")[2])
-    if not block or prepared_hash(block) != last.group("h") or not _utc(last.group("at")):
-        return "", ""
-    return block, last.group("at")
+def stands_bound(task_id, approved_at, now=None):
+    """Why B's refusal no longer holds for this approval, or '': it is more than STANDS_MAX_DAYS old, or it has
+    been used for STANDS_MAX_REFUSALS refusals already. Then the card goes back to Kevin (no loop)."""
+    when = _utc(approved_at)
+    age = ((now or datetime.now(timezone.utc)) - when) if when else None
+    if age is None or age > timedelta(days=STANDS_MAX_DAYS):
+        return f"approved more than {STANDS_MAX_DAYS} days ago"
+    used = stands_refusals(task_id, approved_at)
+    if used >= STANDS_MAX_REFUSALS:
+        return f"refused as unchanged {used} times since then"
+    return ""
 
 
 def approval_stands(task_id, tf, output, agent, task_type, plain=None, tier1=False, attach=()):
-    """What Kevin's earlier approval means for this submit (B, C, D): None when no plain approval stands or
-    the card is an excluded kind (today's behaviour); {"mode": "same"} (B: refuse); {"mode": "carry"} (D:
-    write as the approved work); {"mode": "changed", "banner": ...} (C: a card that says what changed).
-    Raises when a read fails: the caller then sends the card to Kevin as today."""
+    """What Kevin's earlier approval means for this submit (B and C): None when no plain approval stands, or
+    the card is an excluded kind or a decision card (today's behaviour); {"mode": "same"} (B: refuse);
+    {"mode": "changed", "banner": ...} (C, or B past its bound: a card that says what changed and why it is
+    back). Raises when a read fails: the caller then sends the card to Kevin as today."""
     stored = str(tf.get(AF["agentOutput"]) or "")
     notes = str(tf.get(AF["notes"]) or "")
+    if is_decide_card(stored) or stored.startswith("DECIDED (Kevin"):
+        return None
     if stands_excluded(tf, (stored, output), agent, tier1):
         return None
-    document = stands_document(output, attach, notes)
-    if is_decide_card(stored) or stored.startswith("DECIDED (Kevin"):
-        block, at = prepared_from_decision(task_id, tf)
-        if not block or stands_excluded(tf, (block,), agent):
-            return None
-        changes = stands_changes({"output": block}, {"output": output})
-        if not changes and not document:
-            return {"mode": "carry", "at": at}
-        return {"mode": "changed", "at": at, "banner": stands_banner(at, changes, document)}
     at = standing_approval(task_id, tf)
     if not at:
         return None
+    document = stands_document(output, attach, notes)
     old = {"output": stored, "plain": tf.get(AF["plainSummary"]) or "", "type": sel(tf.get(AF["taskType"])) or None}
     changes = stands_changes(old, {"output": output, "plain": plain, "type": task_type})
     if not changes and not document:
-        return {"mode": "same", "at": at}
+        back = stands_bound(task_id, at)
+        if not back:
+            return {"mode": "same", "at": at}
+        return {"mode": "changed", "at": at, "banner": stands_banner(at, [], False, back=back)}
     return {"mode": "changed", "at": at, "banner": stands_banner(at, changes, document)}
 
 
@@ -10508,7 +10369,7 @@ def stands_mark_problem(*texts):
         for mark in STANDS_MARKS:
             if mark.lower() in str(text or "").lower():
                 return (f"it carries '{mark}', a line only the dispatcher writes (it says what changed since "
-                        "Kevin approved, or that his approval carries the work). Take it out")
+                        "Kevin approved). Take it out")
     return ""
 
 
@@ -10535,15 +10396,6 @@ def stands_refused_since(task_id, approved_at, read_at):
                 and (read_at is None or at >= read_at):
             return True
     return False
-
-
-def carried_under_on(notes):
-    """The London day of the newest CARRIED UNDER APPROVAL line on the task, or None."""
-    days = _CARRIED_UNDER_RE.findall(str(notes or ""))
-    try:
-        return datetime.strptime(days[-1], "%d %b %Y").date() if days else None
-    except ValueError:
-        return None
 
 
 def latest_sign_card(notes):
@@ -14854,7 +14706,7 @@ NO_DOOR_SWEPT_ASK = ("A robot left this task with nothing landed, and no run lan
 # The stamped Notes lines that mean something LANDED on a task: a card, a filing, a wall, a carry-out.
 LANDED_LINE_RE = re.compile(
     r"^\[(?P<day>\d{1,2} \w{3} \d{4}) (?P<time>\d{2}:\d{2}) — [^\]\n]*\]\s*(?:SUBMITTED\b|FILED\b|BLOCKER OPEN\b"
-    r"|BLOCKER CLEARED\b|CARRIED OUT\b|CARRIED UNDER APPROVAL\b|HANDLED WITHOUT YOU\b|Escalated to Kevin\b)", re.M)
+    r"|BLOCKER CLEARED\b|CARRIED OUT\b|HANDLED WITHOUT YOU\b|Escalated to Kevin\b)", re.M)
 
 
 def capacity_refusal(text):
@@ -14899,11 +14751,6 @@ def action_landed(a, t, today=None):
     if kind in ("new", "redo", "submit"):
         filed = status_filed_on(t.get("notes"))
         if filed and filed >= (today or datetime.now(LONDON).date()) - timedelta(days=1):
-            return True
-        # Prepared work carried under his approval (1 Dec 2026) lands approved at Today, never at Approval.
-        carried = carried_under_on(t.get("notes"))
-        if carried and carried >= (today or datetime.now(LONDON).date()) - timedelta(days=1) \
-                and t.get("outcome") in APPROVED:
             return True
     # new, redo, submit, escalate: a card in his queue, the task filed or closed, or handed to a person
     return st in ("Approval", "Completed", "Cancelled") or any(i in people for i in held)
@@ -18385,10 +18232,6 @@ def main():
     e.add_argument("--tier1", action="store_true",
                    help="the decision touches Kevin's private matter: stamps the banner under the ask "
                         "(added by itself when the task's name or description says so)")
-    e.add_argument("--recommended-acts", dest="recommended_acts", required=True, choices=RECOMMENDED_ACTS,
-                   help="what the RECOMMENDED option does in the world: none, or email | letter | text | payment, "
-                        "when the brief must carry that work prepared between the PREPARED WORK markers so his "
-                        "yes approves it (Kevin, 1 Dec 2026)")
 
     dd = sub.add_parser("decided",
                         help="close an ANSWERED decision card whose answer is to wait until a date "

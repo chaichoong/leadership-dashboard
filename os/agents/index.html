@@ -2829,7 +2829,7 @@ function apvFollowUp(output){
 // agent) stamps one Notes line for that round, built from the comparison alone (scripts/agent-dispatch.py
 // approval_stands / stands_banner). Only the line under the newest SUBMITTED stamp counts. A line that cannot
 // be read is shown as a warning, never dropped.
-const APV_CHANGED_PARTS = /^(?:(?:who it goes to|the amount|the card type) \([^()]*, now [^()]*\)|the words|the document \(code cannot check it is the one you approved\))$/;
+const APV_CHANGED_PARTS = /^(?:(?:who it goes to|the amount|the card type) \([^()]*, now [^()]*\)|the words|the document \(code cannot check it is the one you approved\)|nothing \(back because it could not be carried out: [^()]*\))$/;
 function apvChangedSince(notes){
     const text = String(notes||'').replace(/\r\n?/g,'\n');
     const subRe = /^\[[^\]\n]* — agent-dispatch\] SUBMITTED \(round (\d+)\)/gm;
