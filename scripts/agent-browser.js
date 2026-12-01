@@ -1078,9 +1078,48 @@ function persistSessionCookies(dir, ttlMs) {
   return Number((r.stdout || '').trim()) || 0;
 }
 
+// The spare copy of the sign-ins (scripts/signin-store.js, 1 Dec 2026). Called with the profile free,
+// before anything opens it. A wipe is mended here, so the step that follows finds its sign-ins; an
+// ordinary look takes a spare now and then. It must never stop a step: a fault goes on the ledger.
+const signinStore = require('./signin-store');
+function keepSignins(dir) {
+  const profile = path.basename(dir);
+  let r;
+  try {
+    r = signinStore.guard(dir, { signedInSince: (ms) => kevinDomainsSince(profile, ms) });
+    if (r.state === 'restored' || r.state === 'wiped') ledger({ cmd: 'store-' + r.state, profile, ...r });
+    else if (r.state !== 'none') signinStore.snapshot(dir);
+  } catch (e) {
+    r = { state: 'error', why: String((e && e.message) || e).slice(0, 200) };
+    ledger({ cmd: 'store-error', profile, why: r.why });
+  }
+  return r;
+}
+// After Kevin's own window: his new sign-in is worth a spare at once.
+function spareAfterSignin(dir) {
+  try { signinStore.snapshot(dir, { force: true }); } catch (e) {
+    ledger({ cmd: 'store-error', profile: path.basename(dir), why: String((e && e.message) || e).slice(0, 200) });
+  }
+}
+// The domains Kevin has signed in to on PROFILE since MS: a restore leaves those exactly as he left them.
+function kevinDomainsSince(profile, ms) {
+  const out = new Set();
+  for (const line of fs.existsSync(LEDGER) ? fs.readFileSync(LEDGER, 'utf8').split('\n') : []) {
+    if (!line.includes('"login"')) continue;
+    let r; try { r = JSON.parse(line); } catch { continue; }
+    if (r.cmd !== 'login' || (r.profile || 'default') !== profile || !(Date.parse(r.at) > ms)) continue;
+    for (const h of [r.host, r.forWall]) if (h) out.add(signinDomain(h));
+  }
+  return [...out];
+}
+
 // Signed out: a password box, GOV.UK One Login's own pages, or a URL that is
 // still a door (WebFiling's oauthSignIn/seclogin, any /login-shaped path).
 // Signed in: none of those, on a page of the site itself.
+//
+// A page that refuses the robot outright is a bot check too (1 Dec 2026): TopCashback's "403 ERROR ...
+// Request blocked", Cloudflare's "Sorry, you have been blocked" and Airtable's "unusual traffic" page
+// carry no password box, so all three read as signed in, in a browser that had never signed in anywhere.
 //
 // Nor a bot check (25 Sep 2026). Cloudflare's dashboard shows the robot
 // "Performing security verification / Verify you are human" on its own
@@ -1089,7 +1128,7 @@ function persistSessionCookies(dir, ttlMs) {
 // again. The robot never clicks one of these, and a sign-in does not remove
 // it, so it is its own verdict: botCheck.
 const BOT_CHECK_TITLE_RE = /^\s*just a moment/i;
-const BOT_CHECK_TEXT_RE = /verify you are (?:a )?human|performing security verification|checking if the site connection is secure|checking your browser before accessing|make sure you(?:'|’)re not a robot|press (?:&|and) hold to confirm/i;
+const BOT_CHECK_TEXT_RE = /verify you are (?:a )?human|performing security verification|checking if the site connection is secure|checking your browser before accessing|make sure you(?:'|’)re not a robot|press (?:&|and) hold to confirm|verify it(?:'|’)s you\b[\s\S]{0,40}unusual traffic|sorry, you have been blocked|the request could not be satisfied\.?\s+request blocked/i;
 function isBotCheck(text = '', title = '') {
   return BOT_CHECK_TITLE_RE.test(String(title || '')) || BOT_CHECK_TEXT_RE.test(String(text || '').slice(0, 2000));
 }
@@ -1162,6 +1201,9 @@ const SIGNIN_TEXT_RE = new RegExp([
   "sign in to (?:view|continue|access|your account)",
   "log in to (?:view|continue|access|your account)",
 ].join("|"), "i");
+// The site has ended the session and says so in its title (AXA, 1 Dec 2026). Title only: a help page
+// or a message list can mention a timeout in its text.
+const ENDED_TITLE_RE = /^\s*(?:your )?session (?:has )?(?:timed out|expired)/i;
 function hostAndPath(u) {
   try {
     const x = new URL(/^[a-z][a-z0-9+.-]*:/i.test(String(u)) ? String(u) : 'https://' + String(u));
@@ -1223,6 +1265,61 @@ function signedInProof(entry, text) {
   return want.some(w => hay.includes(String(w).toLowerCase())) ? ''
     : `the page did not show the account (looked for ${want.map(w => JSON.stringify(w)).join(' or ')})`;
 }
+// DOES THE CHECK PROVE ANYTHING? (1 Dec 2026, Kevin: "I'm not convinced some of the information that
+// the AI presents to me is accurate".) Every test above looks for a door, so a site whose check begins
+// on a public page reads signed in whoever asks. Proved by asking: the same 54 checks run in a browser
+// that had never signed in anywhere read 20 of the 23 "signed in" sites as signed in too (PayPal,
+// Airtable, TikTok, Google Photos on its advert page). So a signed-in verdict is compared with that
+// control: the site's own check, run in an empty throwaway browser. When the empty browser reads signed
+// in too, the verdict proves nothing and carries `unproven`. signedIn itself is left as it was, so a
+// caller that does not know the word behaves as before; one that does never treats it as a yes.
+// The control is kept beside the sign-ins and re-read when it is a fortnight old or the check changes.
+const CONTROL_DAYS = 14;
+const CONTROL_WHY = 'an empty browser reads this page as signed in too, so the check proves nothing';
+function controlsFile() { return path.join(PROFILE_ROOT, 'controls.json'); }
+function controlSig(entry, start) {
+  const e = entry || {};
+  return JSON.stringify([start, e.loginUrl || '', e.sessionWalk || [], e.signedInText || [], e.doorUrls || []]);
+}
+function readControls() { try { return JSON.parse(fs.readFileSync(controlsFile(), 'utf8')) || {}; } catch { return {}; } }
+function storedControl(site, entry, start, now = Date.now()) {
+  const c = readControls()[`${site} ${start}`];
+  return c && c.sig === controlSig(entry, start) && now - Date.parse(c.at) < CONTROL_DAYS * 86400000 ? c : null;
+}
+// Run the site's own check in an empty browser. { reads: 'in' | 'out' | 'bot-check' } or { error }.
+function runControl(site, entry, start) {
+  const { spawnSync } = require('child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'od-control-'));
+  try {
+    const r = spawnSync(process.execPath, [__filename, 'session', '--site', site, '--url', start], {
+      encoding: 'utf8', timeout: 120000,
+      env: Object.assign({}, process.env, { AGENT_BROWSER_PROFILE_ROOT: root, AGENT_BROWSER_SITES_FILE: SITES_FILE,
+        AGENT_BROWSER_LEDGER: path.join(root, 'ledger.jsonl'), AGENT_BROWSER_CONTROL: '1' }) });
+    if (r.status !== 0) return { error: (r.stderr || String(r.error || 'the control did not run')).trim().slice(-200) };
+    const d = JSON.parse(r.stdout);
+    return { reads: d.botCheck ? 'bot-check' : d.signedIn ? 'in' : 'out' };
+  } catch (e) {
+    return { error: String((e && e.message) || e).slice(0, 200) };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+// Why a signed-in verdict proves nothing, or ''. A control that cannot be run is never read as proof.
+function controlUnproven(site, entry, start, run = runControl, now = Date.now()) {
+  let c = storedControl(site, entry, start, now);
+  if (!c) {
+    const got = run(site, entry, start);
+    if (got.error) return 'the empty-browser control could not be run (' + got.error + ')';
+    c = { sig: controlSig(entry, start), at: new Date(now).toISOString(), reads: got.reads };
+    try {
+      const all = Object.assign(readControls(), { [`${site} ${start}`]: c });
+      const tmp = `${controlsFile()}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(all, null, 1), { mode: 0o600 });
+      fs.renameSync(tmp, controlsFile());
+    } catch (e) { console.error('WARNING: the control read was not kept: ' + e.message); }
+  }
+  return c.reads === 'in' ? CONTROL_WHY : '';
+}
 function sessionVerdict(url, passwordFields, text = '', title = '', site) {
   let host = '';
   try { host = new URL(url).hostname.toLowerCase(); } catch { host = ''; }
@@ -1234,7 +1331,8 @@ function sessionVerdict(url, passwordFields, text = '', title = '', site) {
   if (!door && SIGNIN_TEXT_RE.test(String(text || '').slice(0, SIGNIN_TEXT_WINDOW))) {
     door = 'a sign-in form that emails a login code (no password box)';
   }
-  const atDoor = /oauthSignIn|seclogin|\/(?:log-?in|sign-?in|signin|login|auth)(?:\/|\?|$)/i.test(url) || !!door;
+  if (!door && ENDED_TITLE_RE.test(String(title || ''))) door = "the site's session-ended page";
+  const atDoor = /oauthSignIn|seclogin|\/(?:log-?in|log-?on|login-?page|sign-?in|auth)(?:\/|\?|$)/i.test(url) || !!door;
   const atOneLogin = /(^|\.)account\.gov\.uk$/i.test(host);
   const botCheck = isBotCheck(text, title);
   const unproven = botCheck ? '' : signedInProof(site && site.entry, text);
@@ -1510,6 +1608,7 @@ async function withPage(profile, headed, fn) {
     launch.ignoreDefaultArgs = ['--enable-automation'];
   }
   launch.args = withRetiredRules(launch.args);                         // the retired sites never resolve
+  keepSignins(dir);                                                    // a wipe is mended before Chrome opens the file
   const ctx = await chromium.launchPersistentContext(dir, launch);
   openPages++;
   const retired = { message: '', landed: '', hosts: new Set() };
@@ -4652,6 +4751,7 @@ async function main() {
         await new Promise(r => setTimeout(r, 3000));
         await waitForProfile(dir, 5 * 60 * 1000,
           'the robot is still finishing a step in its browser. Nothing is wrong: try this sign-in again in a minute.');
+        keepSignins(dir);
         spawn('open', ['-na', 'Google Chrome', '--args', `--user-data-dir=${dir}`,
           '--use-mock-keychain', '--no-first-run', url], { stdio: 'ignore' }).unref();
         console.log(`Plain Chrome window open for ${host} (no automation attached). Log in, then Cmd+Q that window.`);
@@ -4675,6 +4775,7 @@ async function main() {
         releaseSigninHold(dir);
       }
       const kept = persistSessionCookies(dir);
+      if (!timedOut) spareAfterSignin(dir);                            // a window still open is still writing
       console.log(`Kept ${kept} session cookie(s) alive (${SESSION_COOKIE_HOURS} hours, or the site's own sessionCookieHours).`);
       ledger({ cmd: 'login', host, profile, mode: 'plain-chrome-mock-keychain', sessionCookiesKept: kept,
                ...(forWall ? { forWall } : {}), ...(timedOut ? { timedOut: true } : {}) });
@@ -4710,7 +4811,7 @@ async function main() {
     const shot = arg(rest, 'shot');
     const walk = Array.isArray(entry.sessionWalk) ? entry.sessionWalk : [];
     const walkOnce = () => withPage(profile, false, async (page) => {
-      await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      const answered = await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 45000 });
       await page.waitForTimeout(3000);
       // A short check on the door itself would stop the walk at its first click.
       await settleBotCheck(page);
@@ -4747,15 +4848,27 @@ async function main() {
         ? await domText(page, PROOF_TEXT_WINDOW) : text;
       const verdict = sessionVerdict(url, passwordFields, proofText, title, doors);
       const png = await shoot(page, shot);
+      // The site's own error page is not the account either (1 Dec 2026).
+      const status = answered ? answered.status() : 0;
+      if (verdict.signedIn && status >= 400) verdict.unproven = `the site answered with an error page (${status})`;
       return { site, signedIn: verdict.signedIn, botCheck: verdict.botCheck, url, title, passwordFields, walked: clicked, text, screenshot: png,
                signinPage: onSigninPage(url, passwordFields, text, title, doors), ...(verdict.door ? { door: verdict.door } : {}),
                ...(verdict.unproven ? { unproven: verdict.unproven } : {}) };
     });
     // The verdict on the ledger is the one AFTER the robot's own refresh, when the site has one.
-    const res = await withSelfRefresh(entry, path.join(PROFILE_ROOT, profile || 'default'), walkOnce, plainRefresh,
-      (result) => ledger({ cmd: 'refresh', site, profile, result }));
+    // The control itself never opens a refresh window and never asks for a control of its own.
+    const asControl = !!process.env.AGENT_BROWSER_CONTROL;
+    const res = asControl ? await walkOnce()
+      : await withSelfRefresh(entry, path.join(PROFILE_ROOT, profile || 'default'), walkOnce, plainRefresh,
+        (result) => ledger({ cmd: 'refresh', site, profile, result }));
+    if (!asControl && res.signedIn && !res.unproven) {
+      const why = controlUnproven(site, entry, start);
+      if (why) res.unproven = why;
+    }
     ledger({ cmd: 'session', site, url: res.url, signedIn: res.signedIn, botCheck: res.botCheck, signinPage: res.signinPage, profile,
+             ...(res.unproven ? { unproven: res.unproven } : {}),
              ...(res.selfRefresh ? { selfRefresh: res.selfRefresh } : {}) });
+    if (res.signedIn && res.unproven) console.error(`UNPROVEN: ${site} reads signed in, but ${res.unproven}. Do not treat this as signed in or as signed out: go on with the work and judge by the page the work is on.`);
     if (res.botCheck) console.error(`BOT CHECK: ${site} shows the robot a "verify you are human" page. A sign-in will not remove it and the robot never clicks one. This is not a SIGN-IN wall.`);
     console.log(JSON.stringify(res));
     return;
@@ -5238,7 +5351,7 @@ module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCrede
                    profileProcs, plainWindowOpen, pickOption, settleBotCheck, withPage, lastKeptCount: () => lastKept, onSigninPage,
                    assertHandoverPlan, fillTokens, runHandover, handoverPlanPath, HANDOVER_DIR, waitForWindowClose, FINAL_ACTION_RE,
                    plainRefresh, withSelfRefresh, selfRefreshEntry, isRefreshWindowLine, holdBy,
-                   doorLanding, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
+                   doorLanding, controlUnproven, storedControl, controlSig, CONTROL_DAYS, keepSignins, kevinDomainsSince, isBotCheck, sessionCookieHours, SESSION_COOKIE_HOURS, stuckBanner, planNamed, HARD_ACTION_RE,
                    loadStandingFacts, declarationWords, DECLARATION_TOPIC_RE, factsOf,
                    loadDeclarationMaps, loadExactCovers, mappedDeclarations, clickMappedNo, NEVER_ROBOT_RE, storedFactsFor, snapshotForm, checkPlannerSteps, carryOn, valueInFacts, valueInLine, pickInLine, gasLineProblem,
                    movedOn, assertNotFinalAction, PLANNER_SCHEMA, isoFromUkDate, CARRY_PAST_RE, NEVER_PAST_RE, MOVE_ON_RE,

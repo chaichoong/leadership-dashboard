@@ -1370,7 +1370,7 @@ def signin_payload(now, src):
         seen = []                                           # (at, signedIn, how)
         if profile == "default":
             ks = keep_sites.get(host) or {}
-            if keep_at and ks.get("state") in ("signed-in", "signed-out", "bot-check"):
+            if keep_at and ks.get("state") in ("signed-in", "unproven", "signed-out", "bot-check"):
                 seen.append((keep_at, ks["state"], "06:40 check"))
             for e in ledger:
                 if e.get("cmd") == "session" and e.get("site") == host and (e.get("profile") or "default") == "default" \
@@ -1380,7 +1380,8 @@ def signin_payload(now, src):
                         # A bot check is its own state: the site stops the robot and a
                         # sign-in button would not help (review, 25 Sep 2026).
                         seen.append((at, "bot-check" if e.get("botCheck") else
-                                     ("signed-in" if e["signedIn"] else "signed-out"), "robot check"))
+                                     ("signed-out" if not e["signedIn"] else "unproven" if e.get("unproven") else "signed-in"),
+                                     "robot check"))
         else:
             if profile in last_read:
                 at, rd = last_read[profile]
@@ -1395,7 +1396,8 @@ def signin_payload(now, src):
                     at = _utc(e.get("at"))
                     if at:
                         seen.append((at, "bot-check" if e.get("botCheck") else
-                                     ("signed-in" if e["signedIn"] else "signed-out"), "robot check"))
+                                     ("signed-out" if not e["signedIn"] else "unproven" if e.get("unproven") else "signed-in"),
+                                     "robot check"))
         last = max(seen, key=lambda s: s[0]) if seen else None
         # Kevin's own sign-in, if it came after the last look.
         mine = [_utc(e.get("at")) for e in ledger
@@ -1442,6 +1444,9 @@ def robot_signins_row(now, src=None):
         detail += ", %d sign in when needed" % len(by["on-demand"])
     if by.get("you-signed-in"):
         detail += ", %d signed in by you and not re-checked yet" % len(by["you-signed-in"])
+    if by.get("unproven"):
+        # An empty browser reads the same on these (1 Dec 2026): not signed in, not signed out, not known.
+        detail += ", %d cannot be told from the page" % len(by["unproven"])
     if by.get("unchecked"):
         detail += ", %d not checked yet" % len(by["unchecked"])
     if by.get("bot-check"):

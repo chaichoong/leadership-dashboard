@@ -10986,6 +10986,7 @@ def ledger_session_verdict(host, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES, pa
     if now - at > timedelta(minutes=max_age_minutes):
         return None
     return {"signedIn": bool(newest.get("signedIn")), "botCheck": bool(newest.get("botCheck")),
+            "unproven": str(newest.get("unproven") or ""),
             "url": str(newest.get("url") or ""), "at": str(newest["at"]), "source": "ledger"}
 
 
@@ -11126,7 +11127,16 @@ def session_walk(host, timeout=SIGNIN_WALK_TIMEOUT, profile=None, url=None):
         return {"error": "the robot's own refresh did not finish (" + str(d.get("selfRefresh"))[:150] + ")",
                 "refreshNotRun": True}
     return {"signedIn": bool(d.get("signedIn")), "botCheck": bool(d.get("botCheck")),
+            "unproven": str(d.get("unproven") or ""),
             "url": str(d.get("url") or ""), "at": now_iso(), "source": "walk"}
+
+
+def proven_signed_in(v):
+    """True only when verdict V says signed in AND the check could have said otherwise (1 Dec 2026).
+    agent-browser.js marks a signed-in verdict `unproven` when an empty browser reads the same page as
+    signed in too: 20 of 23 sites did. Such a verdict never clears a wall, never hands work back and
+    never overrules an agent that says it met a sign-in page."""
+    return bool(v and v.get("signedIn") and not v.get("unproven"))
 
 
 def session_check(host, use_ledger=False, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES,
@@ -11202,7 +11212,7 @@ def signin_verify_line(output, sites=None, check=None):
         return (f"its SIGN-IN NEEDED line names {m['site']!r}, but {host} stops the robot with a bot "
                 f"check (\"verify you are human\", seen at {str(v.get('at') or '')[:16]}). "
                 + BOT_CHECK_ROUTE), output
-    if not v.get("signedIn"):
+    if not proven_signed_in(v):
         return "", output
     label = sites[host].get("label") or host
     landed = v.get("url") or "the site"
@@ -11494,6 +11504,11 @@ def cmd_signin_waiting(args):
             # live: the app tells Kevin, and the task keeps its blocker.
             g["sessionCheck"] = {"state": "bot-check", "source": v["source"], "at": v["at"], "landedOn": v["url"][:160]}
             bot_checked.append(g)
+            continue
+        if v.get("signedIn") and not proven_signed_in(v):
+            # The check cannot tell on this site, so the window opens and Kevin's own sign-in decides.
+            g["sessionCheck"] = {"state": "unverified", "why": v["unproven"][:200]}
+            waiting.append(g)
             continue
         if not v.get("signedIn"):
             g["sessionCheck"] = {"state": "signed-out", "source": v["source"], "at": v["at"], "landedOn": v["url"][:160]}
@@ -12626,7 +12641,7 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         # a session check newer than the wall that found it live.
         profile = b.get("profile") or "default"
         v = ledger_session_verdict(b["subject"], max_age_minutes=IDLE_HOURS * 60, profile=profile)
-        if v and v["signedIn"] and v["at"] > b["since"]:
+        if proven_signed_in(v) and v["at"] > b["since"]:
             who = f" ({profile})" if b.get("profile") else ""
             return f"the robot's session on {b['subject']}{who} was live at {v['at'][:16]}"
         # A site kept on per-profile sign-ins (Utilita's flats) never hands a task
@@ -12636,7 +12651,7 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         if walk and b.get("profile"):
             door = profile_door(b["subject"], b["profile"], sites)
             w = walk(b["subject"], profile=b["profile"], url=door or None) if door else {}
-            if w.get("signedIn"):
+            if proven_signed_in(w):
                 return f"the robot's session on {b['subject']} ({b['profile']}) is live"
     if b["kind"] == "TOOL" and b.get("finding"):
         status = fstates.get(b["finding"], "")

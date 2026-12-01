@@ -62,6 +62,13 @@ STRIKES = 2         # sign-ins running that did not hold before the daily ask st
 STRIKES_HELD = 4    # the same, for a site that has held a sign-in before
 WHY = "did not stay signed in"      # the panel line's `how`; os/agents/index.html words it for Kevin
 
+# SIGN-INS WE DELETED OURSELVES (approved build rec7ahdzl95rSgWUA, 1 Dec 2026). From the moment Chrome
+# 158 landed until PR 1038 took effect, scripts/signature-watch.js opened the robot's main profile in a
+# browser that could not read its cookies and deleted every one, four runs a day. A sign-in or a read
+# inside that time says nothing about whether the SITE holds a session. Counted, they stopped the daily
+# ask for YouTube Studio and Facebook, which a job needs, so nobody asked Kevin for either.
+WIPED = (("2026-11-24T00:17:00Z", "2026-11-29T12:23:34Z"),)      # start counts, end does not
+
 # A sign-in page by its address, for `session` lines written before 29 Sep 2026,
 # which carry no signinPage. The same test as agent-dispatch.py SIGNIN_DOOR_URL_RE.
 DOOR_URL_RE = re.compile(r"oauthSignIn|seclogin|/(?:log-?in|log-?on|sign-?in|signin|auth)(?:/|\?|$)", re.I)
@@ -78,6 +85,11 @@ def _at(ts):
     if d.tzinfo is None:
         d = d.replace(tzinfo=timezone.utc)
     return d.astimezone(timezone.utc)
+
+
+def _wiped(at):
+    """True when AT (an aware UTC datetime) falls in a time the robot's own sign-ins were being deleted."""
+    return any(_at(a) <= at < _at(b) for a, b in WIPED)
 
 
 def load_events(path=None):
@@ -116,7 +128,8 @@ def _read(e):
     if refresh.startswith("not run") or "second read failed" in refresh:
         return None
     if e["signedIn"]:
-        return "in"
+        # The check reads the same in an empty browser (1 Dec 2026): it says nothing either way.
+        return None if e.get("unproven") else "in"
     page = e.get("signinPage")
     if page is None:
         url = str(e.get("url") or "")
@@ -144,7 +157,7 @@ def unheld_signins(events, host, url_host=None, profile="default"):
         if not isinstance(e, dict) or (e.get("profile") or "default") != profile:
             continue
         at = _at(e.get("at"))
-        if not at:
+        if not at or _wiped(at):
             continue
         if e.get("cmd") == "login" and e.get("host") in hosts:
             timeline.append((at, "login"))
@@ -226,7 +239,7 @@ def kevin_login_after(events, hosts, since, profile="default"):
             continue
         at = _at(e.get("at"))
         h = str(e.get("host") or e.get("site") or "").lower()
-        if not at or (since_at and at <= since_at):
+        if not at or _wiped(at) or (since_at and at <= since_at):
             continue
         if h not in hosts and str(e.get("forWall") or "").lower() not in hosts:
             continue
@@ -249,7 +262,7 @@ def kevin_signin_failed(events, hosts, since, profile="default"):
         if not isinstance(e, dict) or e.get("cmd") != "session" or (e.get("profile") or "default") != profile:
             continue
         at = _at(e.get("at"))
-        if not at or at <= login_at or str(e.get("site") or "").lower() not in hosts:
+        if not at or _wiped(at) or at <= login_at or str(e.get("site") or "").lower() not in hosts:
             continue
         r = _read(e)
         if r:
