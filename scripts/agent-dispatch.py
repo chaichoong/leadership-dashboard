@@ -8159,6 +8159,38 @@ def cmd_submit(args):
             "       Check with: python3 scripts/agent-dispatch.py certificate-gaps "
             "--property <rec> --type <type>")
 
+    # YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026; approval_stands). Before anything is written.
+    marked = stands_mark_problem(output, plain_task, plain_approve)
+    if marked:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {marked}.")
+    stands = None
+    try:
+        stands = approval_stands(args.task, tf_early, output, args.agent, args.type,
+                                 plain=(plain_summary_text(plain_task, plain_approve)
+                                        if plain_task is not None and plain_approve is not None else None),
+                                 tier1=bool(args.tier1), attach=getattr(args, "attach", None) or [])
+    except (Exception, SystemExit) as exc:                   # noqa: BLE001 — a card, as before, and said
+        stands = None
+        note_not_checked(f"approval check: it could not run ({type(exc).__name__}: {str(exc)[:160]}), so this "
+                         "card goes to Kevin as a new card and code did not say what changed since he approved")
+    if stands and stands["mode"] == "same":
+        try:
+            record_stands_refusal(args.task, stands["at"])
+        except OSError as exc:
+            print(f"WARNING: the refusal could not be written to {APPROVAL_STANDS_LEDGER} ({exc}); verify may "
+                  "read this run as having landed nothing", file=sys.stderr)
+        when = _utc(stands["at"]).astimezone(LONDON).strftime("%d %b %Y %H:%M")
+        sys.exit(f"ERROR: refusing to submit {args.task}: Kevin approved this exact card (Approved as-is) at {when}, "
+                 "and nothing on it has changed: who it goes to, the amounts and the words are the same. His "
+                 "approval stands, so it is not asked again.\n"
+                 "       Carry it out now: do what the card says, then `complete` (or `complete --keep-open --until "
+                 "YYYY-MM-DD`). If a wall stops you, record it:\n"
+                 f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN|SITE|TOOL|KEVIN "
+                 "--subject <what> --why \"<what you saw>\"\n"
+                 "       If the work must change, change it: a changed card goes to Kevin with what changed at the top.\n"
+                 f"       This refusal holds at most {STANDS_MAX_REFUSALS} times and {STANDS_MAX_DAYS} days per approval; "
+                 "after that the same card goes back to Kevin, saying it could not be carried out.")
+
     # THE RULES THE ROBOTS KEPT BREAKING (16 Nov 2026), each a refusal that says what it found and what
     # to write instead. The bank and the book are read only when the output is the shape a rule is about.
     _name = tf_early.get(AF["name"], "") or ""
@@ -8569,6 +8601,10 @@ def cmd_submit(args):
     if is_sourcing(output):
         stamps.append(note_line("agent-dispatch", f"{SOURCING_SUBMITTED_MARK} (round {round_no}): "
                                                   "closes only on a bought row or --not-bought"))
+    # WHAT CHANGED SINCE HE APPROVED (C): one line for this round, built from the comparison alone. The
+    # approvals page shows it at the top of the card (apvChangedSince in os/agents/index.html).
+    if stands and stands["mode"] == "changed":
+        stamps.append(note_line("agent-dispatch", f"{CHANGED_MARK} (round {round_no}): {stands['banner']}"))
     tf[AF["notes"]] = append_notes(tf.get(AF["notes"]), *stamps)
     tf["_receiptAdded"] = True
 
@@ -8770,6 +8806,9 @@ def cmd_annotate(args):
         # approval (finding 20261106-agent-dispatch-1223): a typed one would close a task he never approved.
         sys.exit(f"ERROR: refusing a note on {args.task} that writes the '{DECIDED_NOTE_MARK}' mark. Only "
                  "the dispatcher writes it, when it carries out Kevin's answer on a decision card.")
+    if stands_mark_problem(args.note):
+        # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
+        sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
         # status line is the clock a task rests on: a typed one would rest it with nothing filed.
@@ -10110,6 +10149,253 @@ def approved_text_changed(task_id):
         raise RuntimeError(f"could not tell when {task_id}'s card text last changed "
                            f"({len(after)} + {len(before)} matches, expected exactly 1)")
     return bool(after)
+
+
+# ─── YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026) ───────────────────────────────────────────
+# Kevin: "Your approval stands through a snag. The system records what you approved: who it goes to, the
+# amount and the exact words. If a retry changes none of those, it carries on without asking. If anything
+# differs, you get a card that says what changed at the top."
+#   A. While "Approved as-is" stands with no words of his, and approved_text_changed() proves the Agent
+#      Output is the card he saw, that card IS what he approved. No new ledger.
+#   B. A submit equal to it (whitespace aside, so on who it goes to, every amount and the words) is refused:
+#      nothing written, his approval kept, the run told to carry it out or record the wall. Verify reads the
+#      refusal from APPROVAL_STANDS_LEDGER as a hand-back owed, never a park. BOUNDED so it cannot loop: only
+#      while the approval is at most STANDS_MAX_DAYS old and has been used for at most STANDS_MAX_REFUSALS
+#      refusals; after that the same card goes back to him, saying nothing changed and why it is back.
+#   C. Anything different goes to him exactly as before (the wipe stays), plus one code-written Notes line for
+#      the round (CHANGED_MARK) that the approvals page shows at the top of the card. An agent never writes it.
+#   E. Money and legal cards ask every time (stands_excluded), and so does a card with a document, which code
+#      cannot compare, and a decision card. Every check that cannot run falls back to a card. Equality and
+#      headers only: no fuzzy matching, no word lists.
+APPROVAL_STANDS_LEDGER = "approval-stands.jsonl"
+CHANGED_MARK = "CHANGED SINCE APPROVED"
+CHANGED_LEAD = "Changed since you approved on"
+STANDS_MARKS = (CHANGED_MARK, CHANGED_LEAD)
+STANDS_MAX_DAYS = 7
+STANDS_MAX_REFUSALS = 2
+STANDS_DOC_NOTE = "the document (code cannot check it is the one you approved)"
+_STANDS_AMOUNT_RE = re.compile(r"(?:£|\bGBP)[ \t]?(\d[\d,]*(?:\.\d+)?)", re.I)
+_STANDS_RECIPIENT_RE = re.compile(r"^[ \t]*(?:TO|CC|BCC|TEXT TO|PAYEE|PAY TO)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
+_STANDS_DOC_RE = re.compile(r"^[ \t]*(?:DOCUMENT|ATTACH)[ \t]*:", re.I | re.M)
+
+
+def stands_words(text):
+    """The text with every run of whitespace made one space: the only difference the comparison forgives."""
+    return " ".join(str(text or "").split())
+
+
+def card_amounts(text):
+    """Every money amount on the card, sorted, as £ with two decimals (a £ sign or GBP before a number)."""
+    out = []
+    for raw in _STANDS_AMOUNT_RE.findall(str(text or "")):
+        whole, _, pence = raw.replace(",", "").partition(".")
+        out.append(f"£{int(whole)}.{(pence + '00')[:2]}" if len(pence) <= 2 else f"£{whole}.{pence}")
+    return sorted(out)
+
+
+def card_recipients(text):
+    """Who the card goes to: every TO / CC / BCC / TEXT TO / PAYEE / PAY TO line's names, and each POST block's
+    address lines. Read by the line's header, never by its words. Lower case, whitespace made one space."""
+    text = str(text or "")
+    found = set()
+    for m in _STANDS_RECIPIENT_RE.finditer(text):
+        for part in re.split(r"[,;]", m.group(1)):
+            if stands_words(part):
+                found.add(stands_words(part).lower())
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip().upper().rstrip(":").strip() == "POST":
+            addr = []
+            for nxt in lines[i + 1:]:
+                s = nxt.strip()
+                if not s or s == "---" or re.match(r"^[A-Z][A-Z ]{1,24}:", s):
+                    break
+                addr.append(stands_words(s))
+            if addr:
+                found.add(", ".join(addr).lower())
+    return found
+
+
+def _stands_list(items):
+    """A list for the banner: semicolons and brackets taken out, so the page can read the line back."""
+    text = ", ".join(items) if items else "nobody"
+    text = re.sub(r"[;()\[\]]", " ", text)
+    text = stands_words(text)
+    return text if len(text) <= 160 else text[:157].rstrip() + "..."
+
+
+def stands_changes(old, new):
+    """[(label, was, now)] for what differs between the approved card OLD and the new one NEW, each a dict of
+    output, plain (None: not compared) and type (None: not compared). Empty when they are the same card."""
+    changes = []
+    ro, rn = card_recipients(old["output"]), card_recipients(new["output"])
+    if ro != rn:
+        changes.append(("who it goes to", _stands_list(sorted(ro)), _stands_list(sorted(rn))))
+    ao, an = card_amounts(old["output"]), card_amounts(new["output"])
+    if ao != an:
+        changes.append(("the amount", _stands_list(ao) if ao else "none", _stands_list(an) if an else "none"))
+    words_differ = stands_words(old["output"]) != stands_words(new["output"])
+    if old.get("plain") is not None and new.get("plain") is not None \
+            and stands_words(old["plain"]) != stands_words(new["plain"]):
+        words_differ = True
+    if words_differ:
+        changes.append(("the words", "", ""))
+    if old.get("type") is not None and new.get("type") is not None and old["type"] != new["type"]:
+        changes.append(("the card type", _stands_list([old["type"] or "none"]), _stands_list([new["type"]])))
+    return changes
+
+
+def stands_banner(approved_at, changes, document=False, back=""):
+    """The one line the approvals page shows at the top of the card, built only from the comparison. BACK says
+    why an unchanged card is back with him (B's bound)."""
+    when = _utc(approved_at)
+    if when is None:
+        raise ValueError(f"the approval time {approved_at!r} cannot be read")
+    local = when.astimezone(LONDON)
+    parts = [f"{label} ({was}, now {now})" if (was or now) else label for label, was, now in changes]
+    if document:
+        parts.append(STANDS_DOC_NOTE)
+    if back:
+        parts.append(f"nothing (back because it could not be carried out: {_stands_list([back])})")
+    return f"{CHANGED_LEAD} {local.day} {local.strftime('%b %Y')}: " + "; ".join(parts) + "."
+
+
+def stands_excluded(tf, outputs, agent="", tier1=False):
+    """Why this card asks Kevin every time whatever he approved before, or '' (E). Money and legal work,
+    a merge, a signature, a Your step or sign-in card. Read from the task and from every card compared."""
+    tf = tf or {}
+    name = str(tf.get(AF["name"]) or "")
+    desc, notes = str(tf.get(AF["description"]) or ""), str(tf.get(AF["notes"]) or "")
+    outputs = [str(o or "") for o in outputs]
+    if tier1 or any(TIER1_BANNER in o for o in outputs) or tier_match(TIER1_PATTERNS, name, desc, notes):
+        return "it touches the tier-1 matter"
+    if ALL_AGENTS.get(agent, {}).get("agent") == "creditor-management" or creditor_match(name, desc, notes):
+        return "it is creditor work"
+    if name.strip().upper().startswith(("PAY:", "PAY ")) or any(PAYMENT_CARD_RE.search(o) for o in outputs):
+        return "it is a payment card"
+    if merge_card.is_merge_card(name):
+        return "it is a MERGE card"
+    if SIGN_CARD_MARK in notes:
+        return "it is a signature card"
+    for o in outputs:
+        if detect_kind(o) in ("signkevin", "sign"):
+            return "it is a signature card"
+        if YOUR_STEP_MARK in o or SIGNIN_NEEDED_RE.search(o) or kevin_only_steps(o):
+            return "it is a Your step or sign-in card"
+    return ""
+
+
+def stands_document(output, attach=(), notes=""):
+    """True when the card carries a document (a DOCUMENT or ATTACH line, a letter, a file on this round):
+    code cannot compare a file with the one Kevin approved, so such a card is never taken as the same."""
+    output = str(output or "")
+    return bool(_STANDS_DOC_RE.search(output) or detect_kind(output) in ("post", "sign", "signkevin")
+                or list(attach or []) or files_this_round(notes))
+
+
+def standing_approval(task_id, tf):
+    """Kevin's approval time when his plain "Approved as-is" stands on this task and the Agent Output is the
+    card he saw (approved_text_changed), else ''. Minor edits, or words with his approval, are not this.
+    Raises when Airtable cannot tell whether the card changed: the caller falls back to a card."""
+    if sel(tf.get(AF["approvalOutcome"])) != "Approved as-is":
+        return ""
+    if str(tf.get(AF["approvalFeedback"]) or "").strip():
+        return ""
+    at = tf.get(AF["approvedAt"])
+    if not _utc(at) or sel(tf.get(AF["status"])) == "Approval":
+        return ""
+    if approved_text_changed(task_id):
+        return ""
+    return str(at)
+
+
+def stands_refusals(task_id, approved_at):
+    """How many identical submits were refused under THIS approval (B), from APPROVAL_STANDS_LEDGER. A ledger
+    that cannot be read raises: the caller then sends the card to Kevin, never another refusal."""
+    try:
+        with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER)) as fh:
+            lines = [ln for ln in fh if ln.strip()]
+    except FileNotFoundError:
+        return 0
+    used = 0
+    for ln in lines:
+        row = json.loads(ln)
+        if row.get("task") == task_id and row.get("approvedAt") == approved_at:
+            used += 1
+    return used
+
+
+def stands_bound(task_id, approved_at, now=None):
+    """Why B's refusal no longer holds for this approval, or '': it is more than STANDS_MAX_DAYS old, or it has
+    been used for STANDS_MAX_REFUSALS refusals already. Then the card goes back to Kevin (no loop)."""
+    when = _utc(approved_at)
+    age = ((now or datetime.now(timezone.utc)) - when) if when else None
+    if age is None or age > timedelta(days=STANDS_MAX_DAYS):
+        return f"approved more than {STANDS_MAX_DAYS} days ago"
+    used = stands_refusals(task_id, approved_at)
+    if used >= STANDS_MAX_REFUSALS:
+        return f"refused as unchanged {used} times since then"
+    return ""
+
+
+def approval_stands(task_id, tf, output, agent, task_type, plain=None, tier1=False, attach=()):
+    """What Kevin's earlier approval means for this submit (B and C): None when no plain approval stands, or
+    the card is an excluded kind or a decision card (today's behaviour); {"mode": "same"} (B: refuse);
+    {"mode": "changed", "banner": ...} (C, or B past its bound: a card that says what changed and why it is
+    back). Raises when a read fails: the caller then sends the card to Kevin as today."""
+    stored = str(tf.get(AF["agentOutput"]) or "")
+    notes = str(tf.get(AF["notes"]) or "")
+    if is_decide_card(stored) or stored.startswith("DECIDED (Kevin"):
+        return None
+    if stands_excluded(tf, (stored, output), agent, tier1):
+        return None
+    at = standing_approval(task_id, tf)
+    if not at:
+        return None
+    document = stands_document(output, attach, notes)
+    old = {"output": stored, "plain": tf.get(AF["plainSummary"]) or "", "type": sel(tf.get(AF["taskType"])) or None}
+    changes = stands_changes(old, {"output": output, "plain": plain, "type": task_type})
+    if not changes and not document:
+        back = stands_bound(task_id, at)
+        if not back:
+            return {"mode": "same", "at": at}
+        return {"mode": "changed", "at": at, "banner": stands_banner(at, [], False, back=back)}
+    return {"mode": "changed", "at": at, "banner": stands_banner(at, changes, document)}
+
+
+def stands_mark_problem(*texts):
+    """Why an agent's own words may not be submitted: they carry a line only code writes (C and D)."""
+    for text in texts:
+        for mark in STANDS_MARKS:
+            if mark.lower() in str(text or "").lower():
+                return (f"it carries '{mark}', a line only the dispatcher writes (it says what changed since "
+                        "Kevin approved). Take it out")
+    return ""
+
+
+def record_stands_refusal(task_id, approved_at):
+    """One line in APPROVAL_STANDS_LEDGER per refused identical submit (B), read by verify as a hand-back owed.
+    Local only: the task itself is never written."""
+    row = {"at": now_iso(), "task": task_id, "approvedAt": approved_at,
+           "run": os.environ.get(RUN_QUEUE_ENV, "")}
+    with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER), "a") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def stands_refused_since(task_id, approved_at, read_at):
+    """True when a submit on this task was refused as the very card Kevin approved (B), at or after this run's
+    queue read and under the approval that still stands. An unreadable ledger is False: a card, never silence."""
+    try:
+        with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER)) as fh:
+            rows = [json.loads(ln) for ln in fh if ln.strip()]
+    except (OSError, ValueError):
+        return False
+    for row in rows:
+        at = _utc(row.get("at"))
+        if row.get("task") == task_id and row.get("approvedAt") == approved_at and at \
+                and (read_at is None or at >= read_at):
+            return True
+    return False
 
 
 def latest_sign_card(notes):
@@ -15168,6 +15454,15 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
             if handbacks is not None:
                 handbacks.append({"task": tid, "why": acted})
             print(f"INFO: {tid} was not parked: {acted}", file=sys.stderr)
+            continue
+        if t.get("outcome") in APPROVED and stands_refused_since(tid, t.get("approvedAt"), read_at):
+            # Your approval stands (1 Dec 2026): the run resubmitted the very card he approved and was refused
+            # with nothing written. The approval stands, so it is a carry-out owed to the hand-back poll.
+            settled.add(tid)
+            why = "its submit was the card Kevin already approved, refused with his approval kept: a carry-out owed"
+            if handbacks is not None:
+                handbacks.append({"task": tid, "why": why})
+            print(f"INFO: {tid} was not parked: {why}", file=sys.stderr)
             continue
         if task_blocker(t["notes"]):
             continue      # a wall has its own owner and wake: the blocker loop's, never this rule's
