@@ -218,7 +218,7 @@ spec = importlib.util.spec_from_file_location("tl", sys.argv[1] + "/tenant-leads
 tl = importlib.util.module_from_spec(spec); spec.loader.exec_module(tl)
 from agent_email_format import validate_submission_any, EmailFormatError
 lead = {"id": "recLEADexample0001", "fields": {tl.L["name"]: "Sam Example", tl.L["email"]: "sam@example-mail.test"}}
-card = tl.docs_card({}, lead, "Exampletown", date(2026, 11, 16))
+card = tl.docs_card({}, lead, "Haverhill", date(2026, 11, 16))
 out = {}
 for label, text in (("asWritten", card["output"]),
                     ("thirdPerson", card["output"].replace("I will also check your photo ID", "Roy will also check your photo ID"))):
