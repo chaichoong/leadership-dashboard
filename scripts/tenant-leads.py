@@ -55,6 +55,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -195,8 +196,15 @@ KEEPWARM_AFTER_DAYS, ARCHIVE_AFTER_DAYS = 30, 180
 PAST_EMAIL_EVERY_DAYS = 7
 # Adverts are posted in a session from info@'s SpareRoom and OpenRent accounts, not by Roy (Kevin, 30 Sep
 # 2026: "We need to do the adverts"). Each live advert is recorded on a TENANT ADVERTS task as a line
-# "ADVERT LIVE: <site> <url>", and every run checks each page still shows the room.
-ADVERT_RE = re.compile(r"^ADVERT LIVE: (\S+) (https?://\S+)", re.M)
+# "ADVERT LIVE: <site> <url> FROM <date> UNTIL <date>" (the dates are optional: SpareRoom's free ad stops
+# after 28 days), and every run checks each page still offers the room. A taken-down page still opens and
+# still names the town, so these words on it mean it is gone (1 Dec 2026: our SpareRoom ad deactivated in
+# 2025 and an OpenRent one let in 2023 both read as live).
+ADVERT_RE = re.compile(r"^ADVERT LIVE: (\S+(?: Move)?) (https?://\S+)(?: FROM (\d{4}-\d\d-\d\d))?"
+                       r"(?: UNTIL (\d{4}-\d\d-\d\d))?", re.M)
+ADVERT_GONE_RE = re.compile(r"not currently accepting applications|no longer available for rent|"
+                            r"no longer available on OpenRent", re.I)
+ADVERT_RENEW_DAYS = 4        # the monitor asks for the renewal this many days before an advert's last day
 BONUS_AMOUNT = 50
 # Renters' Rights Act 2025 s.56 (in force 1 May 2026): anything that advertises or offers a letting in
 # writing must state ONE exact rent, and gov.uk's landlord guide counts emails, texts and online adverts
@@ -541,7 +549,7 @@ def load(day):
                                "the read is broken, not the business empty")
     data["sentThreads"] = sent_threads(data["tasks"])
     data["linkLive"] = link_works()
-    data["advertChecks"] = {url: advert_up(url) for _, url, _ in adverts_live(data)}
+    data["advertChecks"] = {url: advert_up(url) for _, url, _, _ in adverts_live(data)}
     # The compliance book (agent-dispatch's reading, the one the Property Compliance page draws) says
     # what each house holds. Unreadable is recorded, never taken as "all in order".
     try:
@@ -1410,9 +1418,13 @@ def keepwarm_card(data, day):
 #   * "Universal Credit welcome" is lawful (Renters' Rights Act 2025 s.34 bans "No DSS");
 #   * never "no children" (s.33): a room "suits one adult".
 ADVERT_CHANNELS = (
-    ("SpareRoom", "SpareRoom (free ad. Post it once and leave it live: people who do not pay SpareRoom can "
-                  "only reply after its first 7 days, so posting it again can restart that wait)", True),
-    ("OpenRent", "OpenRent (free listing; tick 'DSS/LHA Covers Rent')", True),
+    ("SpareRoom", "SpareRoom (free ad, 28 days, then renew it free. Post it once and leave it live: people who do not "
+                  "pay SpareRoom can only reply after its first 7 days, so posting it again can restart that wait. It "
+                  "bans links and contact details in the text, and its rent box takes whole pounds: put {box}, because "
+                  "a box lower than the exact rent would break the rent law. Contact name Roy. Turn the email alerts "
+                  "off)", True),
+    ("OpenRent", "OpenRent (free listing; turn on 'DSS Preferred'. It bans links in the text, and the landlord tick on "
+                 "its last page is Kevin's yes. Contact name Roy)", True),
     ("Gumtree", "Gumtree (Flats and Houses, rooms to rent; free)", True),
     ("Other", "Find My Move (free; tick 'Suitable for DSS')", True),
     ("DSS Move", "DSS Move (dssmove.co.uk, £3 a month per home, stop any time; Kevin pays. At least 3 photos of the real "
@@ -1440,35 +1452,46 @@ def listing_blockers(data, opens):
     return out
 
 
+# Sites that hide or refuse a link in the advert text: people answer through the site, and Roy's reply
+# carries the form (Kevin, 1 Dec 2026: Roy is the contact on every advert).
+NO_LINK_CHANNELS = ("SpareRoom", "OpenRent", "DSS Move")
+
+
 def adverts_task(town, opens, day, blocked=None):
     """Advert copy for the rooms vacant and ready today, or None when there is none to advertise.
-    blocked = listing_blockers: houses DSS Move may not carry until their certificates are in date."""
+    blocked = listing_blockers: houses DSS Move may not carry until their certificates are in date.
+    Kevin, 1 Dec 2026: every advert says the room is suitable for a Universal Credit tenant."""
     n, streets, when = rooms_line(opens)
     rent = room_rent(town, day)
     if not n or not rent:
         return None
     where = ", ".join(streets) or town
     blocks = []
+    box = f"£{math.ceil(float(rent))}"
     for channel, label, says_age in ADVERT_CHANNELS:
         who = "Suits one adult aged 35 or over" if says_age else "Suits one adult"
-        title = (f"Room to rent in {town}, suits one adult aged 35+, Universal Credit welcome" if says_age
-                 else f"Room to rent in {town}, suits one adult, Universal Credit welcome")
+        # SpareRoom's title stops at 50 characters, and DSS Move and OpenRent print the town themselves.
+        title = ("Room suitable for a Universal Credit tenant" if channel in NO_LINK_CHANNELS else
+                 f"Room to rent in {town}, aged 35+, suitable for a Universal Credit tenant" if says_age else
+                 f"Room to rent in {town}, suitable for a Universal Credit tenant")
+        text = (f"Room in a shared house on {where}, {town}, {when}, suitable for a Universal Credit tenant. {who}. "
+                f"The rent is £{rent} a month, which is the one-bedroom housing rate.")
+        if channel == "SpareRoom":
+            text += f" SpareRoom shows whole pounds only, so the price box says {box}."
         if channel == "DSS Move":
             held = "; ".join(f"{p}: {', '.join(x)}" for p, x in (blocked or {}).items())
-            blocks.append(
-                f"{label}\n" + (f"NOT YET: needs {held}\n" if held else "") + f"Title: {title}\n"
-                f"Text: Room in a shared house on {where}, {town}, {when}. {who}. The rent is £{rent} a month, which "
-                "is the one-bedroom housing rate. Universal Credit welcome.")
-            continue
-        blocks.append(
-            f"{label.format(town=town)}\nTitle: {title}\n"
-            f"Text: Room in a shared house on {where}, {town}, {when}. {who}. The rent is £{rent} a month, "
-            "which is the one-bedroom housing rate. Universal Credit welcome. "
-            f"To apply, fill in our two-minute form: {form_link(channel)}")
-    desc = (f"Rooms to fill: {'; '.join(o['label'] for o in ready_rooms(opens))}.\n\nAdvert copy. Each has its own form link, "
-            "so we can see which site brings people in. Photos: two of the room and one of the kitchen. If an advert "
+            label += f"\nNOT YET: needs {held}" if held else ""
+        elif channel in NO_LINK_CHANNELS:
+            text += (" To apply, send a message with your age, your town now and the date you need to move. "
+                     "Roy from Agile Lets replies with a two-minute form.")
+        else:
+            text += f" To apply, fill in our two-minute form: {form_link(channel)}"
+        blocks.append(f"{label.replace('{town}', town).replace('{box}', box)}\nTitle: {title}\nText: {text}")
+    desc = (f"Rooms to fill: {'; '.join(o['label'] for o in ready_rooms(opens))}.\n\nAdvert copy. Where a site allows a link, "
+            "its own form link shows which site brings people in. Photos: two of the room and one of the kitchen. If an advert "
             "is still live, leave it up and only post where it is not. Record each live advert on a TENANT ADVERTS "
-            "task as a line: ADVERT LIVE: <site> <url>\n\n" + "\n\n".join(blocks))
+            "task as a line: ADVERT LIVE: <site> <url> FROM <day> UNTIL <last day, if the site has one>\n\n"
+            + "\n\n".join(blocks))
     return {"kind": "adverts", "town": town, "name": f"{PREFIXES['adverts']}{town} advert copy {fmt_day(day)}",
             "description": desc}
 
@@ -1635,21 +1658,30 @@ def pastmail_card(data, town, opens, day):
 
 
 def adverts_live(data):
-    """[(site, url, day recorded)] from the newest TENANT ADVERTS task that records any live advert."""
+    """[(site, url, first day, last day or None)] from the newest TENANT ADVERTS task that records any. The
+    newest line for a page wins, so a renewal is one more line with a later UNTIL."""
     for t in sorted(chain_tasks(data, "adverts"), key=lambda t: t.get("createdTime") or "", reverse=True):
-        found = ADVERT_RE.findall(str(t["fields"].get(TK["notes"]) or ""))
+        found = {}
+        for site, url, since, until in ADVERT_RE.findall(str(t["fields"].get(TK["notes"]) or "")):
+            found[url] = (site, url, parse_day(since) or created_day(t), parse_day(until))
         if found:
-            return [(site, url, created_day(t)) for site, url in found]
+            return list(found.values())
     return []
 
 
+def advert_text_up(page):
+    """Does this page still offer the room? A page that says it was taken down does not, whatever else is on it."""
+    return "Haverhill" in page and not ADVERT_GONE_RE.search(page)
+
+
 def advert_up(url):
-    """True when the advert page opens and still shows Haverhill, False when it is gone (404/410 or the
-    town no longer on the page), None when the site would not say (blocked or down): never a guess."""
+    """True when the advert page opens, still shows Haverhill and still offers the room. False when it is gone
+    (404/410, the town no longer on the page, or the page says it is taken down: ADVERT_GONE_RE). None when the
+    site would not say (blocked or down): never a guess."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh) tenant-leads advert check"})
         with urllib.request.urlopen(req, timeout=20) as r:
-            return "Haverhill" in r.read().decode("utf-8", "replace")
+            return advert_text_up(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         return False if exc.code in (404, 410) else None
     except Exception:                              # noqa: BLE001 — unknown, shown as unknown
@@ -1910,15 +1942,23 @@ def monitor(data, day, opens, run_notes):
 
     # Adverts (Kevin, 30 Sep 2026: we post them, not Roy): each recorded advert's page still shows the room.
     ads, checks = adverts_live(data), data.get("advertChecks") or {}
-    down = [f"{site} ({url})" for site, url, _ in ads if checks.get(url) is False]
-    unsure = [site for site, url, _ in ads if checks.get(url) is None]
+    ended = [f"{site} ({url}, ended {fmt_day(until)})" for site, url, _, until in ads
+             if until and until < day and checks.get(url) is not False]
+    down = [f"{site} ({url})" for site, url, _, _ in ads if checks.get(url) is False] + ended
+    soon = [f"{site} by {fmt_day(until)}" for site, url, _, until in ads
+            if until and day <= until <= day + timedelta(days=ADVERT_RENEW_DAYS) and checks.get(url) is not False]
+    unsure = [site for site, url, _, until in ads if checks.get(url) is None and not (until and until < day)]
+    up = [a for a in ads if checks.get(a[1]) is not False and not (a[3] and a[3] < day)]
     if not ads:
         step("adverts", "Adverts live", None, "fail" if free else "idle",
              "No advert recorded as live" + (" while rooms need tenants: post them (copy: tenant-leads.py adverts)" if free else "."))
     else:
-        step("adverts", "Adverts live", max(d for _, _, d in ads), "warn" if down or unsure else "ok",
-             "; ".join((["Gone: " + ", ".join(down)] if down else []) + (["Could not check: " + ", ".join(unsure)] if unsure else []))
-             or f"Live since {fmt_day(max(d for _, _, d in ads))}: " + ", ".join(site for site, _, _ in ads))
+        since = max(d for _, _, d, _ in ads)
+        step("adverts", "Adverts live", since, "fail" if free and not up else "warn" if down or soon or unsure else "ok",
+             "; ".join((["No advert is live while rooms need tenants"] if free and not up else [])
+                       + (["Gone: " + ", ".join(down)] if down else []) + (["Renew free: " + ", ".join(soon)] if soon else [])
+                       + (["Could not check: " + ", ".join(unsure)] if unsure else []))
+             or f"Live since {fmt_day(since)}: " + ", ".join(site for site, _, _, _ in ads))
 
     for kind, label, every in (("mailout", "Referrer mail-out", MAILOUT_EVERY_DAYS),
                                ("referral", "Tenant referral email", REFERRAL_EVERY_DAYS)):
