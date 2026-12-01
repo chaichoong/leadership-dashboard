@@ -401,6 +401,28 @@ print('---JSON---'); print(json.dumps([json.loads(row['payload'])['lines'][0]['s
   });
 });
 
+describe('the panel asks for a sign-in only when something needs it', () => {
+  const states = (keep, extra = {}) => py(`
+m = load('es','estate-status.py')
+hosts = ['job.test','task.test','idle.test']
+t = [{'label':h,'host':h,'url':'https://%s/' % h,'profile':'default'} for h in hosts] + [{'label':'two','host':'job.test','url':'https://job.test/','profile':'two'}]
+led = [{'at':'2026-12-02T07:00:00Z','cmd':'session','site':h,'signedIn':False,'signinPage':True} for h in hosts] + [{'at':'2026-12-02T07:00:00Z','cmd':'session','site':'job.test','profile':'two','signedIn':False,'signinPage':True}]
+p = m.signin_payload(datetime(2026,12,2,8,0,tzinfo=timezone.utc), {'targets':t,'sites':{h:{'login':True,'loginUrl':'https://%s/' % h} for h in hosts},'keepalive':arg,'ledger':led})
+print('---JSON---'); print(json.dumps([[l['label'], l['state'], l['how']] for l in p['lines']]))`, keep);
+  const keep = { at: '2026-12-02T06:40:00+00:00', jobNeeds: { 'job.test': ['publisher'] }, sites: { 'task.test': { state: 'signed-out', waiting: ['rec1'] }, 'idle.test': { state: 'signed-out', waiting: [] } } };
+  it('a job or a task needs it: shown as signed out. Nothing does: sign in when needed', () => {
+    expect(states(keep)).toEqual([['job.test', 'signed-out', 'robot check'], ['task.test', 'signed-out', 'robot check'],
+      ['idle.test', 'on-demand', 'nothing needs it'], ['two', 'on-demand', 'nothing needs it']]);
+  });
+  it('a profile a job uses counts on that profile', () => {
+    expect(states({ ...keep, jobNeeds: { 'job.test (two)': ['upload'] } }).map(x => x[1])).toEqual(['on-demand', 'signed-out', 'on-demand', 'signed-out']);
+  });
+  it('a report that cannot say what jobs need never hides one', () => {
+    expect(states({ ...keep, jobNeeds: undefined }).map(x => x[1])).toEqual(Array(4).fill('signed-out'));
+    expect(states({ ...keep, jobNeedsError: 'x' }).map(x => x[1])).toEqual(Array(4).fill('signed-out'));
+  });
+});
+
 describe('a loss across many sites at once', () => {
   const day = (ins, outs = []) => Object.fromEntries([...ins.map(k => [k, { state: 'signed-in' }]), ...outs.map(k => [k, { state: 'signed-out' }])]);
   const loss = (before, after) => py(`m = load('ka','session-keepalive.py'); print('---JSON---'); print(json.dumps(m.mass_loss(arg['b'], arg['a'])))`, { b: before, a: after });

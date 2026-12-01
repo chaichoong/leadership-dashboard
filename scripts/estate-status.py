@@ -1338,6 +1338,21 @@ def _iso(d):
     return d.strftime("%Y-%m-%dT%H:%M:%S.000Z") if d else None
 
 
+NOTHING_NEEDS_IT = "nothing needs it"        # the panel line's `how`; os/agents/index.html words it for Kevin
+
+
+def nothing_needs(keep, host, profile):
+    """True when the keep-alive's report shows no scheduled job and no waiting task that uses this sign-in
+    (1 Dec 2026). The panel said "28 sign-ins need you" on a day two did: every signed-out site counted,
+    the rule Kevin ended for cards on 7 Oct. A task that stops on one raises its own card and wall, which
+    the page lists by itself. A report without the job list says nothing, so the site still counts."""
+    needs = keep.get("jobNeeds")
+    if not isinstance(needs, dict) or keep.get("jobNeedsError"):
+        return False
+    key = host if profile == "default" else "%s (%s)" % (host, profile)
+    return key not in needs and not ((keep.get("sites") or {}).get(key) or {}).get("waiting")
+
+
 def signin_payload(now, src):
     """The panel's list, pure: one line per sign-in with its state, when and how it was known."""
     sites = src.get("sites") or {}
@@ -1411,6 +1426,8 @@ def signin_payload(now, src):
         elif last and last[1] == "signed-out" and profile == "default" \
                 and signin_hold.unheld_signins(history, host, url_host):
             state, at, how = "on-demand", last[0], signin_hold.WHY
+        elif last and last[1] == "signed-out" and nothing_needs(keep, host, profile):
+            state, at, how = "on-demand", last[0], NOTHING_NEEDS_IT
         elif last:
             state, at, how = last[1], last[0], last[2]
         else:

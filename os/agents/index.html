@@ -7938,6 +7938,7 @@ function signinLineHtml(ln){
     // "did not stay signed in" is signin_hold.py's WHY: the daily check stopped asking for this site.
     const when = ln.state === 'on-demand' ? (ln.how === 'did not stay signed in'
             ? 'Keeps signing out after you sign in: sign in when a task asks for it'
+            : ln.how === 'nothing needs it' ? 'Signed out, and nothing needs it now: sign in when a task asks for it'
             : 'Short login: sign in when a task asks for it')
         : ln.state === 'you-signed-in' ? `You signed in ${estateAgo(ln.at)}. The robot confirms it at its next check.`
         : ln.state === 'bot-check' ? `Stops the robot with a "verify you are human" check (seen ${estateAgo(ln.at)}). Signing in will not help.`
