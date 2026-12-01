@@ -506,6 +506,31 @@ function retiredRefusal(hostOrUrl) {
   return `${hostOf(hostOrUrl)} came off the robot on ${r.since} (Kevin): ${clip(r.why)}. Instead: ${clip(r.instead)}.`;
 }
 
+// A HOST REFUSED UNDER A SITE THE LIST ALREADY HOLDS (finding 20261129-agent-dispatch-1496, round 3 of
+// 20261005-agent-dispatch-750). Three rounds of that finding added Xero app hosts one at a time, and each
+// time the NEXT unlisted host read as a plain "not on the allowlist" — which the task side could not tell
+// from a site the robot has no business on, so it became a TOOL wall nobody could clear: 10 days, then 10
+// more, then this one. A named list is always one host short. What is wrong is not the length of the list,
+// it is that the refusal gave the agent nothing to do. A host whose registrable domain is already on the
+// list under a login entry, resolved by signinOwner (so the app and agent-dispatch.py agree, and a shared
+// platform domain such as google.com is never read as a sibling), is refused WITH its one-line door: the
+// entry to add it to. It is not added for them — a sign-in Kevin gave for one page is not consent for a
+// host nobody has reviewed, which is why the bare domain stays off the list (round 2) — but no host under
+// a site we are signed in to can be a wall with no door again. The wording is read by a person and by the
+// agent that files the finding, so it says the file and the field, not just "not allowed".
+function nearMissRefusal(url) {
+  const h = hostOf(url);
+  if (!h || hostAllowed(url) || retiredSite(url)) return '';
+  const sites = loadSites();
+  const owner = signinOwner(h, sites);
+  if (!owner || !owner.sibling) return '';
+  const entry = sites[owner.key] || {};
+  return `${h} is not on the robot's list. ${owner.key} is (${entry.label || owner.key}), on the same domain, `
+    + `and the robot signs in there, so this is a one-line change and not a wall: add "${h}" to that entry's `
+    + `\`hosts\` list (the builtin list in scripts/agent-browser.js, or ${SITES_FILE}). It is not added by `
+    + `itself: a sign-in for one page of a site is not cover for a host nobody has reviewed.`;
+}
+
 function loadSites() {
   let extra = {};
   try { extra = JSON.parse(fs.readFileSync(SITES_FILE, 'utf8')); } catch { /* first run */ }
@@ -1877,7 +1902,7 @@ async function runSteps(page, steps, allowSubmit, confirm) {
     }
     switch (s.do) {
       case 'goto':
-        if (!hostAllowed(s.url)) die(retiredRefusal(s.url) || `${s.url} is not on the allowlist. Add it with \`login\` or edit ${SITES_FILE}.`);
+        if (!hostAllowed(s.url)) die(retiredRefusal(s.url) || nearMissRefusal(s.url) || `${s.url} is not on the allowlist. Add it with \`login\` or edit ${SITES_FILE}.`);
         await page.goto(s.url, { waitUntil: 'domcontentloaded', timeout: 45000 });
         break;
       case 'fill':
@@ -2550,7 +2575,7 @@ async function runHandover(page, plan, opts = {}) {
       if (s.do === 'kevin') {
         if (opts.skipKevin) continue;            // a dry run: his steps are skipped, and still seen by the step before
         if (s.goto) {
-          if (!hostAllowed(s.goto)) throw new Error(retiredRefusal(s.goto) || `${s.goto} is not on the allowlist`);
+          if (!hostAllowed(s.goto)) throw new Error(retiredRefusal(s.goto) || nearMissRefusal(s.goto) || `${s.goto} is not on the allowlist`);
           await page.goto(s.goto, { waitUntil: 'domcontentloaded', timeout: 45000 });
         }
         await turnBanner(page, 'Your turn: ' + s.say + ' The robot carries on when you have.');
@@ -4715,7 +4740,7 @@ async function main() {
     // the door when not (Virgin Media's bills page). Without one the check walks the loginUrl.
     const start = arg(rest, 'url') || entry.checkUrl || entry.loginUrl;
     if (!start) die(`${site} has no login page to open (no loginUrl).`);
-    if (!hostAllowed(start)) die(retiredRefusal(start) || `${start} is not on the allowlist.`);
+    if (!hostAllowed(start)) die(retiredRefusal(start) || nearMissRefusal(start) || `${start} is not on the allowlist.`);
     const shot = arg(rest, 'shot');
     const walk = Array.isArray(entry.sessionWalk) ? entry.sessionWalk : [];
     const walkOnce = () => withPage(profile, false, async (page) => {
@@ -4773,7 +4798,7 @@ async function main() {
   if (cmd === 'read') {
     const url = arg(rest, 'url');
     if (!url) die('--url is required');
-    if (!hostAllowed(url)) die(retiredRefusal(url) || `${url} is not on the allowlist.`);
+    if (!hostAllowed(url)) die(retiredRefusal(url) || nearMissRefusal(url) || `${url} is not on the allowlist.`);
     const shot = arg(rest, 'shot');
     const readOnce = () => withPage(profile, false, async (page) => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -5240,7 +5265,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
+module.exports = { namedAnswer, hostAllowed, nearMissRefusal, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
                    recordLoginSite, signinTargets, signinOwner, signinDomain, readSitesFile, retiredSite, retiredRefusal, retiredSites, withRetiredRules, retiredResolverRules,
                    assertUploadable, assertConfirmable, UPLOAD_DIR, UPLOAD_EXTENSIONS, DOWNLOAD_DIR, persistSessionCookies,
                    signinHoldActive, takeSigninHold, releaseSigninHold, waitForSigninHold, HOLD_MAX_MS, isBotCheck,

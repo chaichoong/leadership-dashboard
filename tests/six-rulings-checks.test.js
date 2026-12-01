@@ -307,7 +307,7 @@ out["agent"] = one("INBOUND: the letting agent asks about Apartment 7", "manager
 out["contractor"] = one("INBOUND: the gas engineer asks for a date", "fixturegascare@gmail.com")
 print(json.dumps(out))`);
     expect(r.rent).toMatch(/goes from kevinbrittain@gmail.com, but it is a rent-lane email to a tenant or a letting agent/);
-    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Roy Lavin` then `Agile Lets`/);
+    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Agile Lets`/);
     expect(r.agentLate).toMatch(/AGENT RENT LATE email goes to the letting agent FROM info@agilelets.co.uk|rent-lane email/);
     expect(r.maintenance).toMatch(/it is a MAINTENANCE email \(a repair\)/);
     expect(r.cert).toMatch(/it is certificate work \(EICR\)/);

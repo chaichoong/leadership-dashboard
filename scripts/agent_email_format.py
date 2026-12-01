@@ -1495,8 +1495,9 @@ def validate_submission(output, task_name=None):
     if bad:
         if sender.lower() == PROPERTY_SENDER:
             raise EmailFormatError(
-                "%s Mail from info@ is signed `Roy Lavin` with `Agile Lets` on the next line, and nothing "
-                "under it: no address, no phone number, no contact block." % bad)
+                "%s Mail from info@ is signed `Agile Lets` on a line of its own, and nothing under it: no "
+                "address, no phone number, no contact block (%s, replacing the 22 Oct 2026 rule that signed "
+                "it `Roy Lavin` then `Agile Lets`, which still passes)." % (bad, AGILE_LETS_RULING))
         raise EmailFormatError(
             "%s Sign off as `Kevin Brittain`, or `Kevin Brittain` on its own "
             "line above `on behalf of <company>` when writing for an entity. "
