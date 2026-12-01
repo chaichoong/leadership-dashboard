@@ -49,10 +49,15 @@ m.pingen = fake_pingen
 m.pingen_token = lambda: "tok"
 m.org_id = lambda: "org"
 m.already_sent = lambda task: None
-m.last_prepared = lambda task: {"letter": "62f2f949"}
+m.last_prepared = lambda task: {"letter": "62f2f949", "sha256": "f" * 64}
+# The approved-copy gate (tests/send-letter-approved-copy.test.js) is passed here:
+# this file is about what Pingen does after a letter is allowed to go.
+m.load_document = lambda path, task: ("/tmp/approved.pdf", 1000)
+m.sha256_file = lambda path: "f" * 64
+m.approved_copy_problem = lambda task, real, fields: ("", "stub")
 m.load_approved = lambda task, require_approval=True: {
     "address": ["HM Revenue and Customs, BX9 1AS"], "delivery": "royalmail_secondclass",
-    "taskName": "HMRC reply", "outcome": "Approved as-is"}
+    "taskName": "HMRC reply", "outcome": "Approved as-is", "document": "approved.pdf"}
 m.address_mismatch = lambda declared, parsed: ""
 m.ledger_append = lambda row: rows.append(row)
 m.get_task = lambda task: {"id": task, "fields": {m.AF["notes"]: "an earlier note"}}
