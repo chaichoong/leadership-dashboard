@@ -128,6 +128,117 @@ def parse_follow_up(output):
                                "follow-up, to the newest send")
     return values[0] if values else None
 
+
+# A CHASE APPROVED WITH ITS FIRST EMAIL (Kevin, 1 Dec 2026, fix 2 piece 3: "Crack on", chases included).
+# 15 chases went out from 17 Nov to 1 Dec 2026 as a SECOND card Kevin had to approve again. An email card
+# may now carry its own chase, so one approval covers both:
+#
+#     TO: someone@example.com
+#     SUBJECT: The subject line
+#     CHASE AFTER: 7 days
+#     ---
+#     The first email.
+#     --- CHASE IF NO REPLY ---
+#     The chase, sent only if nobody replied.
+#
+# Both or neither. The first email is ONLY the text between `---` and the marker: split_chase() takes the
+# chase off before anything else reads the body, so the chase text can never go out inside the first email.
+# A line shaped like the marker but not exactly it is refused, never read as email text (a lower-case
+# "--- chase if no reply ---" is not a second separator to SECOND_SEPARATOR_RE, so it would otherwise go out).
+# send-email.py `chase` is the only sender of the chase, and it decides nothing by reading words.
+CHASE_AFTER_HEADER = "CHASE AFTER"
+CHASE_MARKER = "--- CHASE IF NO REPLY ---"
+# The code-written Notes stamp agent-dispatch.py `submit` writes for an accepted chase, and the only proof
+# send-email.py `chase` accepts that Kevin's card carried it: "CHASE APPROVED WITH THIS CARD (round N): after
+# D days, <chase_sha>". Agents may never type it (stands_mark_problem in agent-dispatch.py).
+CHASE_APPROVED_MARK = "CHASE APPROVED WITH THIS CARD"
+CHASE_MIN_DAYS = 3
+CHASE_MAX_DAYS = 14
+CHASE_AFTER_LINE_RE = re.compile(r"^CHASE AFTER: (\d{1,3}) days$")
+CHASE_AFTER_NEAR_RE = re.compile(r"^[ \t>*_#]*chase[ \t]*after[ \t]*:", re.I)
+_SEPARATOR_ONLY_RE = re.compile(r"^[ \t]*---[ \t]*$")
+
+
+def _marker_shaped(line):
+    """True for a line that looks like the chase marker: its letters alone read "chaseifnoreply", or it opens
+    with dashes and names a chase. The email's own "I will chase if no reply comes" is prose and is left alone."""
+    letters = re.sub(r"[^a-z]", "", line.lower())
+    if letters == "chaseifnoreply":
+        return True
+    return bool(re.match(r"^[ \t]*-{2,}.*\bchase\b", line, re.I))
+
+
+def split_chase(output):
+    """(the output with the chase block taken off, {"days": N, "raw": chase text} or None).
+
+    With no chase block the output comes back UNCHANGED, the very same string. Raises EmailFormatError on a
+    CHASE AFTER line without the marker or the marker without the line, either one twice, a CHASE AFTER line
+    not written exactly "CHASE AFTER: N days" or below the `---`, N outside CHASE_MIN_DAYS..CHASE_MAX_DAYS, a
+    marker-shaped line that is not the exact marker, or the marker above the `---`."""
+    text = str(output or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    sep = next((i for i, line in enumerate(lines) if _SEPARATOR_ONLY_RE.match(line)), None)
+    head = lines[:sep] if sep is not None else lines
+    body = lines[sep + 1:] if sep is not None else []
+    days, keep_head = [], []
+    for line in head:
+        key, colon, _ = line.partition(":")
+        if colon and key.strip().upper() == CHASE_AFTER_HEADER:
+            m = CHASE_AFTER_LINE_RE.match(line.strip())
+            if not m:
+                raise EmailFormatError(f"write the chase line exactly as \"{CHASE_AFTER_HEADER}: 7 days\", in capitals, "
+                                       f"a whole number of days: not {line.strip()[:60]!r}")
+            days.append(int(m.group(1)))
+            continue
+        if line.strip() == CHASE_MARKER or _marker_shaped(line):
+            raise EmailFormatError(f"the \"{CHASE_MARKER}\" line sits above the `---`: it goes after the first "
+                                   "email's words, and the chase follows it")
+        keep_head.append(line)
+    markers = []
+    for i, line in enumerate(body):
+        if CHASE_AFTER_NEAR_RE.match(line):
+            raise EmailFormatError(f"the {CHASE_AFTER_HEADER} line sits inside the email, where the recipient "
+                                   "would read it. It goes above the `---` line, beside the headers")
+        if line.strip() == CHASE_MARKER:
+            markers.append(i)
+        elif _marker_shaped(line):
+            raise EmailFormatError(f"a line looks like the chase marker but is not it ({line.strip()[:60]!r}). "
+                                   f"Write it exactly as \"{CHASE_MARKER}\" on its own line, or take it out: "
+                                   "anything else would be sent inside the first email")
+    if not days and not markers:
+        return output, None
+    if len(days) > 1:
+        raise EmailFormatError(f"the card carries {len(days)} {CHASE_AFTER_HEADER} lines; a card carries one chase")
+    if len(markers) > 1:
+        raise EmailFormatError(f"the card carries the \"{CHASE_MARKER}\" line {len(markers)} times; "
+                               "a card carries one chase")
+    if not markers:
+        raise EmailFormatError(f"the card says {CHASE_AFTER_HEADER} but has no \"{CHASE_MARKER}\" line with the "
+                               "chase under it. Both or neither")
+    if not days:
+        raise EmailFormatError(f"the card has a \"{CHASE_MARKER}\" line but no \"{CHASE_AFTER_HEADER}: N days\" "
+                               "line above the `---`. Both or neither")
+    if not CHASE_MIN_DAYS <= days[0] <= CHASE_MAX_DAYS:
+        raise EmailFormatError(f"{CHASE_AFTER_HEADER}: {days[0]} days is outside {CHASE_MIN_DAYS} to "
+                               f"{CHASE_MAX_DAYS} days")
+    cut = markers[0]
+    first = "\n".join(keep_head + [lines[sep]] + body[:cut])
+    return first, {"days": days[0], "raw": "\n".join(body[cut + 1:])}
+
+
+def chase_sha(body):
+    """The chase's fingerprint: sha256 of the CLEANED chase body, its first 16 hex characters. The submit
+    stamp, the first send's ledger row and the chase send all compare this one value."""
+    import hashlib
+    return hashlib.sha256(str(body or "").encode("utf-8")).hexdigest()[:16]
+
+
+def output_sha(output):
+    """A fingerprint of a card's whole Agent Output as stored, so a chase can prove the card was not edited
+    between the first email and the chase."""
+    import hashlib
+    return hashlib.sha256(str(output or "").encode("utf-8")).hexdigest()[:16]
+
 # A mail-out card lists every address; past this many the card stops being
 # something Kevin can read before approving, so the sender splits the list.
 TO_EACH_MAX = 50
@@ -499,6 +610,8 @@ def parse_output(output):
     Raises EmailFormatError on anything that would not send cleanly.
     """
     follow_up = parse_follow_up(output)
+    # The chase comes off FIRST (1 Dec 2026): everything below reads only the first email.
+    output, chase = split_chase(output)
     raw = strip_tier1_banner(str(output or "").replace("\r\n", "\n").replace("\r", "\n"))
     sep = SEPARATOR_LINE_RE.search(raw)
     cut = (sep.start(), sep.end()) if sep else ((raw.find("---"), raw.find("---") + 3) if "---" in raw else None)
@@ -525,7 +638,8 @@ def parse_output(output):
             raise EmailFormatError(
                 f"header line is not `KEY: value`: {line.strip()!r}"
             )
-        if key.strip().upper() in TEXT_HEADERS or key.strip().upper() in (PLAN_HEADER, PLAN_FOR_HEADER, FOLLOW_UP_HEADER):
+        if key.strip().upper() in TEXT_HEADERS or key.strip().upper() in (PLAN_HEADER, PLAN_FOR_HEADER, FOLLOW_UP_HEADER,
+                                                                         CHASE_AFTER_HEADER):
             continue                                   # the text's, plan's and follow-up lines: never part of the email
         headers[key.strip().upper()] = val.strip()
 
@@ -582,6 +696,37 @@ def parse_output(output):
     # recipient. Stripped before the empty-body check, so an output that is
     # nothing BUT the marker is refused rather than sent as a blank email.
     body = strip_carry_out_line(body)
+    _refuse_kevin_text(body)
+
+    if not to and not to_each:
+        raise EmailFormatError("no TO recipient")
+    if not subject:
+        raise EmailFormatError("no SUBJECT")
+    if not body:
+        raise EmailFormatError("empty body")
+    chase_days = chase_body = None
+    if chase:
+        if to_each:
+            raise EmailFormatError("a chase is not allowed on a TO-EACH mail-out: send the mail-out alone")
+        if attach:
+            raise EmailFormatError("a chase is not allowed on an email with an attachment: send the email alone")
+        # The same cleaning and the same refusals as the first email: the chase is an email too. The card's
+        # closing line sits under the chase, so it is taken off here.
+        chase_body = strip_carry_out_line(strip_track_record(clean_email_body(chase["raw"])))
+        try:
+            _refuse_kevin_text(chase_body)
+        except EmailFormatError as exc:
+            raise EmailFormatError(f"in the chase: {exc}")
+        if not chase_body:
+            raise EmailFormatError(f"the chase under \"{CHASE_MARKER}\" is empty")
+        chase_days = chase["days"]
+    return {"to": to, "cc": cc, "from": sender, "subject": subject,
+            "body": body, "attach": attach, "toEach": to_each, "followUpTo": follow_up,
+            "chaseAfterDays": chase_days, "chaseBody": chase_body}
+
+
+def _refuse_kevin_text(body):
+    """Raise EmailFormatError when an email body still holds anything written for Kevin."""
     # WHAT IS LEFT MUST BE ONE EMAIL (7 Oct 2026, finding 20261007-agent-dispatch-780). Notes for Kevin
     # under a second separator, a notes heading or a tier-1 banner went out in sent emails. Which side
     # is the email cannot be known, so it is refused, never guessed: anything for Kevin goes ABOVE the
@@ -616,15 +761,6 @@ def parse_output(output):
                                "card and the recipient must never read it. Put it with the closing line, "
                                "under 'Carrying this out will involve:', which the send path takes off "
                                "(above the headers it is refused as an unknown header)")
-
-    if not to and not to_each:
-        raise EmailFormatError("no TO recipient")
-    if not subject:
-        raise EmailFormatError("no SUBJECT")
-    if not body:
-        raise EmailFormatError("empty body")
-    return {"to": to, "cc": cc, "from": sender, "subject": subject,
-            "body": body, "attach": attach, "toEach": to_each, "followUpTo": follow_up}
 
 
 # ─── SENDER IDENTITY AND SIGN-OFF: THE TWO MISSING DEFAULTS ──────────

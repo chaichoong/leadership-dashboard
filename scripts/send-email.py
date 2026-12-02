@@ -70,6 +70,7 @@ stops half way resumes without a second copy to anyone. See send_each() below.
 
 Usage:
   python3 scripts/send-email.py send TASKID [--dry-run]
+  python3 scripts/send-email.py chase TASKID [--dry-run]  # the chase approved with the first email
   python3 scripts/send-email.py preview TASKID     # parse only, never sends
   python3 scripts/send-email.py health             # worker + consent check
   python3 scripts/send-email.py resolve-intent TASKID  # a send that died mid-way
@@ -121,6 +122,10 @@ from agent_email_format import (  # noqa: E402
     ATTACH_MIME as FMT_ATTACH_MIME,
     attach_root_problem,
     attach_type_problem,
+    chase_sha,
+    output_sha,
+    TIER1_BANNER,
+    CHASE_APPROVED_MARK,
 )
 
 BASE_ID = "appnqjDpqDniH3IRl"
@@ -145,6 +150,9 @@ AF = {
     "approvedAt":        "fldr4Mvf2RzKvhZhi",
     # Read by the trial refusal: whose card this is.
     "teamMember":        "flduCtmQGpOA4eWaj",
+    # Read only by `chase` (1 Dec 2026): Kevin's words since he approved stop a chase.
+    "approvalFeedback":  "fldtI7SJI4gEohHD1",
+    "feedbackHistory":   "fldOzsq68lhfprKJu",
 }
 
 APPROVED = ("Approved as-is", "Approved with minor edits")
@@ -349,6 +357,42 @@ def _ts(value):
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)   # Airtable and the ledger write UTC
 
 
+# A chase sent by `chase` (1 Dec 2026) is its own ledger kind, so already_sent(task, "send") still reads
+# only the first email and `send` keeps every refusal it had.
+CHASE_KIND = "chase"
+
+
+def _own_addresses():
+    """Our own mailboxes and Roy: copied on many emails, so they never make two emails "the same", and a
+    reply from one of them is not a reply from the recipient."""
+    return {a.lower() for a in set(RULE_OWN_ADDRESSES) | set(ALLOWED_SENDERS)}
+
+
+def _people(to, cc):
+    return {str(a).lower() for a in (to or []) + (cc or [])}
+
+
+def _shares_people(mine_all, row):
+    """True when a ledger row went to any of the same people, our own mailboxes aside (or, for an email to
+    our own mailboxes alone, compared on everyone)."""
+    own = _own_addresses()
+    theirs_all = _people(row.get("to"), row.get("cc"))
+    mine, theirs = mine_all - own, theirs_all - own
+    if not mine or not theirs:
+        mine, theirs = mine_all, theirs_all
+    return bool(mine & theirs)
+
+
+def exact_repeat_row(rows, body):
+    """The first row that sent exactly this body (whole-body hash), or None. The 1 Dec 2026 rule, shared by
+    a second `send` and by `chase`."""
+    whole = body_hash(body)
+    for r in rows:
+        if r.get("event") is not None and r.get("bodyHash") and r["bodyHash"] == whole:
+            return r
+    return None
+
+
 def second_send_problem(task_id, mail):
     """Why this task's approved email may not go now that one has already gone, or ''.
 
@@ -376,8 +420,10 @@ def second_send_problem(task_id, mail):
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                if (row.get("task") == task_id and not row.get("recipient") and ledger_kind(row) == "send"
-                        and row.get("event") in ("sent", None)):
+                # A chase that went (1 Dec 2026) is an email on this task too: the newest send, the
+                # exact-body rule and FOLLOW-UP TO all count it.
+                if (row.get("task") == task_id and not row.get("recipient")
+                        and ledger_kind(row) in ("send", CHASE_KIND) and row.get("event") in ("sent", None)):
                     rows.append(row)
     except FileNotFoundError:
         return ""
@@ -396,32 +442,20 @@ def second_send_problem(task_id, mail):
                 return text
             text = stripped
     subject = subject_key(mail.get("subject"))
-    # Our own mailboxes and Roy are copied on many emails, so they never make two emails "the same".
-    own = {a.lower() for a in set(RULE_OWN_ADDRESSES) | set(ALLOWED_SENDERS)}
-    def people(to, cc):
-        return {str(a).lower() for a in (to or []) + (cc or [])}
-    mine_all = people(mail.get("to"), mail.get("cc"))
-
-    def shared(r):
-        theirs_all = people(r.get("to"), r.get("cc"))
-        mine, theirs = mine_all - own, theirs_all - own
-        if not mine or not theirs:
-            mine, theirs = mine_all, theirs_all
-        return bool(mine & theirs)
-    to_them = [r for r in rows if shared(r)]
+    mine_all = _people(mail.get("to"), mail.get("cc"))
+    to_them = [r for r in rows if _shares_people(mine_all, r)]
     # 1. THE EXACT EMAIL AGAIN (1 Dec 2026): the same body to any of the same people never goes twice,
     # whatever its subject and whatever the card says. The whole-body hash is the only text compared.
-    whole = body_hash(mail.get("body"))
     newest = max(to_them, key=lambda r: str(r.get("ts") or "")) if to_them else None
     newest_minute = _minute_utc(newest.get("ts")) if newest else None
-    for r in to_them:
-        if r.get("event") is not None and r.get("bodyHash") and r["bodyHash"] == whole:
-            return (f"this exact email already went at {r.get('ts')} to {', '.join(r.get('to') or [])} "
-                    f"(subject \"{r.get('subject') or 'no subject recorded'}\"). If nothing new is needed, record "
-                    "that it already went and close the card. If it must go again, the email has to say in its own "
-                    "words what is different (one line, for example that the right attachment is now enclosed) and "
-                    f"the card must carry this line, so Kevin approves it knowing: {FOLLOW_UP_HEADER}: {newest_minute}. "
-                    "Never change the subject to get past this")
+    r = exact_repeat_row(to_them, mail.get("body"))
+    if r:
+        return (f"this exact email already went at {r.get('ts')} to {', '.join(r.get('to') or [])} "
+                f"(subject \"{r.get('subject') or 'no subject recorded'}\"). If nothing new is needed, record "
+                "that it already went and close the card. If it must go again, the email has to say in its own "
+                "words what is different (one line, for example that the right attachment is now enclosed) and "
+                f"the card must carry this line, so Kevin approves it knowing: {FOLLOW_UP_HEADER}: {newest_minute}. "
+                "Never change the subject to get past this")
     # 2. A DECLARED FOLLOW-UP (1 Dec 2026): Kevin approved a card that named the newest send to these
     # people, so he knew the first one went. The time must be that send's, to the minute, in UTC.
     declared = mail.get("followUpTo")
@@ -452,13 +486,9 @@ def second_send_problem(task_id, mail):
         # minor edit that adds a CC, a second TO, or moves the first person to CC never sends them a
         # second copy (review rounds 2 and 3, 8 Oct 2026). A row that names no subject, or records no
         # event, cannot be compared, so it counts as the same email.
-        theirs_all = people(r.get("to"), r.get("cc"))
-        mine, theirs = mine_all - own, theirs_all - own
-        if not mine or not theirs:
-            # An email to our own mailboxes or Roy alone is compared on everyone (review round 4).
-            mine, theirs = mine_all, theirs_all
+        # An email to our own mailboxes or Roy alone is compared on everyone (review round 4).
         row_subject = subject_key(r.get("subject"))
-        if mine & theirs and (not row_subject or row_subject == subject or r.get("event") is None):
+        if _shares_people(mine_all, r) and (not row_subject or row_subject == subject or r.get("event") is None):
             return (f"this email (to {', '.join(r.get('to') or [])}, \"{r.get('subject') or 'no subject recorded'}\") "
                     f"already went at {r.get('ts')}. Refusing to send it twice. If this is a further message in "
                     "the thread, the card must say so. Put this line on the card and submit it, so Kevin approves "
@@ -708,6 +738,8 @@ def load_approved(task_id, require_approval=True, rule=None):
                  "not Correspondence. This script only sends Correspondence.")
     if not output.strip():
         sys.exit(f"ERROR: task {task_id} has an empty Agent Output")
+    # The card as stored, before any repair below: a chase proves nothing changed between the sends.
+    whole_sha = output_sha(output)
 
     # Kevin approved these words. A SPEND line he never meant the recipient to read
     # comes OUT of the body rather than stranding the card (1363). Only with real
@@ -719,7 +751,8 @@ def load_approved(task_id, require_approval=True, rule=None):
     parsed = parse_output(output, task_id)
     parsed.update({"taskName": name, "outcome": outcome, "approvalProblem": evidence,
                    "approvedAt": f.get(AF["approvedAt"]) or "", "fields": f,
-                   "spendRemoved": spend_removed, "createdTime": rec.get("createdTime", "")})
+                   "spendRemoved": spend_removed, "createdTime": rec.get("createdTime", ""),
+                   "outputSha": whole_sha})
     return parsed
 
 
@@ -742,8 +775,14 @@ def cmd_preview(args):
         # Said out loud here, not silently: the body below is the email, the
         # declaration goes to the Notes trail on the send (1363).
         "spendLineRemoved": mail.get("spendRemoved") or None,
+        # A chase approved with this card (1 Dec 2026): sent later by `chase`, never by `send`.
+        "chaseAfterDays": mail.get("chaseAfterDays"),
+        "chaseChars": len(mail["chaseBody"]) if mail.get("chaseBody") else None,
     }, indent=2))
     print("\n--- body ---\n" + mail["body"])
+    if mail.get("chaseBody"):
+        print(f"\n--- chase, sent only by `chase` after {mail['chaseAfterDays']} days with no reply ---\n"
+              + mail["chaseBody"])
 
 
 # ─── Attachments (25 Aug 2026, Accounts Payable agent) ────────────
@@ -941,6 +980,7 @@ def _cmd_send(args):
                                           "bytes": attachment["bytes"]}
                                          if attachment else None),
                           "spendLineRemoved": mail.get("spendRemoved") or None,
+                          "chaseAfterDays": mail.get("chaseAfterDays"),
                           "bodyChars": len(mail["body"])}, indent=2))
         return
 
@@ -986,7 +1026,11 @@ def _cmd_send(args):
                    "to": mail["to"], "cc": mail["cc"],
                    "subject": mail["subject"], "bodyHash": body_hash(mail["body"]), "taskName": mail["taskName"],
                    "messageId": result.get("id"),
-                   "threadId": result.get("threadId")})
+                   "threadId": result.get("threadId"),
+                   # What a later `chase` proves against (1 Dec 2026): the card and the approval it went under.
+                   "outputSha": mail.get("outputSha"), "approvedAt": mail.get("approvedAt") or None,
+                   **({"chaseAfterDays": mail["chaseAfterDays"], "chaseSha": chase_sha(mail["chaseBody"])}
+                      if mail.get("chaseBody") else {})})
     # The dated trail (Kevin, 8 Sep 2026): a send that only lives in a local
     # ledger is invisible on the next card, and a payment-plan draft followed
     # a restraint-order letter nobody could see had gone. One stamped line.
@@ -1759,6 +1803,17 @@ def cmd_selftest(args):
     cases.append(("rule: quote never to our own address",
                   rule_send_problem("quote-request", {**q, "to": ["kevin@runpreneur.org.uk"]}, q_task) != ""))
     cases.append(("rule: unknown rule refused", rule_send_problem("anything", q, q_task) != ""))
+    # A chase approved with its first email (1 Dec 2026): the first email is only the text before the marker.
+    chased = parse_output("TO: a@b.com\nSUBJECT: x\nCHASE AFTER: 7 days\n---\nFirst.\n--- CHASE IF NO REPLY ---\n"
+                          "Second.", "selftest")
+    cases.append(("chase: first email stops at the marker", chased["body"] == "First."))
+    cases.append(("chase: chase body parsed apart", chased["chaseBody"] == "Second." and chased["chaseAfterDays"] == 7))
+    cases.append(("chase: none on a plain card", good.get("chaseBody") is None))
+    refuses("chase: refuses the line without the marker", "TO: a@b.com\nSUBJECT: x\nCHASE AFTER: 7 days\n---\nb")
+    refuses("chase: refuses the marker without the line", "TO: a@b.com\nSUBJECT: x\n---\nb\n--- CHASE IF NO REPLY ---\nc")
+    refuses("chase: refuses a near-miss marker",
+            "TO: a@b.com\nSUBJECT: x\nCHASE AFTER: 7 days\n---\nb\n--- chase if no reply ---\nc")
+    refuses("chase: refuses 2 days", "TO: a@b.com\nSUBJECT: x\nCHASE AFTER: 2 days\n---\nb\n--- CHASE IF NO REPLY ---\nc")
     refuses("refuses BCC", "TO: a@b.com\nBCC: x@y.com\nSUBJECT: x\n---\nb")
     refuses("refuses bad address", "TO: not-an-email\nSUBJECT: x\n---\nb")
     refuses("refuses no TO", "SUBJECT: x\n---\nb")
@@ -2036,6 +2091,305 @@ def _resolve_intent(args):
                       "since": since, "controlSeen": len(control)}))
 
 
+# ─── A CHASE APPROVED WITH ITS FIRST EMAIL (Kevin, 1 Dec 2026, fix 2 piece 3) ────────────────────────
+#
+# 15 chases went out from 17 Nov to 1 Dec 2026, each as a second card Kevin had to approve again (8 tier 1
+# or creditor). An email card may now carry its chase (agent_email_format.split_chase), Kevin approves both
+# at once, and `chase` sends the chase body, and nothing else, when every check below holds. Each refusal
+# sends nothing, says why in plain words and names the way forward. No check reads words for meaning: the
+# evidence is the card, the code-written submit stamp, the ledger, the clock, the task's own fields and
+# the mailbox.
+#
+# THE LIMIT, written down and not solved: a matter settled by phone, text or in person leaves nothing in
+# the mailbox or on the task, so the chase can still go on it. The mailbox search and the open task are
+# the only evidence.
+CHASE_WAY = ("Way forward: prepare the chase as a normal card instead, the same email with a "
+             f"\"{FOLLOW_UP_HEADER}: <time of the first send>\" line, for Kevin's approval")
+CHASE_REPLY_WAY = ("Way forward: read the reply and handle it (it is the next step on this task). Do not chase, "
+                   "and do not prepare the chase as a card")
+CHASE_LATE_GRACE_DAYS = 14
+SUBMITTED_STAMP_RE = re.compile(r"^\[[^\]\n]*[—–-][ \t]*agent-dispatch\][ \t]*SUBMITTED \(round (\d+)\)", re.M)
+CHASE_STAMP_RE = re.compile(r"^\[[^\]\n]*[—–-][ \t]*agent-dispatch\][ \t]*" + re.escape(CHASE_APPROVED_MARK)
+                            + r" \(round (\d+)\): after (\d+) days, ([0-9a-f]{16})[ \t]*$", re.M)
+# Any line naming the mark, however it was written: counted so a typed copy beside the real one refuses.
+CHASE_MARK_ANY_RE = re.compile(re.escape(CHASE_APPROVED_MARK))
+FEEDBACK_STAMP_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})[^\]\n]*\]", re.M)
+
+
+class ChaseRefused(Exception):
+    def __init__(self, reason, way=CHASE_WAY):
+        super().__init__(reason)
+        self.reason, self.way = reason, way
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+_TRIAGE = {}
+
+
+def _triage_module():
+    if "m" not in _TRIAGE:
+        spec = importlib.util.spec_from_file_location(
+            "inbound_triage", os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbound-triage.py"))
+        tri = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tri)
+        _TRIAGE["m"] = tri
+    return _TRIAGE["m"]
+
+
+def mailbox_search(q, account):
+    """(messages, truncated) for one Gmail search in one mailbox, through the same worker and read key the
+    triage search uses. Any failure RAISES: a broken read is never taken for "no reply"."""
+    try:
+        msgs, truncated = _triage_module().worker_list(q=q, max_pages=1, account=account)
+    except SystemExit as exc:                 # the triage worker reports a failure by exiting
+        raise RuntimeError(str(exc)[:300] or "the mailbox search failed")
+    if not isinstance(msgs, list):
+        raise RuntimeError("the mailbox search answered with no message list")
+    return msgs, bool(truncated)
+
+
+def search_accounts():
+    return {a.lower() for a in _triage_module().SEARCH_ACCOUNTS}
+
+
+def _addr(header):
+    m = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", str(header or ""))
+    return m.group(0).lower() if m else ""
+
+
+def _ledger_rows(task_id):
+    rows = []
+    try:
+        with open(SENT_LEDGER) as fh:
+            for line in fh:
+                if line.strip():
+                    row = json.loads(line)
+                    if row.get("task") == task_id and not row.get("recipient"):
+                        rows.append(row)
+    except FileNotFoundError:
+        pass
+    return rows
+
+
+def chase_problem(task_id, mail, now=None):
+    """The evidence for a chase, or raises ChaseRefused. `mail` comes from load_approved (check a ran there)."""
+    now = now or utc_now()
+    f = mail.get("fields") or {}
+    notes = str(f.get(AF["notes"]) or "")
+    # a. Approved as-is, exactly: a minor-edits approval changed words, and the chase is approved only as
+    # the card stood.
+    if mail.get("outcome") != "Approved as-is":
+        raise ChaseRefused(f"the card reads {mail.get('outcome')!r}, and a chase goes only on a card Kevin "
+                           "approved as-is")
+    # Never on a rent chase or a tier-1 card, whatever the submit gate let through.
+    if rent_chase_card(mail.get("taskName"), notes, f.get(AF["description"])):
+        raise ChaseRefused("this is a rent chase, which is never chased this way: the rent check owns its chases")
+    if TIER1_BANNER in str(f.get(AF["agentOutput"]) or ""):
+        raise ChaseRefused("this is a tier-1 card, which never carries a chase")
+    # b. The card still carries its chase, and the stamp, the first send and the card all agree.
+    if not mail.get("chaseBody"):
+        raise ChaseRefused("the card carries no chase (no \"CHASE AFTER\" line and \"--- CHASE IF NO REPLY ---\" "
+                           "block), so Kevin approved no chase")
+    days = int(mail["chaseAfterDays"])
+    sha_now = chase_sha(mail["chaseBody"])
+    rounds = [int(n) for n in SUBMITTED_STAMP_RE.findall(notes)]
+    if not rounds:
+        raise ChaseRefused("the task's notes carry no SUBMITTED stamp, so the round Kevin approved cannot be read")
+    approved_round = max(rounds)
+    stamps = [(int(r), int(d), s) for r, d, s in CHASE_STAMP_RE.findall(notes)]
+    this_round = [s for s in stamps if s[0] == approved_round]
+    if len(this_round) != 1 or len(CHASE_MARK_ANY_RE.findall(notes)) != len(stamps):
+        raise ChaseRefused(f"the notes do not carry exactly one code-written \"{CHASE_APPROVED_MARK} (round "
+                           f"{approved_round})\" stamp (found {len(this_round)} for that round, "
+                           f"{len(CHASE_MARK_ANY_RE.findall(notes))} lines naming it in all), so it cannot be "
+                           "proved Kevin's card carried this chase")
+    _, stamp_days, stamp_sha = this_round[0]
+    if stamp_days != days or stamp_sha != sha_now:
+        raise ChaseRefused(f"the chase on the card now (after {days} days, {sha_now}) is not the chase stamped "
+                           f"when the card was submitted (after {stamp_days} days, {stamp_sha})")
+    rows = _ledger_rows(task_id)
+    chase_rows = [r for r in rows if ledger_kind(r) == CHASE_KIND]
+    if chase_rows:
+        last = chase_rows[-1]
+        raise ChaseRefused(f"a chase on this task is already on record ({last.get('event')} at {last.get('ts')}). "
+                           "One chase per card, ever",
+                           "Way forward: if it may not have gone, check the Sent folder by hand and say so on the "
+                           "task; never run chase again")
+    sends = [r for r in rows if ledger_kind(r) == "send"]
+    if sends and sends[-1].get("event") in ("intent", "uncertain"):
+        raise ChaseRefused(f"the task has an unfinished send from {sends[-1].get('ts')}",
+                           f"Way forward: python3 scripts/send-email.py resolve-intent {task_id} first")
+    mine_all = _people(mail.get("to"), mail.get("cc"))
+    # c. Exactly one earlier email on this task to these people, sent under this approval.
+    sent = [r for r in sends if r.get("event") == "sent" and _shares_people(mine_all, r)]
+    if len(sent) != 1:
+        raise ChaseRefused(f"the ledger holds {len(sent)} sent emails on this task to these people; a chase "
+                           "follows exactly one")
+    first = sent[0]
+    if _people(first.get("to"), first.get("cc")) != mine_all:
+        raise ChaseRefused("the card's recipients are not the ones the first email went to")
+    approved_at, sent_at = _ts(mail.get("approvedAt")), _ts(first.get("ts"))
+    if approved_at is None or sent_at is None or sent_at < approved_at:
+        raise ChaseRefused(f"the first email (sent {first.get('ts')}) did not go under this approval "
+                           f"(Approved At {mail.get('approvedAt') or 'blank'})")
+    if first.get("chaseSha") != sha_now or first.get("chaseAfterDays") != days:
+        raise ChaseRefused("the first send's ledger row does not record this chase (the card had no chase when "
+                           "it was sent, or a different one)")
+    if first.get("outputSha") != mail.get("outputSha") or first.get("approvedAt") != mail.get("approvedAt"):
+        raise ChaseRefused("the card or its approval changed after the first email went (its text or Approved At "
+                           "is not what the first send recorded), so Kevin did not approve this chase as it stands")
+    # d. The wait.
+    waited = now - sent_at
+    if waited < timedelta(days=days):
+        due = (sent_at + timedelta(days=days)).strftime("%Y-%m-%dT%H:%MZ")
+        raise ChaseRefused(f"the first email went {first.get('ts')}; the chase is due after {days} days, at {due}",
+                           f"Way forward: keep the task open until then (--until {due[:10]}) and run chase again")
+    if waited > timedelta(days=days + CHASE_LATE_GRACE_DAYS):
+        raise ChaseRefused(f"the first email went {first.get('ts')}, more than {days + CHASE_LATE_GRACE_DAYS} days "
+                           "ago: a chase this late is a new decision")
+    # e. The task is still open and Kevin has said nothing since he approved.
+    if sel(f.get(AF["status"])) == "Completed":
+        raise ChaseRefused("the task is Completed", "Way forward: nothing; the matter is closed")
+    if str(f.get(AF["approvalFeedback"]) or "").strip():
+        raise ChaseRefused("Kevin wrote words on this card (Approval Feedback), and a chase does not go past "
+                           "anything he said")
+    approved_minute = _minute_utc(mail.get("approvedAt"))
+    for day, clock in FEEDBACK_STAMP_RE.findall(str(f.get(AF["feedbackHistory"]) or "")):
+        if f"{day}T{clock}Z" > approved_minute:
+            raise ChaseRefused(f"Kevin wrote on this task at {day} {clock} UTC, after he approved it")
+    # g. The exact-body rule (the subject rule does not apply: this is the approved second email).
+    done = [r for r in rows if ledger_kind(r) in ("send", CHASE_KIND) and r.get("event") in ("sent", None)
+            and _shares_people(mine_all, r)]
+    repeat = exact_repeat_row(done, mail["chaseBody"])
+    if repeat:
+        raise ChaseRefused(f"the chase's words already went at {repeat.get('ts')}")
+    problem = business_identity_mismatch(mail["subject"], mail["chaseBody"], mail.get("from"))
+    if problem:
+        raise ChaseRefused(problem)
+    # f. Nobody replied, proved in the mailbox that sent the first email.
+    sender = str(first.get("from") or "").strip().lower()
+    if not sender or sender == "(default)":
+        sender = (mail.get("from") or PERSONAL_SENDER).lower()
+    account = SENT_FOLDER_OF.get(sender, sender)
+    try:
+        readable = search_accounts()
+    except Exception as exc:                   # noqa: BLE001 — a refusal, never a pass
+        raise ChaseRefused(f"the mailbox search could not be loaded ({str(exc)[:160]})")
+    if account.lower() not in readable:
+        raise ChaseRefused(f"the mailbox that sent the first email ({account}) cannot be searched")
+    own = _own_addresses()
+    outside = sorted(mine_all - own)
+    if not outside:
+        raise ChaseRefused("the first email went only to our own mailboxes, so there is nobody to chase")
+    epoch = int(sent_at.timestamp())
+    evidence = {"account": account, "searched": len(outside), "replies": 0, "controls": []}
+    for who in outside:
+        try:
+            replies, _ = mailbox_search(f"in:anywhere from:{who} after:{epoch}", account)
+            control, _ = mailbox_search(f"in:sent to:{who} after:{epoch - 86400}", account)
+        except Exception as exc:               # noqa: BLE001 — a refusal, never a pass
+            raise ChaseRefused(f"the mailbox search failed ({str(exc)[:200]}), so it is not known whether "
+                               "anyone replied")
+        if replies:
+            raise ChaseRefused(f"a reply arrived after the first email ({len(replies)} message(s) from one of the "
+                               "recipients since it went; an automatic out-of-office counts)", CHASE_REPLY_WAY)
+        if first.get("messageId") or first.get("threadId"):
+            ok = [m for m in control if m.get("id") == first.get("messageId")
+                  or (first.get("threadId") and m.get("threadId") == first.get("threadId"))]
+        else:
+            ok = control
+        if not ok:
+            raise ChaseRefused(f"the control search found no copy of the first email in {account}'s Sent folder, "
+                               "so the reply search cannot be trusted to see that mailbox")
+        evidence["controls"].append(len(ok))
+    thread = first.get("threadId")
+    if thread:
+        subj = re.sub(r"^(?:(?:re|fwd?|fw)\s*:\s*)+", "", str(first.get("subject") or ""), flags=re.I)
+        subj = re.sub(r'["()]', " ", subj).strip()
+        if len(subj) > 80:
+            subj = subj[:80].rsplit(" ", 1)[0]
+        q = f"in:anywhere after:{epoch}" + (f' subject:"{subj}"' if subj else "")
+        try:
+            msgs, truncated = mailbox_search(q, account)
+        except Exception as exc:               # noqa: BLE001
+            raise ChaseRefused(f"the thread search failed ({str(exc)[:200]})")
+        others = [m for m in msgs if m.get("threadId") == thread
+                  and _addr((m.get("headers") or {}).get("from") or m.get("from")) not in own]
+        if others:
+            raise ChaseRefused(f"someone else wrote in the first email's thread ({len(others)} message(s))",
+                               CHASE_REPLY_WAY)
+        if truncated:
+            raise ChaseRefused("the thread search found more mail than one page holds, so the thread could not be "
+                               "read in full")
+        evidence["thread"] = {"read": len(msgs)}
+    else:
+        evidence["thread"] = "no thread id recorded on the first send: the sender search alone decided"
+    return {"first": first, "account": account, "days": days, "sha": sha_now, "evidence": evidence}
+
+
+def cmd_chase(args):
+    lock = send_lock(args.task) if not args.dry_run else None
+    try:
+        return _cmd_chase(args)
+    finally:
+        if lock:
+            lock.close()
+
+
+def _cmd_chase(args):
+    try:
+        mail = load_approved(args.task)
+    except SystemExit as exc:
+        sys.exit(f"REFUSED (chase not sent): {exc}\n         {CHASE_WAY}.")
+    try:
+        found = chase_problem(args.task, mail)
+    except ChaseRefused as exc:
+        sys.exit(f"REFUSED (chase not sent): task {args.task}: {exc.reason}.\n         {exc.way}.")
+    first = found["first"]
+    subject = mail["subject"] if re.match(r"^\s*re\s*:", mail["subject"], re.I) else "Re: " + mail["subject"]
+    payload = {"to": ", ".join(mail["to"]), "subject": subject, "text": mail["chaseBody"]}
+    if mail["cc"]:
+        payload["cc"] = ", ".join(mail["cc"])
+    if mail["from"]:
+        payload["from"] = mail["from"]
+    if args.dry_run:
+        print(json.dumps({"dryRun": True, "task": args.task, "wouldSend": True, "to": mail["to"], "cc": mail["cc"],
+                          "subject": subject, "chaseChars": len(mail["chaseBody"]),
+                          "firstSentAt": first.get("ts"), "evidence": found["evidence"]}, indent=2))
+        return
+    base = {"task": args.task, "kind": CHASE_KIND, "from": mail["from"] or PERSONAL_SENDER,
+            "to": mail["to"], "cc": mail["cc"], "subject": subject, "bodyHash": body_hash(mail["chaseBody"])}
+    ledger_append({**base, "ts": now_iso(), "event": "intent"})
+    try:
+        # The worker takes no thread id, so the chase goes as "Re: <subject>" to the same people, not as a
+        # reply inside the Gmail thread (worker /send-email, 1 Dec 2026).
+        result = worker_call(SEND_URL, payload)
+    except SystemExit as exc:
+        error = str(exc)[:300]
+        ledger_append({"task": args.task, "ts": now_iso(), "kind": CHASE_KIND,
+                       "event": "failed" if NOT_SENT_RE.search(error) else "uncertain", "error": error})
+        raise
+    ledger_append({**base, "ts": now_iso(), "event": "sent", "taskName": mail["taskName"],
+                   "messageId": result.get("id"), "threadId": result.get("threadId"),
+                   "chaseSha": found["sha"], "chaseAfterDays": found["days"], "firstSentAt": first.get("ts"),
+                   "approvedAt": mail.get("approvedAt"), "evidence": found["evidence"]})
+    try:
+        stamp = datetime.now().strftime("%d %b %Y %H:%M")
+        on = (_ts(mail.get("approvedAt")) or utc_now()).strftime("%d %b %Y")
+        line = (f"[{stamp} — send-email] SENT: follow-up to {', '.join(mail['to'])} \"{subject}\" "
+                f"(approved with the first email on {on}; message {result.get('id') or '?'})")
+        live = get_task(args.task).get("fields", {}) or {}
+        notes = (str(live.get(AF["notes"]) or "").rstrip() + "\n\n" + line).strip()[-90000:]
+        api("PATCH", f"https://api.airtable.com/v0/{BASE_ID}/{TASKS}/{args.task}", {"fields": {AF["notes"]: notes}})
+    except (SystemExit, Exception) as e:                     # noqa: BLE001
+        print(f"WARNING: chase sent, but the SENT stamp could not be written: {e}", file=sys.stderr)
+    print(json.dumps({"chased": args.task, "to": mail["to"], "cc": mail["cc"], "subject": subject,
+                      "messageId": result.get("id")}))
+
+
 def main():
     p = argparse.ArgumentParser(
         description=__doc__,
@@ -2079,6 +2433,12 @@ def main():
     sn.add_argument("--subject", required=True)
     sn.add_argument("--dry-run", action="store_true")
     sn.set_defaults(func=cmd_self_note)
+
+    c = sub.add_parser("chase", help="send the chase Kevin approved with the first email, only when every "
+                                     "check holds (no reply, the wait, the stamp, the ledger)")
+    c.add_argument("task")
+    c.add_argument("--dry-run", action="store_true", help="run every check, send nothing, print what it would do")
+    c.set_defaults(func=cmd_chase)
 
     v = sub.add_parser("preview", help="parse and print, never sends")
     v.add_argument("task")
