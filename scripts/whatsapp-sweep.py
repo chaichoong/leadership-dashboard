@@ -177,7 +177,7 @@ def sender_identity(row):
 def chat_context(conn, session_pk, upto_ts):
     rows = conn.execute(
         """
-        SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date,
+        SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date, %s
                gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,
                s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name
         FROM ZWAMESSAGE m
@@ -185,19 +185,23 @@ def chat_context(conn, session_pk, upto_ts):
         LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
         WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE <= ?
         ORDER BY m.ZMESSAGEDATE DESC LIMIT ?
-        """,
+        """ % ("m.ZMESSAGETYPE AS msg_type," if "ZMESSAGETYPE" in _columns(conn, "ZWAMESSAGE") else "NULL AS msg_type,"),
         (session_pk, upto_ts, CONTEXT_MESSAGES),
     ).fetchall()
     out = []
     for r in reversed(rows):
-        if not r["text"]:
-            continue
         if r["from_me"]:
             who = "kevin"
         else:
             jid, name = sender_identity(r)
             who = name or jid
-        out.append({"from": who, "at": apple_ts_to_iso(r["date"]), "text": r["text"][:500]})
+        row = {"from": who, "at": apple_ts_to_iso(r["date"]), "text": (r["text"] or "")[:500]}
+        # A PHOTO IS CONTEXT TOO (finding 20261119-agent-dispatch-1367): this query kept the lookup's old
+        # `if not r["text"]: continue`, so the thread around a candidate lost every photo and video in it.
+        # A textless row now says what kind it is; the lookup is the door to the file itself.
+        if not row["text"]:
+            row["kind"] = media_kind(r["msg_type"], None)
+        out.append(row)
     return out
 
 
@@ -412,8 +416,21 @@ def selftest():
 # and never a send or a draft. A name that matches more than LOOKUP_MAX_CHATS
 # chats is refused, so a vague search cannot turn into reading everything.
 LOOKUP_MAX_CHATS = 3
-LOOKUP_MAX_MESSAGES = 100
 LOOKUP_MAX_DAYS = 365
+# THE WINDOW BOUNDS A LOOKUP, NOT A NEWEST-N CAP (finding 20261119-agent-dispatch-1367). On 19 Nov 2026 a
+# 90-day lookup was cut to 9 days of one busy chat by `--limit 40`, and the answer read as "nothing was said
+# about it". A lookup now reads every message in its --days window, page by page, and stops only at a safety
+# ceiling per chat. A chat that reaches the ceiling says so with the date it read back to, and `--before
+# <that date>` reads the next stretch back, so nothing in the window is out of reach. `--limit` stays as an
+# explicit cap an agent may ask for; nothing sets one by default.
+LOOKUP_PAGE = 250
+LOOKUP_MAX_MESSAGES = 1500
+# ZWAMESSAGE.ZMESSAGETYPE numbers read off the live database on 2 Dec 2026 against the mime type
+# ZWAMEDIAITEM holds for them (1 image/jpeg, 2 video/mp4, 3 audio, 8 application/pdf and other files). The
+# mime type, when there is one, is WhatsApp's own word and is preferred; an unmapped number is said as it is.
+MEDIA_KINDS = {1: "image", 2: "video", 3: "audio", 4: "contact card", 5: "location", 8: "document", 15: "sticker"}
+MIME_RE = re.compile(r"^[a-z]+/[A-Za-z0-9.+-]+")
+MEDIA_ROOT = os.path.join(os.path.dirname(DB_PATH), "Message")
 
 # A LOOKUP THE AGENT CANNOT MAKE IS QUEUED, NOT LOST (finding 20261011-agent-dispatch-834).
 # macOS Full Disk Access belongs to the job's own /usr/bin/python3, never to the claude binary,
@@ -426,11 +443,24 @@ LOOKUP_MAX_ATTEMPTS = 3   # an error answer is asked again until this many reads
 LOOKUP_REREAD_MINUTES = 30   # an answer is given once; the same run may re-read it this long, then it is asked again
 TASK_RE = re.compile(r"^rec[A-Za-z0-9]{14}$")
 
+# A QUEUED LOOKUP HAS A DOOR (finding 20261122-agent-dispatch-1417). On 22 Nov 2026 a hand-back run queued a
+# lookup at 13:05, was told to "park the step until the next run", and recorded a TOOL wall. The 13:00 inbox
+# slot's post-run read the lookup outside claude at 13:40, but a TOOL wall wakes only when a finding closes
+# as fixed, nothing closes one for a lookup that was simply answered, and the answer was deleted unread 72
+# hours later. The task stayed walled for ten days. Now the wall is named, and the post-run that files the
+# answer clears exactly that wall (`lookup-wake`), so the task is back on the list with its answer waiting.
+LOOKUP_WALL_SUBJECT = "whatsapp-lookup"
+LOOKUP_WAIT_NOTE = (f"Record the wait as ONE wall: `python3 scripts/agent-dispatch.py block TASKID --kind TOOL "
+                    f"--subject {LOOKUP_WALL_SUBJECT} --why \"WhatsApp lookup queued\"`. The slot's post-run step "
+                    "reads the lookup outside claude and clears that wall itself when the answer is filed, so the "
+                    "task comes back to you; run this same command again then. This is not 'nothing was said'.")
 
-def lookup_key(task, who, days, limit):
-    """The file name for one ask: a hash of the task and the EXACT who, days and limit (review of PR 983: a
-    letters-only slug merged "Zoë" with "Zo" and turned every non-Latin name into "unnamed")."""
-    return hashlib.sha256(json.dumps([task, who, int(days), int(limit)]).encode("utf-8")).hexdigest()[:32] + ".json"
+
+def lookup_key(task, who, days, limit, before=None):
+    """The file name for one ask: a hash of the task and the EXACT who, days, limit and before (review of PR 983:
+    a letters-only slug merged "Zoë" with "Zo" and turned every non-Latin name into "unnamed")."""
+    ask = [task, who, int(days), int(limit or 0)] + ([before] if before else [])
+    return hashlib.sha256(json.dumps(ask).encode("utf-8")).hexdigest()[:32] + ".json"
 
 
 def _read_json(path):
@@ -451,7 +481,7 @@ def _when(stamp):
         return None
 
 
-def lookup_refused(who, days, limit, task, ex):
+def lookup_refused(who, days, limit, task, ex, before=None):
     """The answer the post-run step read outside claude for THIS task and THIS ask, when it is fresh and no newer
     request waits; an error answer is asked again up to LOOKUP_MAX_ATTEMPTS times; else the lookup is queued."""
     if not TASK_RE.match(str(task or "")):
@@ -459,7 +489,7 @@ def lookup_refused(who, days, limit, task, ex):
                                    "task's record id>: it is then queued for that task alone and read outside claude "
                                    "after this run. Nothing was queued."}))
         return 3
-    name = lookup_key(task, who, days, limit)
+    name = lookup_key(task, who, days, limit, before)
     req, res = os.path.join(LOOKUP_DIR, "requests", name), os.path.join(LOOKUP_DIR, "results", name)
     pending, out = _read_json(req), _read_json(res)
     try:
@@ -476,8 +506,8 @@ def lookup_refused(who, days, limit, task, ex):
             fresh, out = False, None
     answered, asked = _when(out.get("answered")) if out else None, _when(pending.get("asked")) if pending else None
     if pending and not (fresh and answered and (asked is None or answered >= asked)):
-        print(json.dumps({"error": "still QUEUED: the post-run step has not read this lookup yet (attempt %s). Park the "
-                                   "step until the next run; this is not 'nothing was said'." % pending.get("attempts", 1),
+        print(json.dumps({"error": "still QUEUED: the post-run step has not read this lookup yet (attempt %s). %s"
+                                   % (pending.get("attempts", 1), LOOKUP_WAIT_NOTE),
                           "queued": req}))
         return 3
     attempts = 0
@@ -497,13 +527,13 @@ def lookup_refused(who, days, limit, task, ex):
             return 1 if out.get("error") else 0
     os.makedirs(os.path.dirname(req), mode=0o700, exist_ok=True)
     with open(req + ".tmp", "w") as fh:
-        json.dump({"task": task, "who": who, "days": days, "limit": limit, "attempts": attempts + 1,
+        json.dump({"task": task, "who": who, "days": days, "limit": limit, "before": before, "attempts": attempts + 1,
                    "asked": datetime.now(timezone.utc).isoformat(timespec="microseconds")}, fh)
     os.replace(req + ".tmp", req)
     print(json.dumps({"error": f"WhatsApp is closed to this run ({ex}). The lookup is QUEUED, not failed (attempt "
                                f"{attempts + 1} of {LOOKUP_MAX_ATTEMPTS}): the slot's post-run step reads it outside "
-                               "claude, and this same command returns the answer on your next run. Park the step "
-                               "until then; this is not 'nothing was said'."
+                               "claude, and this same command returns the answer on your next run. "
+                               + LOOKUP_WAIT_NOTE
                                + (f" The last read failed: {out.get('error')}" if fresh and out.get("error") else ""),
                       "queued": req}))
     return 3
@@ -519,7 +549,102 @@ def lookup_digits(who):
     return d
 
 
-def lookup(who, days=60, limit=40, task=None):
+def _columns(conn, table):
+    """The columns a table really holds, asked of the database: WhatsApp's layout has changed before, and a copy
+    written for a test holds only what that test needs. An absent table reads as no columns."""
+    return {str(r[1]).upper() for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
+
+
+def lookup_select(conn):
+    """(the SELECT for one page of a chat, whether the media table was read)."""
+    msg_cols = _columns(conn, "ZWAMESSAGE")
+    with_media = {"ZMESSAGE", "ZMEDIALOCALPATH"} <= _columns(conn, "ZWAMEDIAITEM")
+    cols = "m.Z_PK AS pk, m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date, "
+    cols += "m.ZMESSAGETYPE AS msg_type, " if "ZMESSAGETYPE" in msg_cols else "NULL AS msg_type, "
+    join = ""
+    if with_media:
+        # One media row per message on the live database (0 messages with two, 2 Dec 2026); the sub-select keeps
+        # it one row per message even if that ever changes, so a message is never listed twice.
+        cols += "mi.ZMEDIALOCALPATH AS media_path, mi.ZVCARDSTRING AS media_mime, mi.ZTITLE AS media_title, "
+        join = ("LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = "
+                "(SELECT MIN(x.Z_PK) FROM ZWAMEDIAITEM x WHERE x.ZMESSAGE = m.Z_PK)")
+    sql = ("SELECT " + cols + "gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid, "
+           "s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name "
+           "FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION "
+           "LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER " + join +
+           " WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ? "
+           "AND (m.ZMESSAGEDATE < ? OR (m.ZMESSAGEDATE = ? AND m.Z_PK < ?)) "
+           "ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?")
+    return sql, with_media
+
+
+def lookup_chat_rows(conn, sql, chat_pk, since, until, cap):
+    """Every message of one chat from `since` up to `until`, newest first, read a page at a time on a
+    (date, row id) cursor so two messages in one second are neither lost nor read twice. Stops at `cap`.
+    Returns (rows, more): `more` is True when a message older than the last one read is still in the window."""
+    rows, cur_date, cur_pk = [], until, 1 << 62
+    while len(rows) < cap:
+        want = min(LOOKUP_PAGE, cap - len(rows))
+        page = conn.execute(sql, (chat_pk, since, cur_date, cur_date, cur_pk, want)).fetchall()
+        rows.extend(page)
+        if len(page) < want:
+            return rows, False
+        cur_date, cur_pk = page[-1]["date"], page[-1]["pk"]
+    more = conn.execute(sql, (chat_pk, since, cur_date, cur_date, cur_pk, 1)).fetchone() is not None
+    return rows, more
+
+
+def media_kind(msg_type, mime):
+    mime = str(mime or "")
+    if MIME_RE.match(mime):
+        return MIME_RE.match(mime).group(0)
+    if msg_type in MEDIA_KINDS:
+        return MEDIA_KINDS[msg_type]
+    if msg_type is None:
+        return "no text (message type NOT CHECKED)"
+    return "message type %s" % msg_type
+
+
+def lookup_message(frm, r, with_media):
+    """One message for the answer. A plain text message reads exactly as it always did. Anything else (a photo,
+    a video, a voice note, a file, or a text row WhatsApp marks as another type) carries `type` (WhatsApp's own
+    number), `kind` and, where the media table was read, where the file is held on this Mac."""
+    text = r["text"] or ""
+    msg = {"from": frm, "at": apple_ts_to_iso(r["date"]), "text": text[:1000]}
+    msg_type = r["msg_type"]
+    if text and msg_type in (None, TEXT_MESSAGE_TYPE):
+        return msg
+    if msg_type is None and not with_media:
+        msg["kind"] = "no text (type NOT CHECKED: this database has no message type column)"
+        return msg
+    mime = r["media_mime"] if with_media else None
+    msg["type"] = msg_type
+    msg["kind"] = media_kind(msg_type, mime)
+    if not with_media:
+        msg["mediaPath"] = "NOT CHECKED: this database has no media table"
+        return msg
+    path, title = r["media_path"], r["media_title"]
+    if path:
+        full = os.path.join(MEDIA_ROOT, path)
+        msg["mediaPath"] = full
+        msg["mediaOnDisk"] = os.path.exists(full)
+    elif mime or msg_type in MEDIA_KINDS:
+        msg["mediaPath"] = None
+        msg["mediaNote"] = "WhatsApp holds no local copy of this file (never downloaded on this Mac)"
+    if title:
+        msg["mediaTitle"] = str(title)[:300]
+    return msg
+
+
+def lookup_until(before):
+    """The newest moment a lookup reads: now, or 00:00 UTC on `before` (YYYY-MM-DD), Apple seconds."""
+    if not before:
+        return now_apple_ts() + 1
+    t = datetime.strptime(str(before), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    return t.timestamp() - APPLE_EPOCH_UNIX
+
+
+def lookup(who, days=60, limit=None, task=None, before=None):
     who = " ".join(str(who or "").split())
     digits = lookup_digits(who)
     by_number = len(digits) >= 7
@@ -527,14 +652,19 @@ def lookup(who, days=60, limit=40, task=None):
         print(json.dumps({"error": "lookup needs a contact name (3+ letters) or a phone number"}))
         return 2
     days = max(1, min(int(days), LOOKUP_MAX_DAYS))
-    limit = max(1, min(int(limit), LOOKUP_MAX_MESSAGES))
+    limit = max(1, min(int(limit), LOOKUP_MAX_MESSAGES)) if limit not in (None, "", 0, "0") else None
+    try:
+        until = lookup_until(before)
+    except ValueError:
+        print(json.dumps({"error": f"--before must be a date written YYYY-MM-DD, not {before!r}"}))
+        return 2
     try:
         conn = open_db()
         sessions = conn.execute("SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name FROM ZWACHATSESSION").fetchall()
     except (sqlite3.DatabaseError, PermissionError) as ex:
         if os.environ.get("WHATSAPP_LOOKUP_SERVING"):   # the post-run step itself: its refusal is the answer
             raise
-        return lookup_refused(who, days, limit, task, ex)
+        return lookup_refused(who, days, limit, task, ex, before)
     chats = []
     if not sessions:
         # A blind read (macOS refusing the file, a moved database) returns no
@@ -556,34 +686,80 @@ def lookup(who, days=60, limit=40, task=None):
                                    f"(at most {LOOKUP_MAX_CHATS} chats are read at once)",
                           "matches": [c["name"] for c in chats][:10]}))
         return 2
-    since = now_apple_ts() - days * 86400
+    since = until - days * 86400
+    sql, with_media = lookup_select(conn)
+    cap = limit or LOOKUP_MAX_MESSAGES
     out = []
     for c in chats:
-        rows = conn.execute(
-            """
-            SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date,
-                   gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,
-                   s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name
-            FROM ZWAMESSAGE m
-            JOIN ZWACHATSESSION s ON s.Z_PK = m.ZCHATSESSION
-            LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
-            WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ?
-            ORDER BY m.ZMESSAGEDATE DESC LIMIT ?
-            """, (c["pk"], since, limit)).fetchall()
+        rows, more = lookup_chat_rows(conn, sql, c["pk"], since, until, cap)
         msgs = []
         for r in reversed(rows):
-            if not r["text"]:
-                continue
             if r["from_me"]:
                 frm = "kevin"
             else:
                 jid, name = sender_identity(r)
                 frm = name or jid
-            msgs.append({"from": frm, "at": apple_ts_to_iso(r["date"]), "text": r["text"][:1000]})
-        out.append({"chat": c["name"], "jid": c["jid"], "group": jid_is_group(c["jid"]), "messages": msgs})
-    print(json.dumps({"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
-                      "note": "read-only; nothing was sent, drafted or marked"}, indent=1))
+            msgs.append(lookup_message(frm, r, with_media))
+        chat = {"chat": c["name"], "jid": c["jid"], "group": jid_is_group(c["jid"]), "messages": msgs,
+                "media": sum(1 for m in msgs if "kind" in m)}
+        if more:
+            # NOT the whole window: say so with the date reached and the exact way to read further back, so a
+            # partial read is never taken for "nothing was said".
+            back_to = apple_ts_to_iso(rows[-1]["date"])
+            chat["truncated"] = True
+            chat["readBackTo"] = back_to
+            chat["truncatedNote"] = (f"the newest {len(rows)} messages only, back to {back_to[:10]}, not the whole "
+                                     f"{days} days. Read the older part with the same lookup plus --before "
+                                     f"{back_to[:10]} and --days for what is left of the window"
+                                     + ("" if limit is None else "; or drop --limit, which set this cap"))
+        out.append(chat)
+    answer = {"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
+              "note": "read-only; nothing was sent, drafted or marked"}
+    if before:
+        answer["before"] = before
+    if not with_media:
+        answer["mediaNote"] = ("NOT CHECKED: this WhatsApp database has no media table, so a photo or video is "
+                               "listed with its type and no file path")
+    print(json.dumps(answer, indent=1))
     return 0
+
+
+def lookup_wall(b):
+    """True only for the wall a queued lookup asks the agent to record: TOOL, naming WhatsApp. Any other wall on
+    the task is someone else's to clear, and is never touched from here."""
+    if not b or b.get("kind") != "TOOL":
+        return False
+    return "whatsapp" in (str(b.get("subject") or "") + " " + str(b.get("why") or "")).lower()
+
+
+def _load_dispatch():
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location("agent_dispatch_for_whatsapp", os.path.join(here, "agent-dispatch.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def lookup_wake(task, result_name, ad=None):
+    """Called by the post-run step once it has filed the answer for TASK: clears the task's WhatsApp lookup wall,
+    and nothing else, so the task returns to its agent while the answer is fresh. Read-only on WhatsApp; the only
+    write is the dispatcher's own wake (one Notes line, the task back on the list), and only on that wall."""
+    if not TASK_RE.match(str(task or "")):
+        print(json.dumps({"woke": False, "why": "no task id on the answer"}))
+        return 2
+    ad = ad or _load_dispatch()
+    t = ad.task_view(ad.get_task(task))
+    b = ad.task_blocker(t["notes"])
+    if not lookup_wall(b):
+        print(json.dumps({"woke": False, "task": task,
+                          "why": "no open WhatsApp lookup wall on the task" if not b else
+                          "the open wall is not a WhatsApp lookup wall (%s %s); left alone" % (b.get("kind"), b.get("subject"))}))
+        return 0
+    woke = ad.wake_blocked(task, b, "WhatsApp lookup answered outside claude (whatsapp-lookup/results/%s); run the "
+                                    "same lookup command again to read it" % result_name, by="whatsapp-lookup")
+    print(json.dumps({"woke": bool(woke), "task": task}))
+    return 0 if woke else 1
 
 
 def main(argv):
@@ -617,7 +793,9 @@ def main(argv):
         if not who:
             print("lookup requires --who <contact name or phone number>", file=sys.stderr)
             return 2
-        return lookup(who, opt("--days", "60"), opt("--limit", "40"), opt("--task"))
+        return lookup(who, opt("--days", "60"), opt("--limit"), opt("--task"), opt("--before"))
+    if cmd == "lookup-wake":
+        return lookup_wake(opt("--task"), opt("--result", ""))
     print(f"unknown command {cmd}", file=sys.stderr)
     return 2
 
