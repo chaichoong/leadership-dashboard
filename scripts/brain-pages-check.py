@@ -5,12 +5,13 @@ WHY (Kevin, 2 Dec 2026). An audit of the brain vault found every main page over
 30 days old with nobody updating it, about half the checkable facts stale, and
 two agent files naming a page that does not exist. Nothing errored, because a
 page cannot know it is stale. Kevin approved three things: every main page
-carries a "checked" date as its LAST matching line,
+carries a "checked" date (the NEWEST valid one counts; a nightly job may append
+dated entries after it, and a fenced code block is never read),
 
     Checked against live records: 2 Dec 2026.
 
 (a dated snapshot page carries `Snapshot, not kept current. Marked 2 Dec 2026.`
-instead and is exempt from age), a check flags any page over 30 days unchecked,
+instead and is exempt from age, but only when it is on SNAPSHOT_PAGES), a check flags any page over 30 days unchecked,
 and the Quality Checker gets ONE task to re-check pages that are coming due.
 
 WHICH PAGES. Derived on every run, never from a hand-written register, because a
@@ -33,6 +34,8 @@ UNREADABLE, NO CHECK LINE (no line, or a date that does not parse strictly as
 CONTROL. A vault that cannot be read is its own loud result (exit 2), never
 "0 pages, all fine". Fewer than MIN_PAGES pages, or fewer than MIN_SURFACES agent
 files read, is the same: a scan that saw almost nothing proves nothing.
+A run against the live vault remembers its page count (STATE_FILE); a later run
+that finds under 80% of it is the same failure, so a shrinking list is loud.
 
 Exit: 0 clean (DUE SOON included), 1 anything MISSING, UNREADABLE, NO CHECK LINE
 or OVERDUE (or a task raise that failed), 2 cannot verify.
@@ -66,6 +69,14 @@ MIN_PAGES = 10
 MIN_SURFACES = 5
 QUALITY_CHECKER_FILE = "worker-auditor"   # the gate's --owner resolves the Team Members row
 LOG_PAGE = "_system/brain-check-log.md"
+
+# A dated snapshot page is exempt from age ONLY when it is on this list. Any other page
+# carrying the snapshot line is NO CHECK LINE, so the line can never be a way out for ever.
+SNAPSHOT_PAGES = ("Knowledge/property-business-audit.md",)
+# The page count of the last live run. A run that finds under SHRINK_FLOOR of it is a failure:
+# a page list that quietly shrank is a scan that quietly went blind.
+STATE_FILE = os.path.join(HOME, "knowledge-os", "logs", "brain-pages-check", "state.json")
+SHRINK_FLOOR = 0.8
 
 EXEMPT_FOLDERS = ("Decisions", "Daily", "Archive", "_system")
 EXEMPT_PAGES = ("Knowledge/frameworks-library.md",)
@@ -115,33 +126,58 @@ def parse_date(text):
         return None
 
 
-def check_line(text):
-    """(kind, raw date text) of the LAST check or snapshot line, or (None, '')."""
-    last = (None, "")
+def check_lines(text):
+    """(check dates raw, snapshot dates raw): every whole-line match outside fenced
+    code blocks. A nightly job appends dated entries after the check line, so its
+    position does not matter."""
+    checks, snaps, fenced = [], [], False
     for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
         s = line.strip(WRAP)
         m = CHECK_RE.match(s)
         if m:
-            last = ("check", m.group(1).strip(WRAP + "."))
+            checks.append(m.group(1).strip(WRAP + "."))
             continue
         m = SNAP_RE.match(s)
         if m:
-            last = ("snapshot", m.group(1).strip(WRAP + "."))
-    return last
+            snaps.append(m.group(1).strip(WRAP + "."))
+    return checks, snaps
 
 
-def judge(text, today):
-    """(verdict, checked date or None, note) for one page's text. Pure."""
-    kind, raw = check_line(text)
-    if kind is None:
-        return NO_LINE, None, "no check line"
-    when = parse_date(raw)
+def newest_valid(raws, today):
+    """(newest valid date or None, why none was valid). A future date is not valid."""
+    dates, why = [], ""
+    for raw in raws:
+        when = parse_date(raw)
+        if when is None:
+            why = why or "the date %r does not parse as D Mon YYYY" % raw
+        elif when > today:
+            why = why or "the date %s is in the future" % fmt(when)
+        else:
+            dates.append(when)
+    return (max(dates) if dates else None), why
+
+
+def judge(text, today, page=""):
+    """(verdict, checked date or None, note) for one page's text. Pure. The NEWEST
+    valid check date decides, not the last line: a quoted older line after a fresh
+    one must not read OVERDUE."""
+    checks, snaps = check_lines(text)
+    if snaps and page in SNAPSHOT_PAGES:
+        snap, why = newest_valid(snaps, today)
+        if snap:
+            return SNAPSHOT, snap, "snapshot marked %s" % fmt(snap)
+    when, why = newest_valid(checks, today)
     if when is None:
-        return NO_LINE, None, "the date %r does not parse as D Mon YYYY" % raw
-    if when > today:
-        return NO_LINE, None, "the date %s is in the future" % fmt(when)
-    if kind == "snapshot":
-        return SNAPSHOT, when, "snapshot marked %s" % fmt(when)
+        if why:
+            return NO_LINE, None, why
+        if snaps:
+            return NO_LINE, None, "a snapshot line on a page not on the snapshot list"
+        return NO_LINE, None, "no check line"
     age = (today - when).days
     if age > MAX_AGE_DAYS:
         return OVERDUE, when, "checked %s, %d days ago" % (fmt(when), age)
@@ -160,12 +196,19 @@ def surfaces(agents, skills, tasks):
     return files
 
 
-def page_pattern(folders):
-    """A path that starts at one of the vault's own top-level folders."""
+def page_pattern(folders, spaces=False):
+    """A path that starts at one of the vault's own top-level folders. With
+    spaces=False (outside backticks) a path has no spaces; spaced names are only
+    recognised inside backticks, where the agent files write them. A folder
+    segment never carries ".md", so two pages on one line stay two pages."""
     alt = "|".join(re.escape(f) for f in sorted(folders, key=len, reverse=True))
+    if not spaces:
+        seg = r"(?:(?!\.md(?![\w-]))[^\s,/`'\"()\[\]|*])+?"
+        return re.compile(r"(?:^|(?<=[\s'\"(\[/]))((?:%s)/(?:%s/)*%s\.md)(?![\w-]|\.\w)"
+                          % (alt, seg, seg))
     # A segment never starts with a space or a comma, so a list of folder names
     # ("People/, Knowledge/, x.md") is not read as one long path.
-    seg = r"[^\s,/\n`'\"()\[\]|*][^/\n`'\"()\[\]|*]*?"
+    seg = r"[^\s,/\n`'\"()\[\]|*](?:(?!\.md(?![\w-]))[^/\n`'\"()\[\]|*])*?"
     # A full stop that ends the sentence still ends the path ("Read Knowledge/x.md.").
     return re.compile(r"(?:^|(?<=[\s`'\"(\[/]))((?:%s)/(?:%s/)*%s\.md)(?![\w-]|\.\w)"
                       % (alt, seg, seg))
@@ -178,7 +221,7 @@ def exempt(rel):
 
 def named_pages(files, folders):
     """({vault-relative page: [(file, line)]}, files read, files unreadable)."""
-    pat = page_pattern(folders)
+    plain, spaced = page_pattern(folders), page_pattern(folders, spaces=True)
     named, read, unreadable = {}, 0, []
     for path in files:
         try:
@@ -189,16 +232,45 @@ def named_pages(files, folders):
             continue
         read += 1
         for n, line in enumerate(text.splitlines(), 1):
-            for m in pat.finditer(line):
-                rel = m.group(1).strip()
+            ticked = re.findall(r"`([^`\n]+)`", line)
+            outside = re.sub(r"`[^`\n]+`", " ", line)
+            found = [m.group(1) for m in plain.finditer(outside)]
+            for t in ticked:
+                found += [m.group(1) for m in spaced.finditer(t)]
+            for rel in found:
+                rel = rel.strip()
                 if exempt(rel):
                     continue
                 named.setdefault(rel, []).append((path, n))
     return named, read, unreadable
 
 
-def run(brain, agents, skills, tasks, today=None):
-    """(code, result). Reads only."""
+def under_test(env=None):
+    """True under a test runner: nothing here may then raise a task or write state."""
+    env = os.environ if env is None else env
+    return bool(env.get("VITEST") or env.get("CI"))
+
+
+def read_state(path):
+    try:
+        with open(path) as f:
+            return int(json.load(f).get("pages") or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0
+
+
+def write_state(path, pages, today):
+    """Atomic: a temp file, then os.replace (.claude/rules/python-scripts.md)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump({"pages": pages, "date": today.isoformat()}, f)
+    os.replace(tmp, path)
+
+
+def run(brain, agents, skills, tasks, today=None, state_path=None):
+    """(code, result). Reads only, except the remembered page count at state_path
+    (given only for a run against the live vault)."""
     today = today or dt.date.today()
     res = {"vault": brain, "today": today.isoformat(), "pages": [], "counts": {},
            "surfaces_read": 0, "surfaces_unreadable": []}
@@ -229,7 +301,7 @@ def run(brain, agents, skills, tasks, today=None):
             except OSError as exc:
                 row.update(verdict=UNREADABLE, note="could not read: %s" % exc)
             else:
-                verdict, when, note = judge(text, today)
+                verdict, when, note = judge(text, today, rel)
                 row.update(verdict=verdict, note=note,
                            checked=when.isoformat() if when else None)
         res["pages"].append(row)
@@ -239,6 +311,13 @@ def run(brain, agents, skills, tasks, today=None):
     if on_disk < MIN_PAGES:
         return 2, dict(res, reason="only %d page(s) found in the vault (expected %d+); a scan "
                        "that saw almost nothing is not a pass" % (on_disk, MIN_PAGES))
+    if state_path:
+        before = read_state(state_path)
+        if before and len(pages) < SHRINK_FLOOR * before:
+            return 2, dict(res, reason="the page list shrank from %d to %d (under %d%% of the "
+                           "last run); a scan that lost pages is not a pass"
+                           % (before, len(pages), SHRINK_FLOOR * 100))
+        write_state(state_path, len(pages), today)
     code = 1 if any(r["verdict"] in RED for r in res["pages"]) else 0
     return code, res
 
@@ -273,8 +352,13 @@ def task_fields(res, today):
     listed = "\n".join("- %s (%s: %s)" % (r["page"], r["verdict"], r["note"]) for r in rows)
     desc = (
         "BRAIN CHECK, raised by the daily brain page check (scripts/brain-pages-check.py). "
-        "%d brain page(s) are due to be checked against live records by %s:\n%s\n\n"
-        "Method, for each listed page:\n"
+        "When raised, %d brain page(s) were due to be checked against live records by %s:\n%s\n\n"
+        "That list goes stale. Start by running `python3 scripts/brain-pages-check.py` in the "
+        "leadership-dashboard repo for the live list, and work EVERY page it prints as DUE SOON, "
+        "OVERDUE or NO CHECK LINE. A MISSING page is an agent file naming a page that does not "
+        "exist: report it, do not create it. Run it again at the end: done is when it prints "
+        "none of those three.\n\n"
+        "Method, for each page:\n"
         "1. Read every factual line on the page.\n"
         "2. Check each line against live sources in this order: the master prompt "
         "~/.claude/CLAUDE.md, ~/.claude/agents/ESTATE.md, the memory folder, the vault's newest "
@@ -344,6 +428,13 @@ def report(code, res):
     return "\n".join(lines)
 
 
+def default_state(brain, live_brain, env=None):
+    """The live state file, but only for a run against the live vault outside a test runner."""
+    if os.path.abspath(brain) == os.path.abspath(live_brain) and not under_test(env):
+        return STATE_FILE
+    return None
+
+
 def main(argv=None):
     d = default_paths()
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -354,9 +445,12 @@ def main(argv=None):
     p.add_argument("--skills", default=d["skills"])
     p.add_argument("--tasks", action="append", default=None)
     p.add_argument("--today", default=None, help="ISO date to judge ages on (tests)")
+    p.add_argument("--state", default=None,
+                   help="remembered page count file (default: the live one, live vault only)")
     a = p.parse_args(argv)
     today = dt.date.fromisoformat(a.today) if a.today else dt.date.today()
-    code, res = run(a.brain, a.agents, a.skills, a.tasks or d["tasks"], today)
+    state = a.state or default_state(a.brain, d["brain"])
+    code, res = run(a.brain, a.agents, a.skills, a.tasks or d["tasks"], today, state)
     if a.raise_task and code != 2:
         res["task"] = raise_task(res, today)
         if res["task"].get("ok") is False:

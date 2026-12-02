@@ -685,3 +685,41 @@ print(json.dumps(list(m.check_vault())))
     expect(r.vault_reason).toBe('local vault readable');
   });
 });
+
+describe('a refusal is counted, not assumed', () => {
+  // Item 7 of the 2 Dec 2026 attack: an earlier deadlock followed by a refusal on the last
+  // attempt read "refused on all N attempts", which sends Kevin to grant access for a mount
+  // that was only waking.
+  function mixed(sequence) {
+    const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+seq = json.loads(${JSON.stringify(JSON.stringify(sequence))})
+m.VAULT_PROBE_ATTEMPTS = len(seq)
+m._sleep = lambda s: None
+it = iter(seq)
+def probe():
+    if next(it) == 'refused':
+        return True, 'cannot probe ([Errno 1] Operation not permitted); letting the job run'
+    return False, 'cannot read note.md: [Errno 11] Resource deadlock avoided'
+m._drive_ready = probe
+print(json.dumps(list(m.check_vault())))
+`;
+    return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+  }
+
+  it('a deadlock first and a refusal last is NOT "refused on all", and says the last was refused', () => {
+    const [verdict, reason] = mixed(['deadlock', 'deadlock', 'refused']);
+    expect(verdict).toBe('BROKEN');
+    expect(reason).not.toMatch(/on all \d+ attempts/);
+    expect(reason).toMatch(/NOT readable after 3 attempts/);
+    expect(reason).toMatch(/refused 1 of the 3 attempts, the last one included/);
+  });
+
+  it('CONTROL: refused on every attempt still says "all"', () => {
+    const [verdict, reason] = mixed(['refused', 'refused', 'refused']);
+    expect(verdict).toBe('BROKEN');
+    expect(reason).toMatch(/on all 3 attempts/);
+  });
+});

@@ -670,9 +670,11 @@ def main(argv=None):
                    help="the caller's memory sweep has already written today's ruling notes "
                         "(same meaning as %s=1)" % SWEEP_DONE_ENV)
     # CHECK 4 — IS EVERY MAIN BRAIN PAGE CHECKED? (Kevin, 2 Dec 2026). scripts/brain-pages-check.py.
-    # auto = run it, and raise the Quality Checker's one task, only against the LIVE vault: a run
-    # pointed at another --brain is a fixture estate built for checks 1 to 3. `report` runs it
-    # without raising anything (tests); `off` skips it.
+    # auto: against another --brain (a fixture estate built for checks 1 to 3) it is off. Against
+    # the LIVE vault it raises the Quality Checker's one task ONLY as the real scheduled job (see
+    # live_job); with --now, or under a test runner, it reports and never raises. A test once ran
+    # this with --now and no --brain and would have created a real task. `report` never raises;
+    # `on` always does; `off` skips it.
     p.add_argument("--brain-pages", choices=("auto", "on", "report", "off"), default="auto")
     a = p.parse_args(argv)
     now = None
@@ -722,12 +724,16 @@ def main(argv=None):
 
     mode = a.brain_pages
     if mode == "auto":
-        mode = "on" if os.path.abspath(a.brain) == os.path.abspath(BRAIN) else "off"
+        if os.path.abspath(a.brain) != os.path.abspath(BRAIN):
+            mode = "off"
+        else:
+            mode = "on" if live_job(a.brain, a.now) else "report"
     pages = {"code": 0, "red": 0, "message": ""}
     if mode != "off":
         pages = brain_pages_verdict(a.brain, a.agents, a.skills,
                                     [a.tasks, os.path.join(a.repo, ".claude", "scheduled-tasks")],
-                                    raise_task=(mode == "on"), today=now.date() if now else None)
+                                    raise_task=(mode == "on"), today=now.date() if now else None,
+                                    live=live_job(a.brain, a.now))
         if not a.json and pages["code"]:
             print(pages["message"])
         if pages["code"] == 2 and code == 0:
@@ -746,7 +752,16 @@ def main(argv=None):
     return code
 
 
-def brain_pages_verdict(brain, agents, skills, tasks, raise_task=False, today=None):
+def live_job(brain, now_arg, env=None):
+    """True only for the real scheduled run: the live vault, no pinned --now, and no test
+    runner (VITEST or CI) in the environment. Only then may check 4 write anything."""
+    env = os.environ if env is None else env
+    return (os.path.abspath(brain) == os.path.abspath(BRAIN) and not now_arg
+            and not env.get("VITEST") and not env.get("CI"))
+
+
+def brain_pages_verdict(brain, agents, skills, tasks, raise_task=False, today=None,
+                        live=False, gate=None):
     """Check 4: every main brain page carries a check line under 30 days old.
 
     Delegated to scripts/brain-pages-check.py, so the daily job and the script run by hand
@@ -758,9 +773,10 @@ def brain_pages_verdict(brain, agents, skills, tasks, raise_task=False, today=No
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         today = today or dt.date.today()
-        code, res = mod.run(brain, agents, skills, tasks, today)
+        code, res = mod.run(brain, agents, skills, tasks, today,
+                            state_path=mod.STATE_FILE if live else None)
         if raise_task and code != 2:
-            res["task"] = mod.raise_task(res, today)
+            res["task"] = mod.raise_task(res, today, gate=gate)
     except Exception as exc:                                    # noqa: BLE001 - any failure here is "cannot verify"
         return {"code": 2, "red": 0,
                 "message": "the brain page check could not run (%s)" % str(exc)[:200]}

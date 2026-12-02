@@ -261,7 +261,7 @@ def check_vault():
     """
     attempts = max(1, VAULT_PROBE_ATTEMPTS)
     why = 'the probe never ran'
-    refused = ''
+    refused = 0
     for attempt in range(1, attempts + 1):
         try:
             ok, why = _drive_ready()
@@ -276,7 +276,7 @@ def check_vault():
             # failed read: under launchd the refusal comes and goes (publish-brain
             # was refused on 1 Dec 2026 and had read the day before), and a single
             # refused attempt must not put a "give access" step on Kevin.
-            refused = why
+            refused += 1
             ok = False
         if ok:
             if attempt == 1:
@@ -288,7 +288,9 @@ def check_vault():
         if attempt < attempts:
             _sleep(VAULT_PROBE_GAP_SECONDS)
     waited = round(VAULT_PROBE_GAP_SECONDS * (attempts - 1) / 60)
-    if refused and refused_by_macos(why):
+    # "All N" only when every attempt was refused. A different failure earlier
+    # with a refusal last is the general not-readable verdict, which says so.
+    if refused == attempts:
         return BROKEN, (
             f'macOS refused this process access to the local vault on all {attempts} '
             f'attempts over ~{waited} minutes ({why}). Nothing was read, so jobs '
@@ -297,7 +299,11 @@ def check_vault():
             f'runs the scheduled jobs needs Full Disk Access.'), attempts
     return BROKEN, (
         f'the local Drive mount is NOT readable after {attempts} attempts over '
-        f'~{waited} minutes ({why}). Every job that reads the '
+        f'~{waited} minutes ({why}). '
+        + (f'macOS refused {refused} of the {attempts} attempts, the last one '
+           f'included. ' if refused and refused_by_macos(why) else
+           f'macOS refused {refused} of the {attempts} attempts. ' if refused else '')
+        + f'Every job that reads the '
         f'brain vault will defer and give up: feed-brain, compound-brain, '
         f'publish-brain, knowledge-os-sort. The Drive API can be fine while this '
         f'is broken, and on 24-27 Aug 2026 it was.'), attempts

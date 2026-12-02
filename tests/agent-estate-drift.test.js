@@ -607,3 +607,47 @@ describe('agent-estate-drift counts brain page reds (check 4)', () => {
     expect(r.code, r.stderr).toBe(0);
   });
 });
+
+// Item 1 of the 2 Dec 2026 attack: a test ran this script with --now and no --brain, and check 4's
+// auto mode would have raised a REAL "BRAIN CHECK" task. auto raises only as the real scheduled
+// job: the live vault, no --now, and no test runner in the environment.
+describe('check 4 never raises a task outside the real scheduled job', () => {
+  function raiseFlag(e, { now = true, env = {} } = {}) {
+    const args = ['--json', '--agents', e.agents, '--skills', e.skills, '--tasks', e.tasks,
+      '--brain', e.brain, '--repo', e.repo, '--claude-md', e.claudeMd, '--memory', e.memory,
+      '--sweep-done', ...(now ? ['--now', DAYTIME] : [])];
+    const py = `
+import importlib.util, json, sys, io, contextlib
+spec = importlib.util.spec_from_file_location('drift', ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.BRAIN = ${JSON.stringify(e.brain)}          # this fixture now stands for the live vault
+calls = []
+def rec(*a, **k):
+    calls.append({"raise": k.get("raise_task"), "live": k.get("live")})
+    return {"code": 0, "red": 0, "message": ""}
+m.brain_pages_verdict = rec
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    code = m.main(json.loads(sys.argv[1]))
+print(json.dumps({"code": code, "calls": calls}))
+`;
+    const base = { ...process.env };
+    delete base.VITEST; delete base.CI;
+    const r = spawnSync('python3', ['-c', py, JSON.stringify(args)], { encoding: 'utf8', env: { ...base, ...env } });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return JSON.parse(r.stdout);
+  }
+
+  it('with --now against the live vault, auto reports and does not raise', () => {
+    const r = raiseFlag(estate(), { now: true });
+    expect(r.calls).toEqual([{ raise: false, live: false }]);
+  });
+
+  it('under a test runner (VITEST or CI), auto does not raise', () => {
+    expect(raiseFlag(estate(), { now: false, env: { VITEST: 'true' } }).calls).toEqual([{ raise: false, live: false }]);
+    expect(raiseFlag(estate(), { now: false, env: { CI: '1' } }).calls).toEqual([{ raise: false, live: false }]);
+  });
+
+  it('CONTROL: the real job shape (live vault, no --now, no runner) does raise, or the two above prove nothing', () => {
+    expect(raiseFlag(estate(), { now: false }).calls).toEqual([{ raise: true, live: true }]);
+  });
+});
