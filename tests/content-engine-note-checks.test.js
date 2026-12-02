@@ -229,8 +229,12 @@ res = out_`).res;
     expect(r[5]).toEqual([[150, 250], 'operator', null, true, 107, true]);
     // 2096: "about" 3 s after the line, so the clip starts on the line itself
     expect(r[6]).toEqual([[200, 280.9], 'operator', { full: 205, master: 198, window: [200, 280.9], heard: HEARD }, true, null, true]);
-    // M1: nothing heard near his time and no other clip: NO clip is cut at his time alone (the first PR 948 build cut one)
-    expect(r[7]).toEqual([null, 'detector', null, true, 107, true]);
+    // M1 still holds above (r[5]: a window kept by hand stands). The ONE exception, 2 Dec 2026 (fix 4, episode 2212,
+    // finding 20261011-agent-dispatch-826): nothing heard near his time AND no Learnings window anywhere AND no hand
+    // window, so without it the card has no clip and is stuck for ever. His time is the cut, marked unconfirmed; the end
+    // is the sign-off at 280.9 held to the 180 s ceiling on a caption end (lfmd_window_at). Was: [null, 'detector', null, true, 107, true].
+    // The clip ends on the ceiling, not on the sign-off, so its end is marked not confirmed (review of PR 1076, S1).
+    expect(r[7]).toEqual([[100, 279.9], 'operator', { full: 107, master: 100, window: [100, 279.9], heard: '', unconfirmed: true, end_confirmed: false }, true, null, true]);
   });
 
   it('the Learnings rebuild takes his time off the sent-back card, and its receipt speaks the full episode\'s clock', () => {

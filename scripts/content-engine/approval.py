@@ -134,6 +134,18 @@ def build_card(day, full, lfmd=None, short=None, headline="", pans_lines=None, p
     no_lfmd = [] if f.get("Reframed Video URL") else [
         ("CHECK BEFORE YOU APPROVE: %s. If you said it, send the card back with the time it starts." % looked.rstrip(".")) if looked else
         "CHECK BEFORE YOU APPROVE: this episode has NO Learnings from my diary clip (no diary section was found in the transcript). If you said it, send the card back."]
+    # 2 Dec 2026, fix 4: a Learnings clip cut at the time on his note because the captions heard no Learnings line
+    # anywhere in the episode goes up with one line on top, so he watches its start before he approves (qa.lfmd_position).
+    import qa
+    mark = next((p for p in (proof_lines or []) if qa.NOTE_TIME_UNCONFIRMED in p), "")
+    if f.get("Reframed Video URL") and mark:
+        at = re.search(re.escape(qa.NOTE_TIME_UNCONFIRMED) + r" \((\d+:\d\d) of the full episode\)", mark)
+        end = re.search(re.escape(qa.NOTE_END_UNCONFIRMED.split("%s")[0]) + r"(\d+:\d\d)", mark)
+        no_lfmd = [("CHECK BEFORE YOU APPROVE: the Learnings from my diary clip starts at %s, the time on your note, because the captions "
+                    "did not hear the Learnings line anywhere in this episode.%s Watch its first seconds; if it is the wrong place, "
+                    "send the card back with the right time.")
+                   % (at.group(1) if at else "the time you gave",
+                      (" No sign-off was heard after it either, so its end at %s is not confirmed: watch its last seconds too." % end.group(1)) if end else "")]
     out = "\n\n".join([ask] + no_lfmd + ["Watch before you approve:\n" + "\n".join(watch_lines)] + ([pans_block] if pans_block else []) + ["Where it goes if you approve:\n" + "\n".join(where),
                        "The copy, as written (where it shows [ADD YOUTUBE LINK], the engine writes the YouTube link there once the video is up; "
                        "a post still carrying a placeholder is refused, never published):\n\n" + "\n\n".join(copy), checks] + ([proof_block] if proof_block else []) + [rating_block, closing])
@@ -234,6 +246,19 @@ def existing_task(name):
     r = watch._airtable("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote(q))
     recs = r.get("records", [])
     return recs[0]["id"] if recs else None
+
+
+def open_task_named(name, what="task"):
+    """The OPEN task (Status not Completed, not Cancelled) under exactly this name, or None. Read WITH a control, as
+    existing_task is: a broken read returns zero rows and would read as 'none open', which mints a second. A reply with
+    no records list is an error, never an empty board (review of PR 1076). Raises SystemExit on either."""
+    ctl = watch._airtable("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote('FIND("Runpreneur",{Task Name})'))
+    if not ctl.get("records"):
+        raise SystemExit("%s: task read CONTROL failed (no task on the board mentions Runpreneur); raising nothing" % what)
+    q = 'AND({Task Name}="%s", {Status}!="Completed", {Status}!="Cancelled")' % name.replace('"', '\\"')
+    r = watch._airtable("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote(q))
+    if not isinstance(r.get("records"), list): raise SystemExit("%s: the open-task read gave no records list; raising nothing" % what)
+    return r["records"][0]["id"] if r["records"] else None
 
 
 def append_note(rec, line):

@@ -17,7 +17,7 @@ Usage:
   render.py one CLIP.insv --day N [--out DIR] # render a clip by hand (no Airtable, no Drive)
   render.py selftest
 """
-import argparse, datetime as dt, json, math, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+import argparse, datetime as dt, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1227,12 +1227,16 @@ def process(key, ledger, keep=False):
     # LOOK: the clip starts there only when a Learnings word is heard at that time, and then it beats a window kept by
     # hand and the detector, as his newest word on this clip. Nothing heard: the clip is decided as before, and the
     # receipt says his time found no Learnings line. A time that makes no allowed clip is said and dropped.
+    # The ONE exception (2 Dec 2026, fix 4; 2212): when nothing else gives a clip (no Learnings window anywhere in the
+    # episode, no window kept or placed by hand), his time is the cut, marked unconfirmed (place_at_note_time).
     at_keep = e.get("lfmd_at_keep")
-    note_at, heard = None, None
+    note_at, heard, unconfirmed = None, None, False
     e.pop("lfmd_note_unused", None)
     if at_keep:
         try:
             placed, heard = place_from_note(segs, at_keep["master"])
+            if placed is None and note_time_may_cut(e, window, key, text, ledger, kept, doubted):
+                placed = place_at_note_time(segs, at_keep["master"]); unconfirmed = placed is not None
             if placed is None:
                 e["lfmd_note_unused"] = {"full": at_keep["full"]}
                 print("%s: the Learnings time on Kevin's note (%s of the full episode) found no Learnings line; %s decides this render"
@@ -1240,10 +1244,11 @@ def process(key, ledger, keep=False):
             else:
                 window, by_hand = check_lfmd_window(placed, duration, e.get("episode") or date_day), True
                 kept, doubted, note_at = None, None, at_keep
-                print("%s: Learnings clip placed on \"%s\", heard at the time on Kevin's note (%s of the full episode), %.2f to %.2f s"
-                      % (key, heard[:60], mmss(at_keep["full"]), window[0], window[1]))
+                print("%s: Learnings clip placed %s (%s of the full episode), %.2f to %.2f s"
+                      % (key, ("at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if unconfirmed
+                               else "on \"%s\", heard at the time on Kevin's note" % heard[:60]), mmss(at_keep["full"]), window[0], window[1]))
         except (SystemExit, KeyError, TypeError, ValueError) as ex:
-            heard = None
+            heard, unconfirmed = None, False
             if isinstance(ex, SystemExit):           # a line was heard, but the rules refuse the clip: the receipt says why
                 try: e["lfmd_note_unused"] = {"full": float(at_keep["full"]), "why": unused_why(ex)}
                 except (KeyError, TypeError, ValueError): pass
@@ -1287,7 +1292,7 @@ def process(key, ledger, keep=False):
     e.pop("lfmd_early_ok", None)      # a clip cut again is watched again before an early start is accepted (qa.py accept-early)
     e["lfmd_window"] = window; e["lfmd_closes_talk"] = lfmd_closes_talk(segs, window); e["role"] = role; e["duration"] = round(duration, 1)
     e["lfmd_window_by"] = "operator" if by_hand else "detector"
-    note_record(e, note_at, window, heard)
+    note_record(e, note_at, window, heard, unconfirmed, unconfirmed and note_end_confirmed(segs, window))
     e["lfmd_searched"] = searched
     # The spoken phrase the start was matched on, so the output gate judges the clip by the phrase and not by its
     # share of the episode (finding 20261019-phase-3-983). A window read off the captions by hand has no phrase.
@@ -1412,6 +1417,132 @@ def process(key, ledger, keep=False):
           {k: ("ok" if v else "NO DRIVE ID YET") for k, v in links.items()}))
 
 
+# A CLIP CUT AT HIS TIME AND REFUSED BY THE 40% RULE WAITS FOR AN ANSWER (review of PR 1076, S4). The share rule
+# (qa.lfmd_position) refuses a note-time clip that starts in the first 40% of the episode, so the sent-back card is never
+# refreshed and the day stays on the rebuild list. Unchecked, the same clip was re-rendered and re-uploaded every night
+# for ever. The first refusal is recorded on the entry (lfmd_note_refused, keyed on his note), ONE task is raised for it
+# through the task gate, and the nightly rebuild is skipped for that day until someone answers: the clip accepted
+# (qa.py accept-early, then the card is resent with no re-render), or a new note. It is a TASK (Status Today), not an
+# approval card, owned by the Operations Manager for the reason publish.py gives for its Spotify hold task (S5).
+NOTE_REFUSED_TASK = "CONTENT: Runpreneur Episode %d Learnings clip at the note time starts too early (note %s)"
+NOTE_REFUSED_OWNER = "task-manager"
+NOTE_REFUSED_WAITS = "waits for an answer"
+
+
+def note_key(feedback):
+    """The identity of one send-back note: a changed note is a new answer."""
+    return hashlib.sha1(" ".join((feedback or "").split()).encode()).hexdigest()[:12]
+
+
+def note_time_refusal(e, day):
+    """The share rule's words when THIS clip was cut at his note time and refused, else ''."""
+    import qa
+    try: ok, _hard, detail = qa.lfmd_position(e, 0, day)
+    except Exception as ex:                                  # noqa: BLE001 — said, and no refusal is recorded on a guess
+        print("episode %d: the share rule could not be read (%s)" % (day, str(ex)[-120:]), file=sys.stderr); return ""
+    return detail if (not ok and qa.NOTE_TIME_UNCONFIRMED in detail) else ""
+
+
+def raise_note_refused_task(day, key, detail, e, card, earlier=None):
+    """ONE OPEN task per day and note through the sanctioned gate: the open one under the same name is reused. A task
+    closed with no answer does not end the wait (review of PR 1076, S2): `earlier` names it, and the new task says it
+    was closed without one. Returns the id; raises SystemExit when the gate or the read fails."""
+    import approval
+    name = NOTE_REFUSED_TASK % (day, key)
+    tid = approval.open_task_named(name, "note refusal task")
+    if tid: return tid
+    today = dt.date.today().isoformat()
+    w = e.get("lfmd_window") or [0, 0]
+    desc = ("Kevin sent Runpreneur Episode %d back with a time for its Learnings from my diary clip. The captions did not hear "
+            "the Learnings line anywhere in the episode, so the clip was cut at his time, %s. That puts its start in the "
+            "first 40%% of the episode. The diary section closes the episode, so a time that early usually belongs to "
+            "another part or another episode. The card is held, and the clip is not rebuilt again, until one of two "
+            "things happens:\n1. The clip is right: someone watches it and runs python3 scripts/content-engine/qa.py "
+            "accept-early --day %d. The next night sends the card back to Kevin, with no new render.\n2. The time is "
+            "wrong: the right time goes on Kevin's send-back note on card %s. The next night cuts the clip there.\n"
+            "The output gate said: %s.\n%sThis is a task, not an approval: nothing waits on a yes."
+            % (day, window_words(w, e.get("intro_at"), jingle_of(e)), day, (card or {}).get("task") or "(no card recorded)", detail[:600],
+               ("An earlier task for this, %s, was closed without either answer, so the card is still held.\n" % earlier) if earlier else ""))
+    fields = {approval.TF["name"]: name, approval.TF["desc"]: desc, approval.TF["status"]: "Today", approval.TF["priority"]: "Medium",
+              approval.TF["due"]: today, approval.TF["business"]: [approval.BUSINESS_PERSONAL],
+              approval.TF["notes"]: "Raised by the Content Engine Learnings rebuild %s (review of PR 1076, S4). Created with --force: "
+                                    "the exact-name check above is the duplicate guard." % today}
+    r = subprocess.run([sys.executable, approval.GATE, "create", "--force", "--owner", NOTE_REFUSED_OWNER, "--fields-json", json.dumps(fields)],
+                       capture_output=True, text=True)
+    if r.returncode != 0: raise SystemExit("note refusal task: task gate failed: " + (r.stderr or r.stdout)[-400:])
+    return json.loads(r.stdout.strip().splitlines()[-1])["taskId"]
+
+
+def record_note_refusal(day, e, card, detail, raise_task=None):
+    """Record the refusal on the entry FIRST (so a gate that is down never costs another render), then raise its one
+    task. Returns the task id, or None when the gate refused (tried again on the next skipped night)."""
+    key = note_key((card or {}).get("feedback"))
+    old = e.get("lfmd_note_refused") or {}
+    if old.get("note") == key and old.get("task"): return old["task"]
+    e["lfmd_note_refused"] = {"note": key, "window": list(e.get("lfmd_window") or []), "task": None,
+                              "detail": detail[:400], "at": dt.datetime.now().isoformat(timespec="seconds")}
+    try: tid = (raise_task or raise_note_refused_task)(day, key, detail, e, card)
+    except (Exception, SystemExit) as ex:
+        print("ERROR: episode %d: the note-time refusal task was not raised (%s); tried again next night" % (day, str(ex)[-200:])); return None
+    e["lfmd_note_refused"]["task"] = tid
+    print("ERROR: episode %d: the Learnings clip at the time on Kevin's note starts too early; task %s raised, the card waits for an answer" % (day, tid))
+    return tid
+
+
+def refusal_waits(day, e, card, window=None, raise_task=None, open_task=None):
+    """What a recorded refusal means for tonight's rebuild: '' (none, or answered by a new note or a hand window: the
+    record is dropped and the rebuild runs), 'accepted' (the clip was accepted: resend, no render), or the reason the
+    rebuild is skipped (its task is raised again first if the gate refused it before)."""
+    r = e.get("lfmd_note_refused")
+    if not r: return ""
+    if window or (card or {}).get("verdict") != "changes" or r.get("note") != note_key((card or {}).get("feedback")):
+        e.pop("lfmd_note_refused", None); return ""
+    same = lambda w: isinstance(w, (list, tuple)) and [round(float(x), 2) for x in w] == [round(float(x), 2) for x in r["window"]]
+    if r.get("window") and same(e.get("lfmd_early_ok")) and same(e.get("lfmd_window")): return "accepted"    # a tuple from the cut, a list from JSON
+    if not r.get("task"):
+        e.pop("lfmd_note_refused")
+        record_note_refusal(day, e, card, r.get("detail") or "", raise_task)
+        r = e["lfmd_note_refused"]
+    else:
+        # The wait holds only while its task is OPEN (review of PR 1076, S2). Closed with the same note and no accepted
+        # clip: ONE new task saying so, and the wait goes on. A read that fails changes nothing tonight.
+        import approval
+        try: still = (open_task or approval.open_task_named)(NOTE_REFUSED_TASK % (day, r["note"]), "note refusal task")
+        except (Exception, SystemExit) as ex:
+            still = r["task"]
+            print("episode %d: NOT CHECKED whether note refusal task %s is still open (%s)" % (day, r["task"], str(ex)[-160:]), file=sys.stderr)
+        if still: r["task"] = still
+        else:
+            try:
+                r["task"] = (raise_task or raise_note_refused_task)(day, r["note"], r.get("detail") or "", e, card, earlier=r["task"])
+                print("ERROR: episode %d: note refusal task was closed without an answer; task %s raised, the card still waits" % (day, r["task"]))
+            except (Exception, SystemExit) as ex:
+                print("ERROR: episode %d: note refusal task closed and a new one was not raised (%s); tried again next night" % (day, str(ex)[-200:]))
+                r["task"] = None
+    return ("episode %d %s: the Learnings clip cut at the time on Kevin's note starts in the first 40%% of the episode (task %s); "
+            "not rebuilt again until it is accepted (qa.py accept-early --day %d) or the note changes" % (day, NOTE_REFUSED_WAITS, r.get("task"), day))
+
+
+def resend_accepted(day, e, card, ledger):
+    """The refused clip was accepted: send the card back to Kevin with its receipt, with no new render."""
+    import approval
+    note = e.get("lfmd_from_note") or {}
+    receipt = lfmd_receipt(card.get("feedback", ""), e["lfmd_window"], intro_at=e.get("intro_at"), jingle_s=jingle_of(e),
+                           unconfirmed=note.get("full") if note.get("unconfirmed") is True else None, end_confirmed=note.get("end_confirmed"))
+    if not receipt: raise SystemExit("episode %d: the accepted clip has no note to answer; the card is left for a person to resubmit" % day)
+    if not clear_block(day, card, "the Learnings clip of episode %d, cut at the time on Kevin's note, was accepted as the diary section" % day):
+        raise SystemExit("episode %d: the accepted clip's card has a TOOL wall that could not be lifted" % day)
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write(receipt); rpath = fh.name
+    try: approval.refresh_card(day, receipt=rpath)
+    finally: os.remove(rpath)
+    e.pop("lfmd_note_refused", None); watch.save_ledger(ledger)
+    outs = e.get("outputs") or {}
+    if outs.get("lfmd") and outs.get("lfmd_yt"): release_hold(day)
+    print("episode %d: the accepted Learnings clip went back to Kevin with its receipt, with no new render" % day)
+    return outs.get("lfmd")
+
+
 def redo_lfmd(day, window=None):
     """Rebuild one episode's Learnings clip only: re-pull the clip if it is gone, transcribe, render the 9:16
     master (reused when complete), cut the diary section, file it, update the record and refresh the card.
@@ -1427,6 +1558,13 @@ def redo_lfmd(day, window=None):
     key = keys[0]; e = ledger[key]
     if e.get("joined_from"):
         raise SystemExit("episode %d is joined from %s and %s: set both back to new in the ledger so the night renders and joins them again" % (day, e["joined_from"], key))
+    if e.get("lfmd_note_refused"):
+        import approval
+        card0 = approval.load_state().get(str(day)) or {}
+        waits = refusal_waits(day, e, card0, window)
+        watch.save_ledger(ledger)
+        if waits == "accepted": return resend_accepted(day, e, card0, ledger)
+        if waits: raise SystemExit(waits)
     clip = e.get("local") or ""
     if not clip or not os.path.exists(clip):
         e["status"] = "new"; watch.save_ledger(ledger)
@@ -1442,7 +1580,7 @@ def redo_lfmd(day, window=None):
     card = approval.load_state().get(str(day)) or {}
     # A window typed on the command line or the redo list wins; next, the start Kevin gave on the card he sent back.
     note_at = None if by_hand or card.get("verdict") != "changes" else note_learnings_at(card.get("feedback", ""), e)
-    heard, unused = None, None
+    heard, unused, unconfirmed = None, None, False
     if by_hand:
         window = check_lfmd_window(window, e.get("duration"), day)
         print("episode %d: Learnings window given by hand, %.2f to %.2f s; the detector is not consulted" % (day, window[0], window[1]))
@@ -1455,18 +1593,23 @@ def redo_lfmd(day, window=None):
         e["lfmd_retried"] = dict(e["lfmd_searched"])
         if note_at:
             placed, heard = place_from_note(segs, note_at["master"])
+            if placed is None and note_time_may_cut(e, window, key, text, ledger):
+                # 2 Dec 2026, fix 4 (2212): no Learnings word near his time AND the finder heard no Learnings line anywhere
+                # in the episode: his time is the cut, marked unconfirmed. A finder window elsewhere stands (M1, 2132).
+                placed = place_at_note_time(segs, note_at["master"]); unconfirmed = placed is not None
             try: placed = placed and check_lfmd_window(placed, e.get("duration"), day)
             except SystemExit as ex:
                 # A clip the rules refuse (his time inside the last 20 s of the talk gives one under 20 s) is said and
                 # dropped, and the finder decides, as process() does. Uncaught, the rebuild died and redo_requested kept
                 # the day and failed it the same way every night (review of PR 948, F1).
-                placed, heard, note_at, unused = None, None, None, dict(note_at, why=unused_why(ex))
+                placed, heard, note_at, unused, unconfirmed = None, None, None, dict(note_at, why=unused_why(ex)), False
                 print("episode %d: the Learnings time on Kevin's note (%s of the full episode) gave no clip the rules allow (%s); the finder decides"
                       % (day, mmss(unused["full"]), unused["why"]), file=sys.stderr)
             if placed:
                 window, by_hand = placed, True
-                print("episode %d: Learnings clip placed on \"%s\", heard at the time on Kevin's note (%s of the full episode), %.2f to %.2f s"
-                      % (day, heard[:60], mmss(note_at["full"]), window[0], window[1]))
+                print("episode %d: Learnings clip placed %s (%s of the full episode), %.2f to %.2f s"
+                      % (day, ("at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if unconfirmed
+                               else "on \"%s\", heard at the time on Kevin's note" % heard[:60]), mmss(note_at["full"]), window[0], window[1]))
             elif note_at:
                 unused, note_at = note_at, None
                 print("episode %d: the Learnings time on Kevin's note (%s of the full episode) found no Learnings line; the finder decides"
@@ -1486,7 +1629,7 @@ def redo_lfmd(day, window=None):
     if links.get("lfmd"): watch._airtable("PATCH", watch.API + "/" + rid, {"fields": {"Reframed Video URL": links["lfmd"]}})
     e["lfmd_window"] = window; e["lfmd_closes_talk"] = lfmd_closes_talk(segs, window)
     e["lfmd_window_by"] = "operator" if by_hand else "detector"
-    note_record(e, note_at, window, heard)
+    note_record(e, note_at, window, heard, unconfirmed, unconfirmed and note_end_confirmed(segs, window))
     if unused: e["lfmd_note_unused"] = {k: v for k, v in (("full", unused["full"]), ("why", unused.get("why"))) if v is not None}
     else: e.pop("lfmd_note_unused", None)
     e.pop("lfmd_doubted_kept", None)      # this rebuild decided the clip afresh
@@ -1511,8 +1654,11 @@ def redo_lfmd(day, window=None):
         # the clip, and for any other point what the rebuild did and that nothing else changed (7 Oct 2026). Only a
         # card sent back with no note at all has nothing to answer.
         receipt = lfmd_receipt(card.get("feedback", ""), window, intro_at=e.get("intro_at"), unused=(unused or {}).get("full"),
-                               why_unused=(unused or {}).get("why"), jingle_s=jingle_of(e))
-        placed_how = ("placed on the Learnings line heard at the time on Kevin's note" if note_at else "window read off the captions by hand"
+                               why_unused=(unused or {}).get("why"), jingle_s=jingle_of(e),
+                               unconfirmed=(note_at or {}).get("full") if unconfirmed else None,
+                               end_confirmed=(e.get("lfmd_from_note") or {}).get("end_confirmed"))
+        placed_how = ("placed at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if note_at and unconfirmed
+                      else "placed on the Learnings line heard at the time on Kevin's note" if note_at else "window read off the captions by hand"
                       if by_hand else "found by the detector")
         if receipt and not clear_block(day, card, "the Learnings clip of episode %d was rebuilt from %.1f to %.1f s (%s)"
                                        % (day, window[0], window[1], placed_how)):
@@ -1522,6 +1668,11 @@ def redo_lfmd(day, window=None):
             with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
                 fh.write(receipt); rpath = fh.name
             try: approval.refresh_card(day, receipt=rpath); resubmitted = True
+            except SystemExit as ex:
+                detail = note_time_refusal(e, day)
+                if not detail: raise
+                record_note_refusal(day, e, card, detail); watch.save_ledger(ledger)
+                raise SystemExit("episode %d %s: %s" % (day, NOTE_REFUSED_WAITS, str(ex)[-200:]))
             finally: os.remove(rpath)
         else:
             print("episode %d: Kevin sent the card back with no note, so there is nothing to answer; the card is left for a person to resubmit" % day, file=sys.stderr)
@@ -1574,8 +1725,11 @@ _CLOCK = r"(?:(?P<h>\d{1,2}):)?(?P<cm>\d{1,2}):(?P<cs>[0-5]\d(?:\.\d+)?)s?\b(?!\
 #   "26 seconds", "26 secs", "26s"
 _SECS = r"(?P<ss>\d{1,3}(?:\.\d+)?)\s*(?:seconds?\b|secs?\b|s\b)"
 #   "4 minutes and 31 seconds", "6 minutes 25 seconds", "4m50s", "7 minutes"   ("4 more" is not "4 m")
-_MINSEC = (r"(?P<mm>\d{1,2})\s*(?:minutes?\b|mins?\b|m(?=\s*\d))\s*(?:and\s+)?"
-           r"(?:(?P<ms>[0-5]?\d(?:\.\d+)?)\s*(?:seconds?\b|secs?\b|s\b))?")
+_MINSEC = (r"(?P<mm>\d{1,2})\s*(?:minutes?\b|mins?\b|m(?=\s*\d+(?:\.\d+)?\s*(?:seconds?\b|secs?\b|s\b)))\s*(?:and\s+)?"
+           r"(?:(?P<ms>[0-5]?\d(?:\.\d+)?)\s*(?:seconds?\b|secs?\b|s\b))?(?!\s*(?:and\s+)?\d)")   # "5 minutes 20": no time, never 5:00
+#   "5m55", "5m 55", "6m40" with no seconds unit (2 Dec 2026, review of PR 1076: "5m55" read as 5:00). The m form above
+#   now needs its seconds unit, so a bare "5m55" is read here as 5:55 and never as 5 minutes.
+_MSHORT = r"(?P<xm>\d{1,2})\s*m\s*(?P<xs>[0-5]?\d)\b(?!\s*(?:seconds?|secs?|s)\b)"
 _HEDGE = r"(?:(?:about|around|roughly|approximately|exactly|precisely|just|the)\s+)*"     # "around about the 6:30 mark" (2062)
 # THE JINGLE: "at 26 seconds", "at about 33 seconds", and since 16 Nov 2026 "at exactly 27 seconds", "at 00:00:26"
 # and "at 00:00:26s". Those last three are Kevin's own wording on 1808 (20 Oct) and 2113 (2 and 5 Nov), proved on
@@ -1591,7 +1745,7 @@ CUT_FROM_NOTE_MIN_S = 8.0     # a cut inside the first 8 s is the "jingle leads 
 # seconds-only figure is never its start, and that keeps "a pause of about 5 seconds" out. "About 2 minutes long"
 # is a length, not a time.
 LEARN_AT_RE = re.compile(r"\b(?:at|about|around|roughly|approximately|exactly|precisely|from)\s+" + _HEDGE
-                         + r"(?:" + _CLOCK + r"|" + _MINSEC + r")(?!\s*long\b)", re.I)
+                         + r"(?:" + _CLOCK + r"|" + _MSHORT + r"|" + _MINSEC + r")(?!\s*long\b)", re.I)
 NOTE_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -1600,6 +1754,8 @@ def clock_seconds(m):
     g = m.groupdict()
     if g.get("cs") is not None:
         return int(g.get("h") or 0) * 3600 + int(g["cm"]) * 60 + float(g["cs"])
+    if g.get("xm") is not None:
+        return int(g["xm"]) * 60 + float(g["xs"])
     if g.get("mm") is not None:
         return int(g["mm"]) * 60 + float(g.get("ms") or 0)
     return float(g["ss"])
@@ -1647,8 +1803,27 @@ def note_figures(feedback, topic, figure_re):
         if topic == "learnings" and not about_learnings(s):
             follows = i > 0 and about_learnings(sents[i - 1]) and not LENGTH_WORDS_RE.search(sents[i - 1])
             if not (follows and FOLLOW_ON_RE.search(s) and FOLLOW_START_RE.search(s) and not OTHER_PART_RE.search(s)): continue
-        out += [round(clock_seconds(m), 2) for m in figure_re.finditer(s)]
+        out += [round(clock_seconds(m), 2) for m in figure_re.finditer(s)
+                if topic != "learnings" or not about_learnings(s) or learnings_owns_time(s, m)]
     return out
+
+
+# A time in a Learnings sentence belongs to the clip only when no other subject sits between it and the nearest
+# Learnings word (2 Dec 2026, review of PR 1076): "The learnings from my diary clip is missing and the thumbnail at
+# 2:10 is blurry" read as a Learnings start at 2:10. Unsure is no time.
+OTHER_SUBJECT_RE = re.compile(r"\b(?:jingle|intro\w*|title\w*|summary|short\w*|thumbnail\w*|teaser|banner|music|caption\w*|"
+                              r"subtitle\w*|audio|sound|volume)\b", re.I)
+
+
+def learnings_owns_time(sentence, m):
+    """True when the time matched by `m` sits in the same clause as the nearest Learnings word, with no other
+    subject (OTHER_SUBJECT_RE) between them."""
+    show = [(x.start(), x.end()) for x in SHOW_NAME_RE.finditer(sentence)]
+    words = [w for w in LEARN_RE.finditer(sentence) if not any(a <= w.start() < b for a, b in show)]
+    if not words: return False
+    def gap(w): return sentence[w.end():m.start()] if w.end() <= m.start() else sentence[m.end():w.start()]
+    nearest = min(words, key=lambda w: len(gap(w)))
+    return not OTHER_SUBJECT_RE.search(gap(nearest))
 
 
 def learnings_times_unused(feedback):
@@ -1828,15 +2003,106 @@ def note_learnings_at(feedback, entry):
     return {"full": full_s, "master": raw}
 
 
-def note_record(e, note_at, window, heard=None):
-    """Keep on the ledger that THIS window starts on the Learnings words heard at the time on Kevin's note, and those
-    words. The output gate (qa.lfmd_position) takes the HEARD words as the evidence, never his note alone: 1808's clip
-    starts at 39% of the episode and the share rule would refuse it otherwise. A window carried through a later
-    re-render keeps the record only while it is still the same window."""
+def place_at_note_time(segments, master_s):
+    """The ONE case Kevin's time is the cut on its own (2 Dec 2026, fix 4; finding 20261011-agent-dispatch-826, episode
+    2212): no Learnings word near his time AND the clip finder heard no Learnings line anywhere in the episode AND no
+    window kept or placed by hand, so without it there is no clip and the sent-back card is stuck for ever. Callers check
+    those conditions; everywhere else M1 stands (review of PR 948: his time is where to look, never a cut on its own).
+    The start snaps back to a caption that begins up to LEARN_SNAP_S before his time, and the end is found exactly as for
+    a caption-found start (lfmd_window_at: the first sign-off after it, held to the same floor and ceiling). None when his
+    time is past the end of the recording. Recorded as UNCONFIRMED (note_record) and said on the receipt, the gate's
+    proof line and the top of the card."""
+    return lfmd_window_at(segments, master_s)
+
+
+def note_cut_window(e):
+    """The window an earlier note-time cut placed on this entry (rounded), or None."""
+    n = (e or {}).get("lfmd_from_note") or {}
+    try: return [round(float(x), 2) for x in n["window"]] if n.get("unconfirmed") is True else None
+    except (KeyError, TypeError, ValueError): return None
+
+
+def hand_windows(e, kept=None, doubted=None):
+    """Every window a person placed on this entry: kept through a re-render, doubted by a note with no time, or on the
+    entry as placed by hand ("operator"). A window an earlier note-time cut placed is HIS time, not a hand window, so
+    his newer time can move it."""
+    mine, out = note_cut_window(e), []
+    cands = [kept if kept is not None else e.get("lfmd_window_keep"), doubted if doubted is not None else e.get("lfmd_window_doubted")]
+    if e.get("lfmd_window_by") == "operator": cands.append(e.get("lfmd_window"))
+    for w in cands:
+        try: r = [round(float(x), 2) for x in w] if w else None
+        except (TypeError, ValueError): r = w or None
+        if r and r != mine: out.append(w)
+    return out
+
+
+def joined_or_joining(key, e, text, ledger):
+    """Why this clip is one part of an episode joined from two recordings, or ''. Kevin's times are on the JOINED
+    episode's clock, so a cut on one part's own clock is the wrong place (review of PR 1076, M2)."""
+    if e.get("joined_from"): return "it is joined from two recordings"
+    if is_continuation(key, text): return "it is a later part of a two-part episode"
+    # Matched on the EPISODE, as process() finds the part it joins to: a recording day can also hold a catch-up
+    # episode for the day before (2131 was recorded on day 2132), and that is not a part of this one.
+    ep = e.get("episode")
+    for k2, v in (ledger or {}).items():
+        if k2 == key or ep is None or v.get("episode") != ep: continue
+        if v.get("role") == "part" or v.get("joined_into") or v.get("joined_from"): return "its episode has a joined part"
+        if v.get("role") == "episode" and v.get("status") == "rendered": return "another recording of its episode has rendered"
+    if next_part_waits(key, e, ledger or {}): return "a later part of its episode waits to be joined to it"
+    return ""
+
+
+def next_part_waits(key, e, ledger):
+    """keep_for_next_part, matched on the EPISODE once it is known (review of PR 1076, S1): another episode's catch-up
+    clip recorded the same day and not yet pulled is not a part of this one. A waiting clip counts when its entry or its
+    name ("2300 Full Part 2") gives this episode. Before the first render resolves the episode, the day decides, as
+    keep_for_next_part does."""
+    ep = e.get("episode")
+    if ep is None: return keep_for_next_part(key, e, ledger)
+    for k2, v in ledger.items():
+        if k2 == key or v.get("status") not in ("new", "pulled", "pulling"): continue
+        if not ((part_number(k2) or 0) >= 2 or (v.get("size") or 0) >= PART_KEEP_MIN_BYTES): continue
+        named = watch.DAY_NAMED_RE.match((k2 or "").strip())
+        if v.get("episode") == ep or (named and int(named.group(1)) == ep): return True
+    return False
+
+
+def note_time_may_cut(e, window, key=None, text="", ledger=None, kept=None, doubted=None):
+    """True only in the one case Kevin's time may be the cut on its own (2 Dec 2026, fix 4): the clip finder heard no
+    Learnings line anywhere in the episode, no window was placed by hand, and the episode is one recording. Everywhere
+    else M1 of the PR 948 review stands and the output is origin/main's."""
+    if window: return False
+    if hand_windows(e, kept, doubted): return False
+    if key is not None and joined_or_joining(key, e, text, ledger): return False
+    return True
+
+
+def note_end_confirmed(segments, window):
+    """True when the window ends on a heard sign-off."""
+    return bool(window) and any(round(b, 2) == round(float(window[1]), 2) and SIGNOFF_RE.search(t) for _, b, t in segments)
+
+
+def note_record(e, note_at, window, heard=None, unconfirmed=False, end_confirmed=None):
+    """Keep on the ledger that THIS window starts at the time on Kevin's note: on the Learnings words heard there (and
+    those words), or, in the one case place_at_note_time allows, at his time with no Learnings line heard anywhere,
+    marked unconfirmed. The output gate (qa.lfmd_position) takes heard words as evidence; an unconfirmed window is still
+    judged by the share rule and its proof line carries the mark. A window carried through a later re-render keeps the
+    record only while it is still the same window."""
     if note_at and heard:
         e["lfmd_from_note"] = {"full": note_at["full"], "master": note_at["master"], "window": list(window), "heard": heard}
+    elif note_at and unconfirmed and window:
+        e["lfmd_from_note"] = {"full": note_at["full"], "master": note_at["master"], "window": list(window), "heard": "", "unconfirmed": True,
+                               "end_confirmed": bool(end_confirmed)}
     elif window is None or (e.get("lfmd_from_note") or {}).get("window") != list(window):
         e.pop("lfmd_from_note", None)
+
+
+def note_unconfirmed_words(full_s, end_confirmed=None):
+    """The receipt clause for a clip placed at his time because the captions heard no Learnings line anywhere. With no
+    sign-off heard after it, its end is the length rule's, and the clause says so (review of PR 1076, S1)."""
+    return ("placed at the time on your note (%s), because the captions did not hear the Learnings line anywhere in "
+            "this episode%s" % (mmss(full_s), "; no sign-off was heard after it, so its end is not confirmed either"
+                                if end_confirmed is False else ""))
 
 
 def note_unused_words(full_s, where, why=None):
@@ -1944,7 +2210,8 @@ def window_words(window, intro_at=None, jingle_s=None):
     return "%s to %s of the full episode" % (mmss(full_time(window[0], intro_at, jingle_s)), mmss(full_time(window[1], intro_at, jingle_s)))
 
 
-def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_unused=None, jingle_s=None):
+def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_unused=None, jingle_s=None, unconfirmed=None,
+                 end_confirmed=None):
     """One '- <his point> → <what changed>' line per point after a Learnings rebuild. A point about the clip is answered
     with the rebuild; any other point says what the rebuild did and that nothing else on the episode changed, so he can
     see at once if a point needed more. '' only when he left no note (7 Oct 2026; before, '' whenever any point lacked
@@ -1953,7 +2220,8 @@ def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_
     pts = points if points is not None else receipt_points(feedback)
     if not pts: return ""
     clip = "the Learnings from my diary clip is rebuilt from %s" % window_words(window, intro_at, jingle_s)
-    if unused is not None: clip += " (%s)" % note_unused_words(unused, "the clip finder", why_unused)
+    if unconfirmed is not None: clip += " (%s)" % note_unconfirmed_words(unconfirmed, end_confirmed)
+    elif unused is not None: clip += " (%s)" % note_unused_words(unused, "the clip finder", why_unused)
     elif learnings_times_unused(feedback): clip += " (%s)" % learnings_times_unused(feedback)
     return answer_points([p.strip() for p in pts], clip + " and goes to the socials and the YouTube Short with this episode",
                          "rebuilt to this note: " + clip + "; nothing else on the episode changed")
@@ -2057,6 +2325,9 @@ def redo_requested(path=None):
                 _drop_day(path, day)
                 print("redo: episode %d: the automatic re-search found no Learnings line either; the card goes to Kevin saying so" % day)
                 continue
+            if NOTE_REFUSED_WAITS in str(ex):
+                # kept listed, so an accept-early or a new note is picked up next night; skipped cheaply until then (S4)
+                print("redo: episode %d not rebuilt: %s" % (day, str(ex)[-300:])); continue
             print("redo: episode %d Learnings rebuild FAILED, kept for the next night (%s)" % (day, str(ex)[-200:]), file=sys.stderr)
             if "no diary section" in str(ex):
                 # the finder found nothing Kevin says is there: the fixer lane's job, never a person's to stumble on (7 Oct 2026)
@@ -2319,6 +2590,10 @@ def resubmit_ready(root=None):
         try:
             approval.refresh_card(day, receipt=concrete)
         except SystemExit as ex:
+            ep = next((v for v in ledger.values() if v.get("episode") == day and v.get("role") == "episode"), None)
+            detail = note_time_refusal(ep, day) if ep else ""
+            if detail:
+                record_note_refusal(day, ep, card, detail); watch.save_ledger(ledger)
             print("resubmit: episode %d NOT resubmitted: %s" % (day, str(ex)[-300:]), file=sys.stderr); continue
         finally:
             os.remove(concrete)
@@ -2552,7 +2827,9 @@ def concrete_receipt(text, day, ledger, card):
            else " (it ran from %s before)" % window_words(before, at, j))
     note, unused = ep.get("lfmd_from_note") or {}, ep.get("lfmd_note_unused") or {}
     where = "the clip finder" if ep.get("lfmd_window_by") == "detector" else "the window placed by hand before"
-    placed = (", starting on the Learnings line heard at the time on your note" if note.get("window") == list(w) else
+    mine = note.get("window") == list(w)
+    placed = (" (%s)" % note_unconfirmed_words(note.get("full"), note.get("end_confirmed")) if mine and note.get("unconfirmed") is True else
+              ", starting on the Learnings line heard at the time on your note" if mine else
               " (%s)" % note_unused_words(unused["full"], where, unused.get("why")) if unused.get("full") is not None else
               # his note said the hand-placed section was wrong and gave no time, and the finder found no other start
               " (the clip finder found no other start, so this is the section placed by hand before; send it back with "
