@@ -230,8 +230,10 @@ describe('owed never answers "nothing owed" about a line it could not read', () 
     const r = owed(`THE ASK: approve the weekly pay line.\n${WEEKLY_TICKED}`, '', [['Another cost', 5]]);
     expect(r).toHaveLength(1);
     expect(r[0]).toMatch(/was approved and is not in the Costs table/);
-    // CONTROL: once the cost is there at that price, nothing is owed
-    expect(owed(WEEKLY_TICKED, '', [['Example weekly pay - sample', 250]])).toEqual([]);
+    // CONTROL: once the cost is there at its MONTHLY figure (250 a week = 1083.33 a month), nothing is owed.
+    // A row at the per-payment 250 is the 2 Dec 2026 bug written, so it is reported (finding 20261201-agent-dispatch-1517).
+    expect(owed(WEEKLY_TICKED, '', [['Example weekly pay - sample', 1083.33]])).toEqual([]);
+    expect(owed(WEEKLY_TICKED, '', [['Example weekly pay - sample', 250]])[0]).toMatch(/which is the figure per payment/);
   });
 
   it('a cost line quoted from another task in the track record is still not this card\'s line (control)', () => {

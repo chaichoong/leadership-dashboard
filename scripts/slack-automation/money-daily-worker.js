@@ -46,6 +46,8 @@ const F = {
     costExpected:  'fld9JibXkMpTeMcxw',
     costInactive:  'fldQJPGLFMbwVelsW',
     costPayStatus: 'fldXZNI96v8HgjuSh',
+    costFrequency: 'fldvozTHvs5VH3lNi',
+    costSubCategory: 'fldRO90pSCj6ahVMC',
     txReconciled:  'fldxKX1IbIFcAOnn5',
     txSubCategory: 'fldMRjSVzZVYeHb0A',
     txTenancy:     'fldPmAMmxwqs4SdPa',
@@ -70,6 +72,8 @@ const REC = {
     santander:    'rec3LiEiifomEHlvy',
     tntZempler:   'recsR9QhRKYwgV8oP',
     subRentalInc: 'recI8yCstyDP1Nd4b',
+    subOpexLabour: 'rec7EdEwWXk2cQ0PG',
+    subCOGSLabour: 'rec8ArDC6YbfOJydg',
 };
 
 // CEO-brief tables (fetched by FIELD NAME, not field id — see airtableFetch byName)
@@ -187,6 +191,27 @@ function analysePaymentLag(transactions, incomeTenancies) {
     return { bufferDays, bufferReason, sampleSize: allLags.length };
 }
 
+// Port of js/re-kpis.js labourInCosts() + wagesBudgetLeft() (finding 20261201-agent-dispatch-1517):
+// wages that are already a cost (active, above £0, Daily/Weekly/Fortnightly/4-Weekly, linked to a labour
+// sub-category by record id) come out of the costs base, capped at the wages target; the float stays whole. tests/wages-in-costs.test.js runs
+// this port and the browser rule on the same rows and fails if they disagree.
+const LABOUR_SUB_MONTHLY = ['daily', 'weekly', 'fortnightly', '4-weekly'];
+function wagesInCostsMonthly(activeCosts) {
+    const lab = [REC.subOpexLabour, REC.subCOGSLabour];
+    const linkIds = v => (Array.isArray(v) ? v : []).map(x => (x && typeof x === 'object') ? x.id : x).filter(Boolean);
+    const freqOf = v => String((v && typeof v === 'object') ? (v.name || '') : (v || '')).trim().toLowerCase();
+    const total = activeCosts
+        .filter(r => LABOUR_SUB_MONTHLY.includes(freqOf(getField(r, F.costFrequency))))
+        .filter(r => (Number(getField(r, F.costExpected)) || 0) > 0)
+        .filter(r => linkIds(getField(r, F.costSubCategory)).some(id => lab.includes(id)))
+        .reduce((s, r) => s + (Number(getField(r, F.costExpected)) || 0), 0);
+    return Math.round(total * 100) / 100;
+}
+function wagesFloatLeft(wagesTarget, labourMonthly) {
+    const t = Math.max(0, Number(wagesTarget) || 0);
+    return Math.round((t - Math.min(t, Math.max(0, Number(labourMonthly) || 0))) * 100) / 100;
+}
+
 // Port of js/money.js computeSafeToAct().
 function computeSafeToAct({ accounts, tenancies, costs, transactions }) {
     const santanderRec = accounts.find(r => r.id === REC.santander);
@@ -213,12 +238,17 @@ function computeSafeToAct({ accounts, tenancies, costs, transactions }) {
     const activeCosts = costs.filter(r => isCostActive(r));
     const monthlyCosts = activeCosts.reduce((s, r) => s + (Number(getField(r, F.costExpected)) || 0), 0);
 
-    const uncoveredCosts = Math.max(0, monthlyCosts - netExpectedRent);
+    // The wages float stays whole; wages already a cost come out of the costs base instead (capped at the
+    // target), so the wage is held once whether or not rent covers the costs. Mirrors js/money.js.
+    const wagesInCosts = wagesInCostsMonthly(activeCosts);
     const wagesFloat = WAGES_TARGET_GBP;
+    const wagesOutOfCosts = WAGES_TARGET_GBP - wagesFloatLeft(WAGES_TARGET_GBP, wagesInCosts);
+    const costsBase = monthlyCosts - wagesOutOfCosts;
+    const uncoveredCosts = Math.max(0, costsBase - netExpectedRent);
 
     const lag = analysePaymentLag(transactions, [...inPaymentTen, ...cfvActionTen]);
     const bufferDays = lag.bufferDays;
-    const lagCushion = Math.round((bufferDays / 31) * monthlyCosts);
+    const lagCushion = Math.round((bufferDays / 31) * costsBase);
 
     const floor = wagesFloat + lagCushion;
     const safeToActToday = Math.max(0, clearedBalance - floor - uncoveredCosts);
@@ -238,7 +268,7 @@ function computeSafeToAct({ accounts, tenancies, costs, transactions }) {
     return {
         santBal, zempBal, clearedBalance,
         grossExpectedRent, nonPaymentRate, rentHaircut, netExpectedRent,
-        monthlyCosts, uncoveredCosts, wagesFloat, bufferDays, lagCushion,
+        monthlyCosts, costsBase, wagesOutOfCosts, uncoveredCosts, wagesFloat, wagesInCosts, bufferDays, lagCushion,
         floor, safeToActToday, light, headline,
         counts: { inPayment: inPaymentTen.length, cfvActioned: cfvActionTen.length, cfvOpen: cfvOpenTen.length },
     };
@@ -284,7 +314,7 @@ async function loadAndCompute(pat) {
             'fields[]': [F.tenRent, F.tenPayStatus, F.tenStatus, F.tenEndDate, F.tenDueDay],
         }),
         airtableFetch(pat, TBL.costs, {
-            'fields[]': [F.costExpected, F.costInactive, F.costPayStatus],
+            'fields[]': [F.costExpected, F.costInactive, F.costPayStatus, F.costFrequency, F.costSubCategory],
         }),
         // Pre-filtered to reconciled rental income (identical lag result, tiny payload).
         // The ID re-check inside analysePaymentLag corrects any ARRAYJOIN over-match.

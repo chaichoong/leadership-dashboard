@@ -69,7 +69,10 @@
     // ── KPIs 1 and 3: plan ───────────────────────────────────────────────
     // tenancies: [{ rent, payStatus, tenantActive }]   (tenantActive = isTenantStatusActive)
     // costs:     [{ name, expected, active, businessIds }]
-    function planCushion({ tenancies, costs, businessId, budget }) {
+    // labourIds + wagesTarget (optional): wages already a property cost come off the budget's wages
+    // part (labourInCosts), so the income line does not take them twice. `budget` in the result is the
+    // budget after that; `budgetSet` is the one passed in.
+    function planCushion({ tenancies, costs, businessId, budget, labourIds, wagesTarget }) {
         const counted = (tenancies || []).filter(t => t.tenantActive);
         const sumRent = status => counted.filter(t => lower(t.payStatus) === status)
             .reduce((s, t) => s + (Number(t.rent) || 0), 0);
@@ -90,7 +93,11 @@
         if (untagged.length) alarms.push(amber(`${untagged.length} active cost(s) carry no business, so they are left out: ${untagged.map(c => c.name).join(', ')}.`));
 
         const cushion = inPaymentRent - propertyCosts;
+        const budgetSet = budget;
+        const wagesInCosts = labourIds ? labourInCosts({ costs: active, labourIds, businessId }) : { monthly: 0, perWeek: 0, costs: [] };
+        budget = labourIds ? variableBudgetLeft(budgetSet, wagesTarget, wagesInCosts.monthly) : budgetSet;
         return {
+            budgetSet: round2(budgetSet), wagesInCosts,
             inPaymentRent: round2(inPaymentRent), inPaymentCount, cfvActionedRent: round2(cfvActionedRent),
             propertyCosts: round2(propertyCosts), propertyCostCount: property.length,
             excludedCosts: round2(excludedCosts), excludedCostCount: active.length - property.length,
@@ -316,6 +323,45 @@
         return { perMonth: round2(Math.max(0, personal.average) * pct / 100), average: round2(personal.average), debtPct: pct };
     }
 
+    // ── Wages that are now a cost (finding 20261201-agent-dispatch-1517) ──
+    // The wages budget (WAGES_TARGET_GBP, inside RE_VARIABLE_BUDGET_GBP) stands in for wages that are
+    // NOT a row in Costs. Once a wage is recorded as a cost, every figure that adds the budget on top of
+    // the costs would count it twice. This is the ONE rule all of them use: the cash flow forecast box,
+    // worst-case and what-if lines and held-back budget (js/cashflow.js), the property cushion and the
+    // income-floor card (js/dashboard.js through planCushion), and the Money tab float (js/money.js;
+    // scripts/slack-automation/money-daily-worker.js carries a port, held to this by a test).
+    // A cost IS wages when it is active, above £0, linked to a labour sub-category (REC.subOpexLabour or
+    // REC.subCOGSLabour, by record id, never a name) and paid Daily, Weekly, Fortnightly or 4-Weekly
+    // (the box is weekly). A Monthly labour cost is left alone: it is not the box's weekly wage.
+    // costs: [{ id, name, expected (monthly equivalent), active, frequency, subCategoryIds, businessIds }]
+    // businessId: only costs tagged to that business (the property cushion); omit for all businesses.
+    const SUB_MONTHLY = ['daily', 'weekly', 'fortnightly', '4-weekly'];
+    const isSubMonthly = f => SUB_MONTHLY.includes(lower(f));
+    function labourInCosts({ costs, labourIds, businessId }) {
+        const lab = new Set((labourIds || []).filter(Boolean));
+        const list = (costs || []).filter(c => c && c.active
+            && isSubMonthly(c.frequency)
+            && (Number(c.expected) || 0) > 0
+            && (c.subCategoryIds || []).some(id => lab.has(id))
+            && (!businessId || (c.businessIds || []).includes(businessId)));
+        const monthly = list.reduce((s, c) => s + (Number(c.expected) || 0), 0);
+        return {
+            monthly: round2(monthly),
+            perWeek: round2(monthly * 12 / 52),   // the inverse of js/cashflow.js costPerOccurrence for Weekly
+            costs: list.map(c => ({ id: c.id, name: String(c.name || ''), monthly: round2(c.expected), perWeek: round2(Number(c.expected) * 12 / 52) })),
+        };
+    }
+    // The wages budget still needed once `labourMonthly` of wages is a cost: never below £0, never above target.
+    function wagesBudgetLeft(wagesTarget, labourMonthly) {
+        const t = Math.max(0, Number(wagesTarget) || 0);
+        return round2(t - Math.min(t, Math.max(0, Number(labourMonthly) || 0)));
+    }
+    // The whole variable budget, with only its wages part reduced.
+    function variableBudgetLeft(variableBudget, wagesTarget, labourMonthly) {
+        const t = Math.max(0, Number(wagesTarget) || 0);
+        return round2((Number(variableBudget) || 0) - (t - wagesBudgetLeft(t, labourMonthly)));
+    }
+
     // Worst alarm on a result: 'red' | 'amber' | ''. A thrown rule is red, never blank.
     function alarmLevel(result) {
         if (!result) return 'red';
@@ -323,5 +369,5 @@
         return a.some(x => x.level === 'red') ? 'red' : (a.length ? 'amber' : '');
     }
 
-    return { planCushion, cashWindow, cashCushion, namedUnits, namedRent, compliance, personalNet, debtPaydown, alarmLevel, isLive, addDays, previousMonthKey, VARIABLE_LINES };
+    return { labourInCosts, wagesBudgetLeft, variableBudgetLeft, isSubMonthly, planCushion, cashWindow, cashCushion, namedUnits, namedRent, compliance, personalNet, debtPaydown, alarmLevel, isLive, addDays, previousMonthKey, VARIABLE_LINES };
 });

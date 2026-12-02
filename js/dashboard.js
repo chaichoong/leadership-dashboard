@@ -2214,10 +2214,14 @@
     }
     function reCostRows() {
         return (allCosts || []).map(r => ({
+            id: r.id,
             name: String(getField(r, F.costName) || ''),
             expected: Number(getField(r, F.costExpected)) || 0,
             active: isCostActive(r),
             businessIds: reLinkIds(getField(r, F.costBusiness)),
+            // For ReKpis.labourInCosts: a wage that is a property cost comes off the wages budget.
+            frequency: reSelName(getField(r, F.costFrequency)),
+            subCategoryIds: reLinkIds(getField(r, F.costSubCategory)),
         }));
     }
 
@@ -2314,7 +2318,7 @@
         const rows = safe(() => ({ tenancies: reTenancyRows(), named: reNamedConfig(), unitIds: (allRentalUnits || []).map(u => u.id) }));
         const need = () => { if (!rows.tenancies) throw new Error('the tenancy data could not be read'); return rows; };
         const out = { at: new Date(), today, cached: window.dashDataFromCache !== false };
-        out.plan = safe(() => ReKpis.planCushion({ tenancies: need().tenancies, costs: reCostRows(), businessId: RE_Q4.businessId, budget: RE_VARIABLE_BUDGET_GBP }));
+        out.plan = safe(() => ReKpis.planCushion({ tenancies: need().tenancies, costs: reCostRows(), businessId: RE_Q4.businessId, budget: RE_VARIABLE_BUDGET_GBP, labourIds: [REC.subOpexLabour, REC.subCOGSLabour], wagesTarget: WAGES_TARGET_GBP }));
         out.cash = safe(() => {
             if (!kpiCtx.transactions) throw new Error('transactions did not load');
             const costBusinessNames = {};
@@ -2416,7 +2420,9 @@
         const cashSub = key => cash.lastMonth
             ? `${escHtml(lastName)}, the last full month | rolling 31 days to ${escHtml(reDay(roll.end))} ${reGbp(roll[key])} | ${escHtml(RE_Q4.baselineLabel)} ${reGbp(base[key])}`
             : '';
-        const budgetRows = reRow('Wages budget', reGbp(WAGES_TARGET_GBP)) + reRow('Maintenance budget', reGbp(MAINT_TARGET_GBP))
+        // The wages budget less any wages that are already a property cost (ReKpis.labourInCosts).
+        const planWagesBudget = ReKpis.wagesBudgetLeft(WAGES_TARGET_GBP, plan.wagesInCosts ? plan.wagesInCosts.monthly : 0);
+        const budgetRows = reRow(planWagesBudget < WAGES_TARGET_GBP ? `Wages budget (${reGbp(WAGES_TARGET_GBP)} less ${reGbp(WAGES_TARGET_GBP - planWagesBudget)} a month already in property costs)` : 'Wages budget', reGbp(planWagesBudget)) + reRow('Maintenance budget', reGbp(MAINT_TARGET_GBP))
             + reRow('Utilities budget', reGbp(UTILITIES_TARGET_GBP)) + reRow('Compliance budget', reGbp(COMPLIANCE_TARGET_GBP))
             + reRow('Non-payment allowance', reGbp(CFV_TARGET_GBP));
         const cashRows = cash.lastMonth ? (
@@ -2557,6 +2563,7 @@
             rePlan = ReKpis.planCushion({
                 tenancies: reTenancyRows(), costs: reCostRows(),
                 businessId: RE_Q4.businessId, budget: RE_VARIABLE_BUDGET_GBP,
+                labourIds: [REC.subOpexLabour, REC.subCOGSLabour], wagesTarget: WAGES_TARGET_GBP,
             });
         } catch (e) {
             console.error('[renderDashboard] property cushion could not be worked out:', e);
@@ -2892,7 +2899,11 @@
         // Defined at module level — see below
 
         // Variable cost reserve (sum of budgets)
-        const variableCostReserve = RE_VARIABLE_BUDGET_GBP;
+        // Wages already in the property costs come off the wages part (ReKpis.labourInCosts), or the
+        // floor would ask the cushion to cover them twice (finding 20261201-agent-dispatch-1517).
+        const reWagesInCosts = (rePlan && rePlan.wagesInCosts) ? rePlan.wagesInCosts.monthly : 0;
+        const reWagesBudget = ReKpis.wagesBudgetLeft(WAGES_TARGET_GBP, reWagesInCosts);
+        const variableCostReserve = ReKpis.variableBudgetLeft(RE_VARIABLE_BUDGET_GBP, WAGES_TARGET_GBP, reWagesInCosts);
         // The cushion the £10,000 income floor needs = the floor + the variable budget. It is a
         // FLOOR, not the Q4 target (RE_Q4.targets.cushionPlan, on the Q4 cards).
         const requiredOperatingCushion = CLEAR_PROFIT_TARGET + variableCostReserve;
@@ -2958,7 +2969,7 @@
                 </div>
                 <div class="kpi-card-detail">
                     <div>
-                        <div class="od-breakdown-row"><span>Wages budget</span><span>${fmt(WAGES_TARGET_GBP)}</span></div>
+                        <div class="od-breakdown-row"><span>${reWagesBudget < WAGES_TARGET_GBP ? `Wages budget (${fmt(WAGES_TARGET_GBP - reWagesBudget)} a month is already in property costs)` : 'Wages budget'}</span><span>${fmt(reWagesBudget)}</span></div>
                         <div class="od-breakdown-row"><span>Maintenance budget</span><span>${fmt(MAINT_TARGET_GBP)}</span></div>
                         <div class="od-breakdown-row"><span>Utilities budget</span><span>${fmt(UTILITIES_TARGET_GBP)}</span></div>
                         <div class="od-breakdown-row"><span>Compliance budget</span><span>${fmt(COMPLIANCE_TARGET_GBP)}</span></div>
@@ -3101,7 +3112,7 @@
             <p>The portfolio generates ${fmt(inPaymentIncome)} confirmed monthly income (In Payment) with a further ${fmt(cfvActionedIncome)} from ${cfvActionedCount} CFV Actioned tenancies, giving a best-case total of ${fmt(monthlyIncome)}. Against ${fmt(propertyCosts)} in property fixed costs, the operating cushion margin ranges from ${operatingCushionMarginLow}% to ${operatingCushionMarginHigh}%. ${Number(operatingCushionMarginHigh) >= 40 ? 'The upper range is healthy.' : 'Margins are tight — cost reduction or occupancy gains are needed.'}</p>
 
             <h3 class="od-section-header" style="margin:16px 0 8px">Income Floor</h3>
-            <p>To keep your ${fmt(CLEAR_PROFIT_TARGET)} income after the ${fmt(variableCostReserve)} variable budget (${fmt(WAGES_TARGET_GBP)} wages, ${fmt(MAINT_TARGET_GBP)} maintenance, ${fmt(UTILITIES_TARGET_GBP)} utilities, ${fmt(COMPLIANCE_TARGET_GBP)} compliance, ${fmt(CFV_TARGET_GBP)} non-payment allowance), the property cushion must be at least ${fmt(requiredOperatingCushion)} a month. From In Payment tenancies it is ${fmt(operatingCushionLow)}: ${ocOnTrack ? `${fmt(ocGap)} above the floor (${ocProgressPct}%).` : `${fmt(ocGap)} below the floor (${ocProgressPct}%). Focus on filling voids and getting the CFV Actioned tenancies paying.`} If the ${cfvActionedCount} CFV Actioned ${cfvActionedCount === 1 ? 'tenancy pays' : 'tenancies pay'} too, it is ${fmt(operatingCushionHigh)}. The Q4 target is ${fmt(RE_Q4.targets.cushionPlan.committed)} by 31 Dec.</p>
+            <p>To keep your ${fmt(CLEAR_PROFIT_TARGET)} income after the ${fmt(variableCostReserve)} variable budget (${fmt(reWagesBudget)} wages, ${fmt(MAINT_TARGET_GBP)} maintenance, ${fmt(UTILITIES_TARGET_GBP)} utilities, ${fmt(COMPLIANCE_TARGET_GBP)} compliance, ${fmt(CFV_TARGET_GBP)} non-payment allowance), the property cushion must be at least ${fmt(requiredOperatingCushion)} a month. From In Payment tenancies it is ${fmt(operatingCushionLow)}: ${ocOnTrack ? `${fmt(ocGap)} above the floor (${ocProgressPct}%).` : `${fmt(ocGap)} below the floor (${ocProgressPct}%). Focus on filling voids and getting the CFV Actioned tenancies paying.`} If the ${cfvActionedCount} CFV Actioned ${cfvActionedCount === 1 ? 'tenancy pays' : 'tenancies pay'} too, it is ${fmt(operatingCushionHigh)}. The Q4 target is ${fmt(RE_Q4.targets.cushionPlan.committed)} by 31 Dec.</p>
 
             <h3 class="od-section-header" style="margin:16px 0 8px">Operational Performance (31-Day)</h3>
             <p>Actual rental income over 31 days: ${fmt(rentalInc30)}. Maintenance spend of ${fmt(maintSpend)} is ${maintStatus === 'green' ? 'under' : maintStatus === 'amber' ? 'on' : 'over'} the ${fmt(MAINT_TARGET_GBP)} budget${maintStatus === 'red' ? ' — investigate whether reactive costs can shift to planned maintenance' : ''}. Wages at ${fmt(wagesSpend)} are ${wagesStatus === 'green' ? 'under' : wagesStatus === 'amber' ? 'on' : 'over'} the ${fmt(WAGES_TARGET_GBP)} budget.</p>
