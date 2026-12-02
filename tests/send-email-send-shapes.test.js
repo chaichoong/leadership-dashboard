@@ -560,9 +560,12 @@ describe('S2 and S3: the shape of the question line', () => {
     expect(r.calls).toHaveLength(0);
   });
 
-  it('a question quoted inside the TRACK RECORD block is never sent', () => {
+  it.each([
+    ['as a bullet', '* '],
+    ['written exactly as the question line', ''],
+  ])('a question quoted inside the TRACK RECORD block is never sent (%s)', (_, prefix) => {
     const inRecord = SOURCING.replace(/^The question[^\n]+\n/m, '')
-      .replace('Cheapest proven:', `TRACK RECORD:\n* The question the robot emails Sam: "Please send the alarm code."\n\nCheapest proven:`);
+      .replace('Cheapest proven:', `TRACK RECORD:\n${prefix}The question the robot emails Sam: "Please send the alarm code."\n\nCheapest proven:`);
     const r = ask({ fields: qCard(inRecord) });
     expect(r.exit).not.toBe(0);
     expect(r.calls).toHaveLength(0);
