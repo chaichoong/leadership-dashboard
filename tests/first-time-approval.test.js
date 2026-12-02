@@ -81,11 +81,26 @@ print(json.dumps({"r": r, "t": t}))`);
     expect(out.then).toMatchObject({ first: 'approved', firstTime: true });
   });
 
-  it('an Undo takes back the verdict before it', () => {
-    const out = py(`print(json.dumps(judge([c("11-20", "09:00", "Changes requested. oops"),
-      c("11-20", "09:01", "Kevin took back his answer with Undo. The card is back in his queue."),
-      c("11-20", "09:05", "${APPROVE}")])))`);
-    expect(out.firstTime).toBe(true);
+  it('a verdict Undo takes back the verdict before it', () => {
+    const out = py(`print(json.dumps([
+      judge([c("11-20", "09:00", "Changes requested. oops"),
+             c("11-20", "09:01", "Undone by Kevin within five seconds. Back in the approval queue, not decided."),
+             c("11-20", "09:05", "${APPROVE}")]),
+      judge([c("11-20", "09:00", "${APPROVE}"),
+             c("11-20", "09:01", "Undone by Kevin within five seconds. Back in the approval queue, not decided."),
+             c("11-20", "09:05", "Changes requested. Do it again.")])]))`);
+    expect(out[0]).toMatchObject({ first: 'approved', firstTime: true });
+    expect(out[1]).toMatchObject({ first: 'corrected', firstTime: false });
+  });
+
+  it('a step Undo takes back a done-your-step or can\'t-do answer, never a verdict', () => {
+    const out = py(`
+ev = F.events_from_comments([c("11-20", "09:00", "Changes requested. Fix it."), c("11-21", "09:00", "${APPROVE}"),
+     c("11-21", "10:00", "Kevin can't do his step. Why: no access"),
+     c("11-21", "10:01", "Kevin took back his answer with Undo. The card is back in his queue.")])
+print(json.dumps({"kinds": [v["kind"] for v in F.verdicts_of(ev)], "r": F.first_time(ev, START, END)}))`);
+    expect(out.kinds).toEqual(['changes', 'approved']);   // both verdicts stand
+    expect(out.r).toMatchObject({ first: 'corrected', firstTime: false });
   });
 
   it('a rejection first is counted, and is not approved first time', () => {
@@ -134,6 +149,65 @@ print(json.dumps(F.first_time(F.events_from_fields(f), START, END)))`);
     expect(out).toMatchObject({ first: 'approved', firstTime: true });
   });
 
+  it('words in Feedback History with no stored verdict beside them are a correction, whatever they say', () => {
+    const out = py(`
+noted = {"Feedback History": ${FH('[2026-11-20 09:00] Make it shorter please')}}
+later = {"Approval Outcome": "Approved as-is", "Approved At": "2026-11-22T09:00:00.000Z",
+         "Feedback History": ${FH('[2026-11-20 09:00] Looks fine to me')}}
+matched = {"Approval Outcome": "Approved as-is", "Approved At": "2026-11-20T09:00:30.000Z",
+           "Feedback History": ${FH('[2026-11-20 09:00] Thanks, go ahead')}}
+print(json.dumps([F.first_time(F.events_from_fields(x), START, END) for x in (noted, later, matched)]))`);
+    expect(out[0]).toMatchObject({ first: 'corrected', firstTime: false });   // no receipt, no change word: still a correction
+    expect(out[1]).toMatchObject({ first: 'corrected', firstTime: false });   // an unmatched note before the stored approval
+    expect(out[2]).toMatchObject({ first: 'approved', firstTime: true });     // the same-minute note is the stored approval's own
+  });
+
+  it('the same-minute note takes the stored verdict, and asks_for_change reads only a matched approval note', () => {
+    const out = py(`
+f = {"Approval Outcome": "Approved as-is", "Approved At": "2026-11-20T09:00:40.000Z",
+     "Feedback History": ${FH('[2026-11-20 09:00] Send it from the shared mailbox instead')}}
+ev = F.events_from_fields(f)
+print(json.dumps({"kinds": [e["kind"] for e in ev], "r": F.first_time(ev, START, END)}))`);
+    expect(out.kinds).toEqual(['approved']);              // the block became the verdict, not a second event
+    expect(out.r).toMatchObject({ first: 'corrected' });  // an approval whose words ask for a change
+  });
+
+  it('receipts are London time: a summer receipt is not read an hour late', () => {
+    const out = py(`
+S, E = datetime(2026, 7, 1, tzinfo=timezone.utc), datetime(2026, 8, 1, tzinfo=timezone.utc)
+f = {"Approval Outcome": "Approved as-is", "Approved At": "2026-07-15T10:20:00.000Z", "Approval Feedback": "ok",
+     "Feedback History": ${FH('[2026-07-15 09:45] Please use the other supplier.\n\n[2026-07-15 10:20] ok')},
+     "Notes": "[15 Jul 2026 10:50 \u2014 agent-dispatch] FEEDBACK ANSWERED (round 1):\\n- x -> y"}
+bare = {"Approval Outcome": "Approved as-is", "Approved At": "2026-07-15T10:20:00.000Z", "Approval Feedback": "ok",
+        "Notes": "[15 Jul 2026 11:10 \\u2014 agent-dispatch] FEEDBACK ANSWERED (round 1):\\n- x -> y"}
+print(json.dumps([F.first_time(F.events_from_fields(x), S, E) for x in (f, bare)]))`);
+    expect(out[0]).toMatchObject({ first: 'corrected', firstTime: false });   // 10:50 London is 09:50Z, after the 09:45 note
+    // 11:10 London is 10:10Z: the send-back came BEFORE the 10:20Z approval. Read as UTC it would
+    // fall after it, and the card would wrongly count as approved first time.
+    expect(out[1]).toMatchObject({ first: 'corrected', firstTime: false });
+  });
+
+  it('a done-your-step line and a stored rejection, on the fields', () => {
+    const out = py(`
+proof = {"Approval Outcome": "Approved as-is", "Approved At": "2026-11-20T09:00:00.000Z",
+         "Feedback History": ${FH('[2026-11-21 09:00] Done, here is the proof: paid')}}
+rej = {"Approval Outcome": "Rejected", "Approved At": "2026-11-20T09:00:00.000Z",
+       "Feedback History": ${FH('[2026-11-20 09:00] Duplicate of another task')}}
+print(json.dumps([F.first_time(F.events_from_fields(x), START, END) for x in (proof, rej)]))`);
+    expect(out[0]).toMatchObject({ first: 'approved', firstTime: true });
+    expect(out[1]).toMatchObject({ first: 'rejected', firstTime: false });
+  });
+
+  it('the page\'s standing-rule and attachment tails are not Kevin\'s words', () => {
+    const out = py(`print(json.dumps([
+      F.comment_note("approved", "${APPROVE} Note: Go ahead. Attached: quote.pdf. Kept as a standing rule for AI Test Agent."),
+      F.comment_note("changes", "Changes requested. Shorter. Kept as a standing rule for AI Test Agent."),
+      judge([c("11-20", "09:00", "${APPROVE} Note: Go ahead. Kept as a standing rule for AI Test Agent.")])]))`);
+    expect(out[0]).toBe('Go ahead.');
+    expect(out[1]).toBe('Shorter.');
+    expect(out[2]).toMatchObject({ firstTime: true });    // "remember" in a tail would otherwise read as a change ask
+  });
+
   it('a knock-back stamp in Feedback History is not a verdict', () => {
     const out = py(`
 f = {"Feedback History": ${FH('[2026-11-20 09:00] Knocked back to 2026-11-25')}}
@@ -154,6 +228,45 @@ print(json.dumps(l))`);
     expect(out.colour).toBe('green');                     // judged on 93%, the figure the light reads today
     expect(out.historyKey).toBe('firsttimeFirst');        // never trended against the old figure's days
     expect(out.extra).toContainEqual(['Final verdict approved as-is (the old figure, not the score above)', '93% (93 of 100)']);
+    expect(out.extra.map(e => e[0])).not.toContain('Approved first, then sent back later');   // the fields cannot see it
+    expect(out.extra.map(e => e[0])).toContain('What the fields cannot see');
+  });
+
+  it('a fault in the first-time figure keeps the old colour and figure, says so, and logs it', () => {
+    const out = execFileSync('/usr/bin/python3', ['-c', `
+import importlib.util, json, os, sys
+from datetime import datetime, timezone
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(${JSON.stringify(SCRIPTS)}, file))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+A = load("ath", "ai_team_health.py"); aar = load("aar", "agent-accuracy-report.py")
+def boom(*a): raise RuntimeError("tally broke")
+A.first_time_tally = boom
+NOW = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
+rows = [{"id": "r1", "fields": {"Task Name": "a", "Approval Outcome": "Approved as-is", "Approved At": "2026-11-24T09:00:00.000Z", "Sent For Approval By": ["recAGENTxxxxxxx01"]}}]
+f = A.facts_firsttime(rows, rows, aar, NOW)
+print(json.dumps({"f": f, "l": A.judge_firsttime(f)}))`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const r = JSON.parse(out);
+    expect(r.f.firstError).toBe('tally broke');
+    expect(r.l.colour).toBe('green');
+    expect(r.l.number).toBe(100);
+    expect(r.l.historyKey).toBeUndefined();                // the old figure goes under the old figure's key
+    expect(r.l.answer).toBe('Final verdict approved 100% (the first-time figure could not be read)');
+    expect(r.l.extra).toContainEqual(['First-time figure could not be read', 'tally broke']);
+  });
+
+  it('the stderr line names the fault', () => {
+    const res = require('child_process').spawnSync('/usr/bin/python3', ['-c', `
+import importlib.util, os
+from datetime import datetime, timezone
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(${JSON.stringify(SCRIPTS)}, file))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+A = load("ath", "ai_team_health.py"); aar = load("aar", "agent-accuracy-report.py")
+def boom(*a): raise RuntimeError("tally broke")
+A.first_time_tally = boom
+A.facts_firsttime([], [], aar, datetime(2026, 11, 25, tzinfo=timezone.utc))`], { encoding: 'utf8' });
+    expect(res.stderr).toMatch(/first-time figure could not be read: tally broke/);
   });
 
   it('the new figure is never trended against a week of the old one', () => {
@@ -185,5 +298,17 @@ f = A.facts_firsttime(decided, decided[:1], aar, NOW)
 print(json.dumps(f))`);
     expect(out).toMatchObject({ asIs: 1, total: 1 });
     expect(out.first).toMatchObject({ cards: 2, firstTime: 1, corrected: 1, pct: 50 });
+  });
+
+  it('first_time_tally leaves out form cards and cards with no agent link', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+aar = load("aar", "agent-accuracy-report.py")
+cut = datetime(2026, 11, 18, tzinfo=timezone.utc)
+ag = ["recAGENTxxxxxxx01"]
+ok = lambda n, extra: {"id": n, "fields": dict({"Task Name": n, "Approval Outcome": "Approved as-is", "Approved At": "2026-11-20T09:00:00.000Z"}, **extra)}
+rows = [ok("a", {"Sent For Approval By": ag}), ok("b", {"Team Member": ag}), ok("RENT FORM: c", {"Sent For Approval By": ag}), ok("d", {})]
+print(json.dumps(A.first_time_tally(rows, aar, cut)))`);
+    expect(out).toMatchObject({ cards: 2, firstTime: 2 });
   });
 });

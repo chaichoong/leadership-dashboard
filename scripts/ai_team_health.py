@@ -646,16 +646,26 @@ def judge_firsttime(f):
     cards = int(first.get("cards") or 0)
     pct = round(100.0 * int(first.get("firstTime") or 0) / cards) if cards else None
     final_text = "final verdict approved %d%%" % final_pct
-    answer = ("%d%% approved first time (%s)" % (pct, final_text)) if pct is not None else \
-        "No card had its first verdict in the last 14 days (%s)" % final_text
+    if f.get("firstError"):
+        # The old figure and its colour stand, under the old figure's own history key.
+        answer, pct = "%s (the first-time figure could not be read)" % final_text.capitalize(), final_pct
+    elif pct is not None:
+        answer = "%d%% approved first time (%s)" % (pct, final_text)
+    else:
+        answer = "No card had its first verdict in the last 14 days (%s)" % final_text
     extra = []
-    if first:
+    if f.get("firstError"):
+        extra.append(["First-time figure could not be read", f["firstError"]])
+    elif first:
+        # "Approved first, then sent back later" is not shown: the fields this line reads cannot
+        # see a bare approval later sent back, so the count would always read 0 (review of PR 1062).
         extra += [["Approved first time", int(first.get("firstTime") or 0)],
                   ["Changed on the first verdict (changes asked, edited, or approved with a change)",
                    int(first.get("corrected") or 0)],
                   ["Rejected on the first verdict", int(first.get("rejected") or 0)],
-                  ["Approved first, then sent back later", int(first.get("sentBackLater") or 0)],
-                  ["Cards with a first verdict in the last 14 days", cards]]
+                  ["Cards with a first verdict in the last 14 days", cards],
+                  ["What the fields cannot see", "a bare approval later sent back, and a verdict taken back "
+                   "with Undo (about 1 point on the 18 Nov to 2 Dec count)"]]
     extra += [["Final verdict approved as-is (the old figure, not the score above)",
                "%d%% (%d of %d)" % (final_pct, as_is, total)],
               ["Final verdict: approved as-is", as_is], ["Final verdict: approved with minor edits", f.get("minor", 0)],
@@ -666,7 +676,8 @@ def judge_firsttime(f):
               ["The colour is judged on", "the final verdict, until you decide to move it"]]
     # A rate, not a count of problems: its colour drives the "It can keep going" light only.
     out = line("firsttime", colour, answer, pct, (), extra, src, short=final_text if colour != "green" else None)
-    out["historyKey"] = FIRSTTIME_HISTORY_KEY
+    if not f.get("firstError"):
+        out["historyKey"] = FIRSTTIME_HISTORY_KEY
     return out
 
 
@@ -1982,7 +1993,13 @@ def facts_firsttime(decided, tasks, aar, now):
         counts[names.get(d.get("outcome"), "other")] += 1
     counts["total"] = len(rows)
     counts["control"] = len(seen)
-    counts["first"] = first_time_tally(decided, aar, cut)
+    # Its own try (review of PR 1062): a fault in the first-time figure, which is only shown, must
+    # never grey the line or move its colour. It is said on the line and on stderr, never swallowed.
+    try:
+        counts["first"] = first_time_tally(decided, aar, cut)
+    except Exception as exc:  # noqa: BLE001
+        counts["firstError"] = str(exc)[:160] or exc.__class__.__name__
+        print("ai_team_health: first-time figure could not be read: %s" % counts["firstError"], file=sys.stderr)
     return counts
 
 

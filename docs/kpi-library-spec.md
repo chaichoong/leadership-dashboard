@@ -157,10 +157,13 @@ Can it keep going?
     whose FIRST verdict in the window was Approved as-is with no words asking for a change and that
     were never sent back later (`scripts/first_time_approval.py`). Why: Approval Outcome holds one
     verdict that every press overwrites, so a card sent back twice and then approved counted as
-    approved, and the line read 93% while the first-time rate was 74% (18 Nov to 2 Dec 2026,
-    392 of 422 final verdicts against 309 of 418 first verdicts). The history comes from Feedback History (Kevin's words at each press; a bare press leaves
-    none) and the FEEDBACK ANSWERED receipts in Notes; the record comments hold one line per press and
-    gave 73% (301 of 410) on the same fortnight, so the field rebuild is within a point. The old figure stays
+    approved, and the line read 93% while the first-time rate was 73% (18 Nov to 2 Dec 2026,
+    392 of 422 final verdicts against 307 of 418 first verdicts). The history comes from Feedback
+    History (Kevin's words at each press; a bare press leaves none; words with no stored verdict
+    beside them count as a correction) and the FEEDBACK ANSWERED receipts in Notes, stamped in London
+    time. Production reads the fields only; the record comments hold one line per press and gave 73%
+    (301 of 410) on the same fortnight, so the field rebuild is within a point. The fields cannot see
+    a bare approval later sent back, or a verdict taken back with Undo. The old figure stays
     beside it as "final verdict approved" and still sets the colour, the light and the trust gates
     until Kevin moves them. The new figure keeps its own day history (`firsttimeFirst`), so it is
     never trended against the old one.

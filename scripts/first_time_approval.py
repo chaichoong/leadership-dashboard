@@ -16,15 +16,25 @@ WHERE THE HISTORY OF VERDICTS LIVES (read 2 Dec 2026, not assumed)
   edits. ...", "Changes requested. <words>", "Rejected. Reason: <words>". The same comments carry
   the non-verdicts: "Knocked back by Kevin until ..." (a snooze), "Kevin did his step. Proof: ..."
   and "Kevin can't do his step. Why: ..." (a Your step card, not a verdict on the work), and
-  "Kevin took back his answer with Undo." (the verdict before it never happened).
+  two kinds of Undo: "Undone by Kevin within five seconds. Back in the approval queue, not
+  decided." takes back a VERDICT (apvUndo), and "Kevin took back his answer with Undo." takes
+  back a done-your-step or can't-do answer (the step Undo), never a verdict.
 - Feedback History is NOT one stamp per press. The page stamps it only when Kevin typed words (a
   bare Approve writes nothing there), and the stamp carries his words, never the verdict's name.
   It also holds knock-backs ("Knocked back to <date>") and Your step lines, and the dispatcher
   archives Approval Feedback into it at the next submit (scripts/agent-dispatch.py
   feedback_archived skips a block already there). So the fields alone can say THAT he wrote
   something, and a FEEDBACK ANSWERED (round N) receipt in Notes says a send-back was answered,
-  but not every verdict. events_from_fields() rebuilds what it can from them; it is the fallback
-  for a task whose comments cannot be read, and it says so.
+  but not every verdict.
+
+WHICH READER RUNS WHERE
+-----------------------
+PRODUCTION READS THE FIELDS. The panel (scripts/ai_team_health.py, every ten minutes) calls
+events_from_fields() only: reading every card's comments each pass would be hundreds of extra
+requests. The fields cannot see two things: a bare approval later sent back (a bare press stamps
+nothing), and a verdict taken back with Undo (the Undo leaves its note in Feedback History). On
+18 Nov to 2 Dec 2026 that cost about 1 point against the comments. events_from_comments() is for
+the exact hand count only (the evidence read), never the ten-minute pass.
 
 THE RULE (first_time())
 -----------------------
@@ -33,12 +43,18 @@ approval with no words asking for a change, and that were not sent back later in
 - A verdict is Approved as-is, Approved with minor edits, Changes requested or Rejected.
 - A snooze, "Done, here is the proof" and "I can't do this step" are not verdicts: they are left
   out. A task with nothing but those is not counted at all.
-- An Undo removes the newest verdict before it.
+- A verdict Undo removes the newest verdict before it. A step Undo removes the newest
+  done-your-step or can't-do before it, never a verdict.
 - The first verdict decides the window: a task is counted when its first verdict falls in
   [start, end). A task first decided before the window is never counted, however late its last
   verdict, so a long-running job is counted once, in the window it was first judged.
 - Approved first time = the first verdict is Approved as-is, its note asks for no change
   (asks_for_change), and no later verdict on the task is anything but another such approval.
+- On the fields, words in Feedback History with no stored verdict beside them (NOTED) are a
+  CORRECTION, whatever they say: Changes requested and Rejected always carry words and a bare
+  approval never stamps, so an unmatched note is far more likely a send-back (recNI6hp2o0TNjpWZ and
+  reciu5nkLoXol0GHi were counted approved first time before this). asks_for_change is read only on
+  a note matched to a stored Approved as-is verdict.
 - Approved with minor edits is a correction: Kevin changed the work before it went (the
   dispatcher applies his edit, EDITS_APPLIED_MARK). Changes requested is a correction. An
   approval whose note asks for a change is a correction. Rejected is its own count.
@@ -49,6 +65,9 @@ Pure functions only: no reads, no clock. Tests drive them with invented data
 """
 import re
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+LONDON = ZoneInfo("Europe/London")
 
 APPROVED = "approved"
 MINOR = "minor"
@@ -57,7 +76,8 @@ REJECTED = "rejected"
 SNOOZE = "snooze"
 PROOF = "proof"
 CANT = "cant"
-UNDO = "undo"
+UNDO = "undo"            # a verdict taken back (apvUndo)
+STEP_UNDO = "step_undo"  # a done-your-step or can't-do taken back, never a verdict
 NOTED = "noted"          # fields only: Kevin wrote words at a press, the verdict's name not recorded
 VERDICTS = (APPROVED, MINOR, CHANGES, REJECTED, NOTED)
 
@@ -71,7 +91,8 @@ COMMENT_KINDS = (
     (re.compile(r"^Knocked back by Kevin\b", re.I), SNOOZE),
     (re.compile(r"^Kevin did his step\.", re.I), PROOF),
     (re.compile(r"^Kevin can'?t do his step\.", re.I), CANT),
-    (re.compile(r"^Kevin took back his answer with Undo\b", re.I), UNDO),
+    (re.compile(r"^Undone by Kevin within five seconds\b", re.I), UNDO),
+    (re.compile(r"^Kevin took back his answer with Undo\b", re.I), STEP_UNDO),
 )
 APPROVAL_NOTE_RE = re.compile(r"\bNote:\s*(?P<note>.*)$", re.S)
 STANDING_RULE_RE = re.compile(r"\s*Kept as a standing rule for [^.]*\.\s*$")
@@ -167,7 +188,9 @@ def _receipt_times(notes):
             t = datetime.strptime("%s %s" % (m.group(1), m.group(2) or "00:00"), "%d %b %Y %H:%M")
         except ValueError:
             continue
-        out.append(t.replace(tzinfo=timezone.utc))
+        # The dispatcher stamps London time; Feedback History is UTC. Convert before comparing,
+        # or a summer receipt reads an hour late and lands after the verdict it answered.
+        out.append(t.replace(tzinfo=LONDON).astimezone(timezone.utc))
     return sorted(out)
 
 
@@ -181,8 +204,8 @@ def events_from_fields(fields, outcome_names=None):
     - The stored Approval Outcome at Approved At is the last verdict, its words the block in the
       same minute or the live Approval Feedback. A bare press leaves no block, so a bare approval
       before the last one is invisible here; the comments see it.
-    Stamps are compared as written. The page stamps UTC and the dispatcher London time, which is
-    the same clock from late October to late March."""
+    The page stamps Feedback History in UTC; the dispatcher stamps receipts in London time, which
+    _receipt_times converts to UTC."""
     f = fields or {}
     names = outcome_names or {"Approved as-is": APPROVED, "Approved with minor edits": MINOR,
                               "Changes requested": CHANGES, "Rejected": REJECTED}
@@ -229,22 +252,29 @@ def events_from_fields(fields, outcome_names=None):
 
 
 def verdicts_of(events):
-    """The verdicts left after Undo, oldest first. Snoozes and Your step lines are dropped."""
+    """The verdicts left after Undo, oldest first. Snoozes and Your step lines are dropped.
+    A verdict Undo removes the newest verdict; a step Undo removes the newest step line only."""
     kept = []
     for e in sorted(events or (), key=lambda e: e["at"]):
         if e["kind"] == UNDO:
-            if kept:
-                kept.pop()
-            continue
-        if e["kind"] in VERDICTS:
+            for i in range(len(kept) - 1, -1, -1):
+                if kept[i]["kind"] in VERDICTS:
+                    del kept[i]
+                    break
+        elif e["kind"] == STEP_UNDO:
+            for i in range(len(kept) - 1, -1, -1):
+                if kept[i]["kind"] in (PROOF, CANT):
+                    del kept[i]
+                    break
+        elif e["kind"] in VERDICTS or e["kind"] in (PROOF, CANT):
             kept.append(e)
-    return kept
+    return [e for e in kept if e["kind"] in VERDICTS]
 
 
 def clean_approval(e):
-    """An approval with no words asking for a change. A NOTED block (fields only) is an approval
-    unless its words ask for a change: its verdict's name was not recorded."""
-    return e["kind"] in (APPROVED, NOTED) and not asks_for_change(e.get("note"))
+    """An Approved as-is verdict with no words asking for a change. A NOTED block (fields only,
+    words with no stored verdict beside them) is never one: it is read as a correction."""
+    return e["kind"] == APPROVED and not asks_for_change(e.get("note"))
 
 
 def first_time(events, start, end):
