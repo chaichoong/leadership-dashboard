@@ -2133,7 +2133,12 @@ def ask_kevin_no_learnings(day, card, where, path=None, receipt=None, mark=None,
     # him on the next sync that the clip is back, and the next run would ask the same question again.
     if receipt and os.path.exists(receipt):
         os.replace(receipt, receipt + ".asked-" + now.strftime("%Y%m%d-%H%M%S"))
-    mark(day, redo_not_queued={"for": (card or {}).get("synced"),
+    # `askedKevin` is what stops the nightly loop (round 2 of this PR, the second reviewer). The day stays
+    # sent back with verdict "changes", so queue_sent_back would re-queue it within the hour through
+    # redo_day, which clears redo_not_queued, re-renders the day that night and asks again. Keyed on the
+    # card's own `synced` exactly as redo_blocked is, so the moment Kevin answers (a new sync, a new verdict
+    # or a different note) the key stops matching and the day is queued again on his answer.
+    mark(day, redo_not_queued={"for": (card or {}).get("synced"), "askedKevin": True,
                                "at": now.isoformat(timespec="seconds"), "why": why[:400]},
          redo_blocked=None)
     print("redo: episode %d: no Learnings section exists in the recording; asked Kevin instead of the fixer lane" % day)
@@ -2727,6 +2732,14 @@ def queue_sent_back(state=None, ledger=None, root=None, redo_file=None, episodes
         blocked = e.get("redo_blocked") or {}
         if blocked.get("for") == e.get("synced") and blocked.get("code") and blocked["code"] == code:
             return wait(day, "blocked for the fixer lane (TOOL %s) until the clip finder changes" % CLIP_FINDER)
+        # A QUESTION ASKED IS NOT WORK OWED (findings 826 and 1509, round 2 of this PR). An episode with no
+        # Learnings section anywhere was taken off the fixer lane and asked of Kevin instead, and nothing here
+        # read that: the day is still sent back, so the next hourly run re-queued it, the redo cleared the
+        # question, the night re-rendered it and it failed in the same way again. It waits on his answer, which
+        # moves `synced` and ends this wait by itself.
+        asked = e.get("redo_not_queued") or {}
+        if asked.get("askedKevin") and asked.get("for") == e.get("synced"):
+            return wait(day, "asked Kevin: %s" % " ".join(str(asked.get("why") or "no Learnings section exists in the recording").split())[:200])
         no_clip = ("Looked in the render ledger for the clips of day %d (its episode, its summary and anything recorded for it) to "
                    "re-render the episode Kevin sent back, and found none." % day)
         if not mine and blocked.get("for") == e.get("synced") and blocked.get("why") == no_clip:

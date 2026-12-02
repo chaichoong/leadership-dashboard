@@ -113,3 +113,59 @@ print(json.dumps({"left": sorted(os.listdir(${JSON.stringify(box)})), "marked": 
     expect(out.marked).toEqual(['2212']);
   });
 });
+
+// A QUESTION ASKED IS NOT WORK OWED (round 2 of PR #1056, found by the second reviewer).
+//
+// The first version of this fix took the day off the fixer lane and asked Kevin, and stopped there. The day
+// is still sent back with verdict "changes", and queue_sent_back reads exactly that: within the hour it would
+// re-queue the day through redo_day, whose `mark(... redo_not_queued=None)` cleared the question, the night
+// re-rendered the episode, the rebuild failed in the same way and it asked again. The stuck wall became a
+// nightly loop, which is worse, and the cases above could not see it because they inject `mark` and never go
+// through queue_sent_back. These drive the real queue_sent_back with every door injected: no clips are
+// rendered, no card is read over the network and nothing is published.
+describe('the day waits on Kevin rather than being re-queued every hour', () => {
+  const CARD = { verdict: 'changes', synced: '2026-11-26T09:30:00', task: 'recFixture0000001',
+                 feedback: 'Please put the Learnings from my diary section back in.' };
+
+  function sweep(extra) {
+    const box = mkdtempSync(join(tmpdir(), 'ce-queue-'));
+    return JSON.parse(py(`import json, render
+state = {"2212": json.loads(${JSON.stringify(JSON.stringify({ ...CARD, ...extra }))})}
+marked = {}
+def mark(day, **kw): marked.setdefault(str(day), {}).update(kw)
+def live(task): return "Changes requested", ${JSON.stringify(CARD.feedback)}
+ran = []
+def noop(day, *a, **k): ran.append(day)          # redo_day never really renders in a test
+render.redo_day = noop
+out = render.queue_sent_back(state=state, ledger={}, root=${JSON.stringify(box)},
+                             redo_file=${JSON.stringify(join(box, 'none.txt'))}, episodes={}, live=live,
+                             run=lambda *a, **k: None, mark=mark, running=False, last_night=None,
+                             code="fixturecode", reach=lambda led: set())
+print(json.dumps({"out": {k: {str(d): v for d, v in out[k].items()} if isinstance(out[k], dict) else out[k]
+                          for k in out}, "marked": marked, "ran": ran}))`));
+  }
+
+  it('an asked question holds the day: not queued, not re-rendered, not asked twice', () => {
+    const r = sweep({ redo_not_queued: { for: CARD.synced, askedKevin: true,
+                                         why: 'episode 2212 has no Learnings from my diary section to cut' } });
+    expect(r.out.queued).toEqual([]);
+    expect(r.out.waiting['2212']).toMatch(/^asked Kevin: episode 2212 has no Learnings/);
+    expect(r.marked).toEqual({});            // the question is left exactly as it was written
+  });
+
+  // The two controls: the wait must be keyed on the CARD, and on the question, not on the field. Each is
+  // asserted by the absence of the "asked Kevin" wait, because what happens after that check is the ordinary
+  // sent-back path and is covered by the content-engine's own tests, not by this one.
+  it('Kevin\'s answer ends the wait: a question stamped against an older card does not hold the day', () => {
+    // His answer moves `synced`, so the key stops matching, exactly as redo_blocked's does.
+    const r = sweep({ redo_not_queued: { for: '2026-11-20T08:00:00', askedKevin: true, why: 'older card' } });
+    expect(String(r.out.waiting['2212'] || '')).not.toMatch(/asked Kevin/);
+  });
+
+  it('an ordinary redo_not_queued note, with no question in it, still does not hold the day', () => {
+    // Every other writer of redo_not_queued records something it COULD not do, which must be retried. Only
+    // `askedKevin` means "waiting on him", so the flag is read and not the field's presence.
+    const r = sweep({ redo_not_queued: { for: CARD.synced, why: 'the card could not be read' } });
+    expect(String(r.out.waiting['2212'] || '')).not.toMatch(/asked Kevin/);
+  });
+});

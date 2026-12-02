@@ -177,7 +177,7 @@ def sender_identity(row):
 def chat_context(conn, session_pk, upto_ts):
     rows = conn.execute(
         """
-        SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date,
+        SELECT m.ZTEXT AS text, m.ZISFROMME AS from_me, m.ZMESSAGEDATE AS date, m.ZMESSAGETYPE AS msg_type,
                gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,
                s.ZCONTACTJID AS chat_jid, s.ZPARTNERNAME AS chat_name
         FROM ZWAMESSAGE m
@@ -190,14 +190,20 @@ def chat_context(conn, session_pk, upto_ts):
     ).fetchall()
     out = []
     for r in reversed(rows):
-        if not r["text"]:
-            continue
         if r["from_me"]:
             who = "kevin"
         else:
             jid, name = sender_identity(r)
             who = name or jid
-        out.append({"from": who, "at": apple_ts_to_iso(r["date"]), "text": r["text"][:500]})
+        row = {"from": who, "at": apple_ts_to_iso(r["date"]), "text": (r["text"] or "")[:500]}
+        # A PHOTO IS CONTEXT TOO (finding 20261119-agent-dispatch-1367, round 2 of this PR). This query was
+        # copied from the old lookup and kept its `if not r["text"]: continue`, so the context around a
+        # candidate lost every photo, voice note and video in it, which is exactly the fault the lookup was
+        # fixed for. A textless row now says what kind it is instead of vanishing. No media path here: the
+        # context is for reading the thread, and the lookup is the door to the file itself.
+        if not row["text"]:
+            row["kind"] = "no text (message type %s)" % (r["msg_type"] if "msg_type" in r.keys() else "unknown")
+        out.append(row)
     return out
 
 
@@ -653,9 +659,17 @@ def lookup(who, days=60, limit=LOOKUP_DEFAULT_MESSAGES, task=None):
         if len(rows) >= limit:
             chat["truncated"] = True
             chat["readBackTo"] = apple_ts_to_iso(rows[-1]["date"])
+            # --days always counts back from NOW, so "ask again with --days from that date back" could never
+            # reach the older messages (round 2 of this PR, the second reviewer). A bigger --limit is the only
+            # route, and a window wider than the ceiling can hold is said plainly rather than hinted at.
             chat["truncatedNote"] = (f"the newest {limit} messages only, back to {chat['readBackTo'][:10]}, not the "
-                                     f"whole {days} days: ask again with --days from that date back, or a higher "
-                                     f"--limit (at most {LOOKUP_MAX_MESSAGES})")
+                                     f"whole {days} days. --days counts back from today, so asking for a shorter "
+                                     f"window cannot reach anything older: ask again with a higher --limit (at most "
+                                     f"{LOOKUP_MAX_MESSAGES})"
+                                     + ("" if limit < LOOKUP_MAX_MESSAGES else
+                                        f". The ceiling of {LOOKUP_MAX_MESSAGES} is already in use, so this chat "
+                                        f"cannot be read to the end of {days} days in one answer: say so rather "
+                                        f"than reporting what came back as the whole of it"))
         out.append(chat)
     answer = {"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
               "note": "read-only; nothing was sent, drafted or marked"}

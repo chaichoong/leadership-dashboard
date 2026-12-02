@@ -19,8 +19,17 @@ const EMPTY_SITES = (() => {
 // EVERY XERO HOST IS ONE SITE (finding 20261129-agent-dispatch-1496, round 3 of 20261005-agent-dispatch-750).
 // The Xero entry listed its app hosts by name, twice, and was one short both times: on 29 Nov 2026 the robot
 // was signed in to Xero and `read --url https://refund.xero.com/charities` was still refused "not on the
-// allowlist", so task recW01dJGmEpNmdpZ had no door for a third spell. The entry now covers xero.com, which
-// hostAllowed matches by sub-domain, so a host nobody has listed yet is covered.
+// allowlist", so task recW01dJGmEpNmdpZ had no door for a third spell.
+//
+// THE ENTRY DOES NOT COVER xero.com, AND THIS HEADER USED TO SAY IT DID (round 2 of PR #1056, the second
+// reviewer). refund.xero.com is listed BY NAME, as the other four are. Round 2 of finding 750 decided the
+// apex is not listed and pinned that in tests/agent-browser-login-sites.js, and a fixer that flipped a guard
+// to make its own change pass would be doing the thing the gate's protected paths exist to stop. So a named
+// list is still one host short by design, and what this PR fixes is the CONSEQUENCE of that: an unlisted host
+// under a site the robot is already signed in to is refused WITH the one-line change that would add it
+// (nearMissRefusal), instead of a bare "not on the allowlist" the task side could not tell from a site the
+// robot has no business on. Whether a whole domain should be listed at once is Kevin's call, filed as
+// finding 20261201-queue-fixer-1512, not the fixer's to make.
 // No browser is launched and no network door is opened: hostAllowed is read out of the module.
 
 function refusal(url) {
@@ -88,5 +97,60 @@ describe('the Xero entry lists the host this finding was filed on', () => {
                     'https://notxero.com/',
                     'https://fixture-xero.test/',
                     'https://go.xero.com.evil.example/Settings'])).toEqual([false, false, false, false]);
+  });
+});
+
+// TWO READERS OF ONE LIST MUST GIVE ONE ANSWER (round 2 of PR #1056, found by the second reviewer).
+//
+// agent-dispatch.py decides whether a blocked host is reachable with site_reachable, and when nothing matched
+// by name it fell back to signin_site_for, which matches the shared REGISTRABLE DOMAIN. That fallback exists
+// so a SIGN-IN NEEDED line naming www.pingen.com resolves to the app.pingen.com entry: it names the DOOR, it
+// does not say the robot may open the host. Used for reachability it made the two readers of one list
+// disagree — apps.xero.com read as reachable in agent-dispatch.py while agent-browser.js refused every visit
+// to it — so no SITE wall was raised on it and one raised by hand could be cleared again as "on the robot's
+// list". That is a wall with no door, the family this finding belongs to.
+//
+// Back-tested by putting the fallback back, which fails the first case below.
+describe('agent-dispatch.py and the browser agree on which hosts are reachable', () => {
+  const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
+
+  function reachable(hosts) {
+    const code = `
+import json, importlib.util, sys
+spec = importlib.util.spec_from_file_location("ad", ${JSON.stringify(DISPATCH)})
+ad = importlib.util.module_from_spec(spec)
+sys.modules["ad"] = ad
+spec.loader.exec_module(ad)
+sites = ad.load_login_sites()
+print(json.dumps({h: bool(ad.site_reachable(h, sites)) for h in ${JSON.stringify(hosts)}}))
+`;
+    const out = execFileSync('python3', ['-c', code], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 120000, env: { ...process.env, AGENT_BROWSER_SITES_FILE: EMPTY_SITES } });
+    return JSON.parse(out.trim().split('\n').pop());
+  }
+
+  it('an unlisted SIBLING sub-domain is NOT reachable, so its wall is a SITE wall with a door', () => {
+    const r = reachable(['apps.xero.com', 'xero.com', 'refund.xero.com', 'go.xero.com', 'login.xero.com']);
+    // The harm this fixes: the browser refuses apps.xero.com, so a SITE wall on it is the honest wall and
+    // must be recordable and not clearable as "on the robot's list".
+    expect(r['apps.xero.com']).toBe(false);
+    // The fallback still does the job it was written for. `xero.com` and `topcashback.co.uk` are the sites'
+    // OWN registrable domains, so a wall an agent writes loosely against either NAMES that site, and its
+    // wall is a SIGN-IN, not a SITE. That is a different question from whether a URL on that exact host can
+    // be opened, and narrowing it would have turned every loosely-written sign-in wall into a SITE wall for
+    // Kevin: tests/agent-dispatch-blockers.test.js pins exactly that, with TopCashback's bare domain.
+    expect(r['xero.com']).toBe(true);
+    // And the hosts listed by name stay reachable: the fix narrows nothing it should not.
+    expect(r['refund.xero.com']).toBe(true);
+    expect(r['go.xero.com']).toBe(true);
+    expect(r['login.xero.com']).toBe(true);
+  });
+
+  it('every host the browser allows under Xero, this file calls reachable', () => {
+    const hosts = ['login.xero.com', 'go.xero.com', 'my.xero.com', 'central.xero.com',
+                   'reporting.xero.com', 'refund.xero.com'];
+    const browser = allowed(hosts.map(h => `https://${h}/`));
+    const python = reachable(hosts);
+    expect(hosts.map(h => python[h])).toEqual(browser);
   });
 });

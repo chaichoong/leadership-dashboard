@@ -111,3 +111,42 @@ describe('WhatsApp lookup returns media messages', () => {
     expect(r.chats[0].truncatedNote).toBeUndefined();
   });
 });
+
+// THE SAME BUG WAS IN chat_context TOO (round 2 of PR #1056, found by the second reviewer). That query was
+// copied from the old lookup and kept its `if not r["text"]: continue`, so the ten messages of context around
+// a candidate dropped every photo, voice note and video in them — the very fault the lookup was fixed for,
+// one function away. Driven through the real chat_context against the same throwaway database.
+describe('the context around a candidate keeps its media messages', () => {
+  function context(dbPath) {
+    const code = `
+import json, sqlite3, sys
+sys.path.insert(0, ${JSON.stringify(path.join(root, 'scripts'))})
+import importlib.util
+spec = importlib.util.spec_from_file_location("ws", ${JSON.stringify(SCRIPT)})
+ws = importlib.util.module_from_spec(spec); spec.loader.exec_module(ws)
+conn = sqlite3.connect(${JSON.stringify(dbPath)})
+conn.row_factory = sqlite3.Row
+print(json.dumps(ws.chat_context(conn, 1, 10 ** 12)))
+`;
+    return JSON.parse(execFileSync('python3', ['-c', code], { encoding: 'utf8', timeout: 60000 })
+      .trim().split('\n').pop());
+  }
+
+  // Two of the fixture rows share a timestamp, so nothing here depends on the order between them.
+  it('lists the photo and the video as messages, with their kind, instead of dropping them', () => {
+    const rows = context(db(SESSIONS, MESSAGES, MEDIA));
+    expect(rows).toHaveLength(4);                       // all four, not the two that carry text
+    expect(rows.map(r => r.text).sort()).toEqual(['', '', 'Thanks, I will send someone', 'The gutter is leaking again']);
+    const kinds = rows.filter(r => r.kind).map(r => r.kind).sort();
+    expect(kinds).toEqual(['no text (message type 1)', 'no text (message type 2)']);
+    for (const r of rows) expect(Boolean(r.kind)).toBe(r.text === '');
+  });
+
+  it('a text message reads exactly as it did before, with no kind on it', () => {
+    const rows = context(db(SESSIONS, MESSAGES, MEDIA));
+    const theirs = rows.find(r => r.text === 'The gutter is leaking again');
+    expect(theirs).toEqual({ from: 'Jordan Fixture', at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+                             text: 'The gutter is leaking again' });
+    expect(rows.find(r => r.text === 'Thanks, I will send someone').from).toBe('kevin');
+  });
+});

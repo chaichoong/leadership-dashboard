@@ -493,8 +493,7 @@ print(json.dumps({"who": a[a.index("--who") + 1], "args": a[2:], "serving": os.e
     expect(res.who).toBe('Pat Example');
     // 300 is whatsapp-sweep.py's LOOKUP_DEFAULT_MESSAGES, raised from 40 on 1 Dec 2026 (finding
     // 20261119-agent-dispatch-1367: a newest-40 cap turned a 90-day window into 9 days of one busy chat).
-    // A request queued before that change carries limit 40 and no longer matches a new call, so it is
-    // asked once more rather than answered from the old read, which is the safe direction.
+    // The refused lookup records the limit it was asked for, so this path carries it through.
     expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60', '--limit', '300']);
     expect(res.serving).toBe('1');          // the refusal of the post-run's own read is final, never re-queued
     expect(res.claudecode).toBe(false);
@@ -519,6 +518,31 @@ print(json.dumps({"who": a[a.index("--who") + 1], "args": a[2:], "serving": os.e
     const next = agentLookup('Pat Example');   // the next run sees the failure and asks again, not "nobody said anything"
     expect(next.status).toBe(3);
     expect(next.stdout).toMatch(/attempt 2 of 3.*printed no JSON/);
+  });
+
+  // ONE PLACE WRITES THE CAP (finding 20261119-agent-dispatch-1367, round 2 of PR #1056, the second
+  // reviewer). This reader held `req.get("limit") or 40`, so a request that named NO limit was given the
+  // newest-40 cap the lookup had just been fixed to remove: a 90-day window came back as 9 days of one busy
+  // chat, through the post-run, after the fix. Such a request now passes NO --limit and takes the lookup's
+  // own default, so the number lives in whatsapp-sweep.py (LOOKUP_DEFAULT_MESSAGES) and nowhere else.
+  // Back-tested by putting `or 40` back, which fails the first case below with --limit 40.
+  it('a request that names no limit gets the lookup\'s own default, never a cap of this reader\'s', () => {
+    withStub();
+    request('pat-nolimit', 'Pat Example');          // {who, days: 60} and no limit, as the helper writes it
+    expect(postrun().status).toBe(0);
+    const res = JSON.parse(readFileSync(join(wa, 'results', 'pat-nolimit.json'), 'utf8'));
+    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60']);
+    expect(res.args).not.toContain('40');
+  });
+
+  it('a request that names its own limit still gets it', () => {
+    withStub();
+    mkdirSync(join(wa, 'requests'), { recursive: true });
+    writeFileSync(join(wa, 'requests', 'pat-capped.json'),
+      JSON.stringify({ who: 'Pat Example', days: 90, limit: 500, task: TASK }));
+    expect(postrun().status).toBe(0);
+    const res = JSON.parse(readFileSync(join(wa, 'results', 'pat-capped.json'), 'utf8'));
+    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '90', '--limit', '500']);
   });
 
   it('reads at most five a run, and leaves the rest for the next slot', () => {

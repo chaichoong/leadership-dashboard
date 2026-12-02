@@ -164,9 +164,17 @@ for n in names:
             with open(os.path.join(reqs, n)) as fh: loaded = json.load(fh)
             if not isinstance(loaded, dict): raise ValueError("not a JSON object")
             req = loaded
-            who, days, limit = str(req["who"]).strip(), str(int(req.get("days") or 60)), str(int(req.get("limit") or 40))
-            r = subprocess.run([sys.executable, sweep, "lookup", "--who", who, "--days", days, "--limit", limit],
-                               capture_output=True, text=True, timeout=60, env=env)
+            # THE OLD CAP LIVED ON HERE (finding 20261119-agent-dispatch-1367, round 2 of this PR). The
+            # lookup raised its own default from 40 to 300 because a newest-40 cap turned a 90-day window
+            # into 9 days of one busy chat, but this reader still forced 40 on any request that named no
+            # limit, so every answer that came back through the post-run had the fault the lookup was fixed
+            # for. A request that names no limit now passes no --limit at all and takes the lookup's own
+            # default, so there is only ONE place that number is written.
+            who, days = str(req["who"]).strip(), str(int(req.get("days") or 60))
+            argv = [sys.executable, sweep, "lookup", "--who", who, "--days", days]
+            if req.get("limit"):
+                argv += ["--limit", str(int(req["limit"]))]
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env)
             try: out = json.loads(r.stdout)
             except ValueError: out = {"error": "the lookup outside claude printed no JSON (rc=%s)" % r.returncode, "stderr": r.stderr[-500:]}
         except Exception as ex:                               # noqa: BLE001

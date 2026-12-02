@@ -13017,7 +13017,23 @@ def site_reachable(host, sites):
             if (host == d or host.endswith("." + d)) and len(d) > len(matched):
                 best, matched = h, d
     if not best:
-        best = signin_site_for("", "https://" + host + "/", sites) or ""
+        # A SIBLING SUB-DOMAIN IS NOT THE SITE (finding 20261129-agent-dispatch-1496, round 2 of this PR,
+        # found by the second reviewer). signin_site_for falls back to the shared registrable domain, which is
+        # right when an agent NAMES a site loosely: a wall written against `topcashback.co.uk` means the
+        # `www.topcashback.co.uk` entry, and refusing a SITE wall there (it is a SIGN-IN) is correct. It is
+        # wrong for a host the browser will not open. agent-browser.js hostAllowed() allows a host only when
+        # it is listed by name or sits under a listed host, so `apps.xero.com` is refused there while this
+        # fallback read it as covered HERE: no SITE wall could be recorded on it, and one recorded by hand
+        # could be cleared again as "on the robot's list". That is a wall with no door, which is the family
+        # this finding belongs to. So the fallback holds only for the registrable domain itself (or a parent
+        # of a listed host); a sibling sub-domain nobody has listed is NOT reachable, and its SITE wall stands
+        # with Kevin's "Add a new site" as the door, while the browser's own nearMissRefusal names the entry
+        # to add it to. Whether a whole domain should be listed at once is Kevin's call, filed as finding
+        # 20261201-queue-fixer-1512; it is not the fixer's to make.
+        owner = signin_site_for("", "https://" + host + "/", sites) or ""
+        named_the_site = bool(owner) and (
+            host == signin_domain(owner) or any(d.endswith("." + host) for d in entry_hosts(owner, sites.get(owner) or {})))
+        best = owner if named_the_site else ""
     v = sites.get(best) or {}
     # A site whose sign-ins live on separate profiles (Utilita's flats) has no
     # top-level page by design, and "Add a new site" treats it as covered, so
