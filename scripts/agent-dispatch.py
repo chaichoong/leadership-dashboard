@@ -106,6 +106,7 @@ from agent_email_format import (  # noqa: E402
     strip_track_record,
     validate_submission as validate_email_submission,
     validate_submission_any as validate_any_submission,
+    parse_post_output,
     PERSONAL_SENDER,
     REDIRECT_BODY,
     RULE_STAMP,
@@ -7869,6 +7870,39 @@ def gmail_property_problem(parsed, name, description="", notes="", tier1=False, 
             "for his own matters away from those tasks: HMRC, solicitors, banks, his insurers and lenders")
 
 
+# 13. A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026). Since PR 1053 send-letter.py posts only the PDF on the
+# card whose file name is the DOCUMENT's, the copy Kevin could open before he approved. A POST card without that
+# copy can never be posted and would come back to him a second time, so it is refused here.
+def post_letter_problem(output, attach_paths, notes):
+    """Why a POST card cannot be posted as submitted, or ''."""
+    own = agent_own_text(output)
+    if detect_kind(own) != "post":
+        return ""
+    try:
+        doc = parse_post_output(own).get("document") or ""
+    except EmailFormatError:
+        return ""                     # the Correspondence shape check says what is wrong with it
+    base = os.path.basename(str(doc).strip())
+    if not base:
+        return ""
+    now = {os.path.basename(p): p for p in (attach_paths or [])}
+    if base not in now and base not in files_this_round(notes):
+        return (f"it is a letter to post, and the card does not carry the letter: send-letter.py posts only the PDF "
+                f"on the card named {base!r}, so without it this card could never be posted and would come back to "
+                f"Kevin a second time. Submit again with the same file attached: --attach {doc}")
+    real = os.path.realpath(os.path.expanduser(str(doc)))
+    if base in now and os.path.isfile(real):
+        with open(os.path.realpath(os.path.expanduser(now[base])), "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+        with open(real, "rb") as fh:
+            want = hashlib.sha256(fh.read()).hexdigest()
+        if got != want:
+            return (f"the file attached as {base!r} is not the DOCUMENT the letter names ({doc}): send-letter.py "
+                    "would refuse to post it because it differs from the copy Kevin approved. Attach the DOCUMENT "
+                    f"itself: --attach {doc}")
+    return ""
+
+
 def cmd_submit_group(args):
     """`submit`, with --siblings: a property group submitted once on its lead."""
     siblings = [i.strip() for i in (getattr(args, "siblings", None) or "").split(",") if i.strip()]
@@ -8237,6 +8271,10 @@ def cmd_submit(args):
     problem = document_action_problem(output, args.type, tf_early.get(AF["notes"]), attach_names)
     if problem:
         sys.exit(f"ERROR: refusing to submit {args.task} — {problem}")
+    # A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026; rule 13 above).
+    problem = post_letter_problem(output, getattr(args, "attach", None) or [], tf_early.get(AF["notes"]))
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
 
     # THE PICTURE GATE (Kevin, 9 Sep 2026): an Operations Director post card without an openable picture link is refused.
     odp = od_picture_problem(tf_early.get(AF["name"], "") or "", output)
