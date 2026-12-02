@@ -37,12 +37,32 @@ const outer = framePort => `<!doctype html><html><body><h1>Council self service<
 <iframe id="fillform-frame-1" src="http://127.0.0.1:${framePort}/frame"></iframe>
 <iframe id="other-frame" src="http://localhost:${framePort}/frame"></iframe></body></html>`;
 
+// The attack on PR 1069: a frame that passes the allowlist check, then moves to a site NOT on the list while the
+// step waits for its target (Playwright keeps one frame object across a navigation). "localhost" is that site.
+const offList = [];
+const EXTRA = {
+  '/top-hop': () => `<!doctype html><body><iframe id="f" src="http://127.0.0.1:${port}/hop"></iframe></body>`,
+  // The target is there but hidden, so every check passes at once and the action waits while the frame moves.
+  '/hop': () => `<!doctype html><body><button id="go" style="display:none">Continue</button><input id="name" disabled>
+    <script>setTimeout(() => { location = 'http://localhost:${port}/away'; }, 1500)</script></body>`,
+  '/away': () => `<!doctype html><body><button id="go" onclick="fetch('/clicked')">Continue</button>
+    <input id="name" oninput="fetch('/typed?v=' + encodeURIComponent(this.value))"></body>`,
+  '/top-secret': () => `<!doctype html><body><iframe id="f" src="http://127.0.0.1:${port}/secret"></iframe></body>`,
+  '/secret': () => `<!doctype html><body><input id="pw" type="password"><input id="cn" name="cardNumber"><input id="plain"></body>`,
+  '/top-two': () => `<!doctype html><body><iframe class="form" src="http://127.0.0.1:${port}/frame"></iframe><iframe class="form" src="http://127.0.0.1:${port}/frame"></iframe></body>`,
+  '/top-nest': () => `<!doctype html><body><iframe id="f" src="http://127.0.0.1:${port}/nest"></iframe></body>`,
+  '/nest': () => `<!doctype html><body><iframe id="inner" src="http://127.0.0.1:${port}/frame"></iframe></body>`,
+  '/top-data': () => `<!doctype html><body><iframe id="f" src="data:text/html,${encodeURIComponent('<button id=go>Continue</button>')}"></iframe></body>`,
+};
+
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/frame-next') posted.push(Object.fromEntries(u.searchParams));
+    if (u.pathname === '/clicked' || u.pathname === '/typed') offList.push(`${req.headers.host} ${u.pathname}`);
     const body = u.pathname === '/' ? outer(port) : u.pathname === '/frame' ? FORM
-      : u.pathname === '/frame-next' ? '<!doctype html><body><p>Page 2 of 4: your address</p></body>' : null;
+      : u.pathname === '/frame-next' ? '<!doctype html><body><p>Page 2 of 4: your address</p></body>'
+      : EXTRA[u.pathname] ? EXTRA[u.pathname]() : null;
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
     res.end(body || 'not found');
   });
@@ -102,7 +122,7 @@ describe('a plan step that names a frame acts inside it (real Chromium)', () => 
   it('a frame whose address is not on the allowlist is refused, and nothing is typed into it', async () => {
     const p = await fresh();
     const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'fill', frame: '#other-frame', selector: '#name', value: 'Alex Example' }] }, { quiet: true });
-    expect(r.stuck.error).toMatch(/refused: the frame #other-frame holds http:\/\/localhost:\d+\/frame, which is not on the allowlist/);
+    expect(r.stuck.error).toMatch(/refused: the frame #other-frame holds http:\/\/localhost:\d+\/frame, which is not an allowlisted web page/);
     const typed = await p.frameLocator('#other-frame').locator('#name').inputValue();
     expect(typed).toBe('');
     await p.close();
@@ -128,3 +148,56 @@ describe('a plan step that names a frame acts inside it (real Chromium)', () => 
     await p.close();
   });
 });
+
+describe('a frame step never follows its frame off the list, and every check is made on the box it acts on (attack on PR 1069)', () => {
+  const at = async path => { const p = await browser.newPage(); await p.goto(`http://127.0.0.1:${port}${path}`); return p; };
+  const moving = [
+    ['prepare: click', async p => b.runSteps(p, [{ do: 'click', frame: '#f', selector: '#go', timeout: 8000 }], false, null).then(() => null, e => String(e.message))],
+    ['handover: click', async p => (await b.runHandover(p, { why: 'x', steps: [{ do: 'click', frame: '#f', selector: '#go', timeout: 8000 }] }, { quiet: true })).stuck?.error],
+    ['handover: typing', async p => (await b.runHandover(p, { why: 'x', steps: [{ do: 'fill', frame: '#f', selector: '#name', value: 'Alex Example', timeout: 8000 }] }, { quiet: true })).stuck?.error],
+  ];
+  it.each(moving)('%s: a frame that moves to a site off the list gets nothing, and the step is stuck', async (_name, run) => {
+    const p = await at('/top-hop');
+    await p.frameLocator('#f').locator('#go').waitFor({ state: 'attached' });
+    offList.length = 0;
+    const error = await run(p);
+    await p.waitForTimeout(500);
+    expect(offList).toEqual([]);
+    expect(error).toMatch(/refused: the frame #f tried to move to http:\/\/localhost:\d+\/away, which is not on the allowlist/);
+    await p.close();
+  });
+
+  it.each([
+    ['a password box', { selector: '#pw', value: 'abc' }, /is a password field/],
+    ['a box named as a card', { selector: '#cn', value: '1' }, /looks like a credential or payment field/],
+    ['a card number typed into a plain box', { selector: '#plain', value: '4111 1111 1111 1111' }, /looks like a secret \(a card number\)/],
+  ])('refuses %s inside a frame, and types nothing', async (_name, step, why) => {
+    const p = await at('/top-secret');
+    await p.frameLocator('#f').locator('#plain').waitFor({ state: 'attached' });
+    const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'fill', frame: '#f', ...step }] }, { quiet: true });
+    expect(r.stuck.error).toMatch(why);
+    expect(await p.frameLocator('#f').locator(step.selector).inputValue()).toBe('');
+    await p.close();
+  });
+
+  it('refuses a frame selector that matches two frames', async () => {
+    const p = await at('/top-two');
+    const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'click', frame: 'iframe.form', selector: '#next' }] }, { quiet: true });
+    expect(r.stuck.error).toMatch(/matches 2 frames/);
+    await p.close();
+  });
+
+  it('never enters a frame inside a frame, nor a frame with no web address (data:)', async () => {
+    const p = await at('/top-nest');
+    const nested = await b.runSteps(p, [{ do: 'click', frame: '#f iframe', selector: '#next', timeout: 3000 }], false, null).then(() => 'ran', e => String(e.message));
+    expect(nested).not.toBe('ran');
+    const reach = await b.runSteps(p, [{ do: 'click', frame: '#f', selector: 'iframe >> internal:control=enter-frame >> #next' }], false, null).then(() => 'ran', e => String(e.message));
+    expect(reach).toMatch(/may not reach into a frame by itself/);
+    await p.close();
+    const d = await at('/top-data');
+    const data = await b.runSteps(d, [{ do: 'click', frame: '#f', selector: '#go', timeout: 3000 }], false, null).then(() => 'ran', e => String(e.message));
+    expect(data).toMatch(/refused: the frame #f holds data:/);
+    await d.close();
+  });
+});
+

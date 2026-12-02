@@ -333,7 +333,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
       });
       const type = await b.runHandover(p, { why: 'x', steps: [{ ...steps[2], timeout: 2000 }] }, { quiet: true });
       expect(type.stuck).not.toBeNull();
-      expect(type.stuck.error).toMatch(/is labelled "Rent arrears", not "Direct rent payment", so it was not ticked/);
+      expect(type.stuck.error).toMatch(/is labelled "Rent arrears", not "Direct rent payment" alone, so it was not ticked/);
       expect(await p.isChecked('#f-typeOfPayment')).toBe(false);
       await p.goto(base + 'questions/two-months-arrears');
       await p.evaluate(() => {
@@ -342,7 +342,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
       });
       const arrears = await b.runHandover(p, { why: 'x', steps: [{ ...steps[4], timeout: 2000 }] }, { quiet: true });
       expect(arrears.stuck).not.toBeNull();
-      expect(arrears.stuck.error).toMatch(/is labelled "Yes", not "No", so it was not ticked/);
+      expect(arrears.stuck.error).toMatch(/is labelled "Yes", not "No" alone, so it was not ticked/);
       expect(await p.isChecked('#f-twoMonthsArrears-2')).toBe(false);
     } finally {
       await browser.close();

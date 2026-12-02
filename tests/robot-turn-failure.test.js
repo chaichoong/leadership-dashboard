@@ -79,12 +79,36 @@ describe('a plan that sends Kevin to Replace a key names a key the register list
     expect(refusal(plan({}), names)).toMatch(/does not name the key/);
     expect(refusal(plan({ key: 'ebay_secret_not_listed' }), names)).toMatch(/"ebay_secret_not_listed", which the key register does not list/);
     // Named only in a step Kevin does, not in "why": still checked.
-    expect(refusal(plan({ why: 'show the key', steps: [{ do: 'kevin', say: 'Paste it into Replace a key.', untilText: 'Done' }] }), names))
+    expect(refusal(plan({ why: 'show the key', steps: [{ do: 'kevin', say: 'Paste it into + Replace a key in the Robot sign-in app.', untilText: 'Done' }] }), names))
       .toMatch(/does not name the key/);
   });
   it('passes a plan naming a listed key, and leaves a plan with no key alone', () => {
     expect(refusal(plan({ key: 'example_api_key' }), names)).toBe('ok');
     expect(refusal({ why: 'press Pay', steps: [{ do: 'goto', url: 'https://example.test/' }] }, broken)).toBe('ok');
+  });
+  // The attack on PR 1069: the guard was tied to three bare words, so other wordings passed and a house key was refused.
+  const kevinSays = say => ({ site: 'example.test', why: 'show the new key on screen', steps: [{ do: 'goto', url: 'https://example.test/keys' },
+    { do: 'kevin', say, untilText: 'Done' }] });
+  it.each([
+    'When it shows, Replace the key in Robot sign-in.',
+    'When it shows, use replace-a-key.',
+    'When it shows, use Replace key in the Robot sign-in app.',
+    'When it shows, Replace an API key in Robot sign-in.',
+    'Paste the new key into the robot sign-in app.',
+    "Paste the key into the robot's sign-in app box.",
+  ])('fires on any wording that sends Kevin to the app with a key: %s', (words) => {
+    expect(refusal(kevinSays(words), names)).toMatch(/does not name the key/);
+    expect(refusal({ ...kevinSays(words), key: 'example_api_key' }, names)).toBe('ok');
+  });
+  it.each([
+    'Ask the tenant to replace a key for the front door.',
+    'Use the key safe and the keyboard.',
+    'Sign in to the robot sign-in app, then press Pay.',
+  ])('leaves a house key, a key safe or a sign-in alone: %s', (words) => {
+    expect(refusal(kevinSays(words), names)).toBe('ok');
+  });
+  it('a top-level "key" used for something else is not refused for that alone', () => {
+    expect(refusal({ ...kevinSays('Press Send.'), key: 'Tab' }, names)).toBe('ok');
   });
   it('an unreadable register is a refusal, never a pass', () => {
     expect(refusal(plan({ key: 'example_api_key' }), broken)).toMatch(/could not read the key register's names/);
