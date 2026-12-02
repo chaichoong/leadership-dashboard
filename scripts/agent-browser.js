@@ -2029,6 +2029,17 @@ async function runSteps(page, steps, allowSubmit, confirm) {
         break;
       }
       case 'check':
+        // "labelIs" (2 Dec 2026, findings 20261103-agent-dispatch-1176 and 20261118-agent-dispatch-1360): the radio
+        // is picked by its id and ticked only when its own label reads exactly these words, so a reordered form
+        // stops the robot. The label is read the way the guard reads a named answer (the control's own labels).
+        if (s.labelIs !== undefined) {
+          const want = String(s.labelIs).replace(/\s+/g, ' ').trim();
+          const own = await page.locator(s.selector).first().evaluate(el => Array.from(el.labels || [])
+            .map(l => String(l.innerText || l.textContent || '').replace(/\s+/g, ' ').trim()), null, { timeout: 20000 });
+          if (!want || !own.includes(want)) {
+            throw new Error(`refused: ${s.selector} is labelled "${own.join(' / ').slice(0, 80)}", not "${want}", so it was not ticked`);
+          }
+        }
         await page.check(s.selector, { timeout: 20000 });
         break;
       case 'wait':

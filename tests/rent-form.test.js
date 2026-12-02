@@ -93,8 +93,11 @@ print(json.dumps({"answers": built["answers"], "missing": built["missing"], "pla
     expect(JSON.stringify(steps)).not.toMatch(/sortCode|accountNumber|Accept and send|submit/i);
     expect(steps[steps.length - 1]).toEqual({ do: 'fill', selector: '[id="f-paymentReference"]', value: 'Sample' });
     // Each answer by its id AND its own words: a reordered form stops the robot, never ticks the wrong one.
-    expect(steps[2]).toEqual({ do: 'check', selector: 'label[for="f-typeOfPayment"]:text-matches("^Direct rent")' });
-    expect(steps[4]).toEqual({ do: 'check', selector: 'label[for="f-twoMonthsArrears-2"]:text-is("No")' });
+    // The ids proven on the live form (3 and 18 Nov 2026); the label text selectors timed out there every time
+    // (findings 20261103-agent-dispatch-1176, 20261118-agent-dispatch-1360). The words ride in "labelIs".
+    expect(steps[2]).toEqual({ do: 'check', selector: '[id="f-typeOfPayment"]', labelIs: 'Direct rent payment' });
+    expect(steps[4]).toEqual({ do: 'check', selector: '[id="f-twoMonthsArrears-2"]', labelIs: 'No' });
+    expect(JSON.stringify(steps)).not.toMatch(/label\[for=|:text-matches|:text-is/);
     expect(r.plan.site).toBe('directpayment.universal-credit.service.gov.uk');
   });
 
@@ -330,6 +333,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
       });
       const type = await b.runHandover(p, { why: 'x', steps: [{ ...steps[2], timeout: 2000 }] }, { quiet: true });
       expect(type.stuck).not.toBeNull();
+      expect(type.stuck.error).toMatch(/is labelled "Rent arrears", not "Direct rent payment", so it was not ticked/);
       expect(await p.isChecked('#f-typeOfPayment')).toBe(false);
       await p.goto(base + 'questions/two-months-arrears');
       await p.evaluate(() => {
@@ -338,6 +342,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
       });
       const arrears = await b.runHandover(p, { why: 'x', steps: [{ ...steps[4], timeout: 2000 }] }, { quiet: true });
       expect(arrears.stuck).not.toBeNull();
+      expect(arrears.stuck.error).toMatch(/is labelled "Yes", not "No", so it was not ticked/);
       expect(await p.isChecked('#f-twoMonthsArrears-2')).toBe(false);
     } finally {
       await browser.close();
