@@ -9640,7 +9640,7 @@ LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\
 
 LETTER_LINE_IN_QUOTE_RE = re.compile(r"(?:^|\n)[ \t>*`\"'-]*(DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b[^\n]*)")
 # Characters that end or fake a line somewhere: a replacement line carrying one is refused, never squashed.
-LINE_BREAK_TRICKS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " ")
+LINE_BREAK_TRICKS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
 
 
 def approved_letter_line(quote, new_iso):
