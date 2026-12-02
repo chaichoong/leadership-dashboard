@@ -8852,8 +8852,6 @@ def cmd_annotate(args):
     if stands_mark_problem(args.note):
         # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
         sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
-    if typed_stamp_problem(args.note):
-        sys.exit(f"ERROR: refusing a note on {args.task}: {typed_stamp_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
         # status line is the clock a task rests on: a typed one would rest it with nothing filed.
@@ -8892,6 +8890,9 @@ def cmd_annotate(args):
             "       SITE     the robot's list cannot reach the site     (--subject <host>)\n"
             "       TOOL     the robot's own setup is broken            (--subject <short name>)\n"
             f"       KEVIN    only Kevin may: {', '.join(KEVIN_ONLY_REASONS)}  (--subject <that word>)")
+    if typed_stamp_problem(args.note):
+        # Last, so a note that types a named mark keeps that mark's own refusal above (2 Dec 2026).
+        sys.exit(f"ERROR: refusing a note on {args.task}: {typed_stamp_problem(args.note)}.")
     t = get_task(args.task)
     existing = t.get("fields", {}).get(AF["notes"], "")
     stamp = datetime.now(LONDON).strftime("%d %b %Y")
