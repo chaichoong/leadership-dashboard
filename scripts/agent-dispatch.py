@@ -8847,6 +8847,8 @@ def cmd_annotate(args):
     if stands_mark_problem(args.note):
         # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
         sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
+    if typed_stamp_problem(args.note):
+        sys.exit(f"ERROR: refusing a note on {args.task}: {typed_stamp_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
         # status line is the clock a task rests on: a typed one would rest it with nothing filed.
@@ -10758,6 +10760,26 @@ def attached_stamp(filename, purpose, who="agent"):
 
 def superseded_stamp(filename):
     return note_line("agent-dispatch", f"{SUPERSEDED_MARK} {filename} replaced by a newer copy with the same name")
+
+
+# What a note may not type (2 Dec 2026). The approvals page reads a card's code-written banners ("Changed since
+# you approved", "Follow-up") only from the lines under the NEWEST "[... — agent-dispatch] SUBMITTED (round N)"
+# stamp, and submitted_round counts those stamps. annotate keeps line breaks, so a note holding a typed copy of
+# that line moved the round and hid a real banner from Kevin (shown on the page function in review, 2 Dec 2026),
+# and a line opening like a code-written stamp passed for one.
+TYPED_STAMP_RE = re.compile(r"^[ \t>*_]*\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-email|send-letter|send-text)\]",
+                            re.M)
+TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
+
+
+def typed_stamp_problem(*texts):
+    """Why an agent's own words may not go into Notes: they hold a line only code writes."""
+    for text in texts:
+        if TYPED_STAMP_RE.search(str(text or "")) or TYPED_ROUND_RE.search(str(text or "")):
+            return (f"it writes a dispatcher stamp or a '{SUBMITTED_MARK} (round N)' line. Only submit and the "
+                    "send scripts write those, and the approvals page reads Kevin's banners from them. Say it in "
+                    "your own words")
+    return ""
 
 
 def submitted_round(notes):
