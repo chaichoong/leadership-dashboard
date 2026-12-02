@@ -7,12 +7,13 @@ other matters. Matching by code does not find what Kevin has to repeat, so it wa
 carries no matching at all: for each agent, every note Kevin wrote in the last 30 days on a card THAT agent
 raised, his words in full, newest first.
 
-WHAT. `agent-dispatch.py queue` (never build_queue's offline callers) reads once per queue, through a
-60-minute cache, every task modified in the window whose Feedback History or Approval Feedback is not blank.
-Each note goes to the agent that raised the card (Sent For Approval By, else Team Member: task_view's agentId).
-A note on a tier-1 card (the dispatcher's own task_tier1) is shown only on a tier-1 item. When AGENT_RUN_QUEUE
-is set, the files are written to <queue folder>/kevin-notes/<agent>.md and <agent>.tier1.md, and each worklist
-item carries kevinNotesFile and kevinNotesCount.
+WHAT. `agent-dispatch.py queue` (never build_queue's offline callers) reads once per queue, with no cache,
+every task modified in the window whose Feedback History or Approval Feedback is not blank. Each note goes to
+the agent that raised the card (Sent For Approval By, else Team Member: task_view's agentId). Agent rows that
+share an agent file id share one file. A note is tier 1 when its task is tier 1 or its own words are (the
+dispatcher's task_tier1), and it is shown only on a tier-1 item. When AGENT_RUN_QUEUE is set, the files are
+written to <queue folder>/kevin-notes/<agent file id>.md and .tier1.md, and each worklist item carries
+kevinNotesFile, kevinNotesCount (notes in the file) and kevinNotesLeftOut (cut for size).
 
 RULES. A note ends only at the next real stamp: a blank line (or the start), then "[YYYY-MM-DD HH:MM] ", the
 exact form the approvals page and the dispatcher write. Left out: a bare knock-back, a bare verdict, the "Done,
@@ -20,7 +21,6 @@ here is the proof" and "I can't do this step" lines, robot lines, and the same w
 that fails is said as failed, never as "no notes", and nothing here can stop the queue.
 """
 
-import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -30,10 +30,7 @@ from zoneinfo import ZoneInfo
 LONDON = ZoneInfo("Europe/London")
 
 WINDOW_DAYS = 30
-CACHE_MINUTES = 60
 FILE_MAX_CHARS = 16000
-CACHE_ENV = "KEVIN_NOTES_CACHE"
-DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), "knowledge-os", "logs", "kevin-notes", "notes-cache.json")
 
 # The stamp every writer of Feedback History uses (os/agents/index.html: '\n\n[' + iso.replace('T',' ')
 # .slice(0,16) + '] '; agent-dispatch.py: f"\n\n[{stamp}] "). A note ends only at the next such stamp at the
@@ -71,24 +68,27 @@ def _clean(body):
     return body
 
 
+def _key(words):
+    return " ".join(str(words).split())
+
+
 def notes_in(fh, live=""):
-    """[(stamp text or '', words)] from one task, oldest first. The live box counts only when its words are
-    not archived yet and are not the page's step marks."""
-    fh = str(fh or "")
+    """[(stamp text or '', words)] from one task, oldest first. The live box counts unless it is the page's step
+    mark or EQUALS a note already archived on the task (a short "Yes" inside a longer note still counts)."""
+    fh = str(fh or "").replace("\r\n", "\n")
     marks = list(STAMP_RE.finditer(fh))
     out, seen = [], set()
     for i, mk in enumerate(marks):
         words = _clean(fh[mk.end():marks[i + 1].start() if i + 1 < len(marks) else len(fh)])
-        key = " ".join(words.split())
+        key = _key(words)
         if not words or key in seen:
             continue
         seen.add(key)
         out.append((f"{mk.group(1)} {mk.group(2)}", words))
-    live = str(live or "").strip()
-    if live and not LIVE_MARK_RE.search(live):
-        key = " ".join(live.split())
-        if key not in seen and not any(key in s for s in seen):
-            out.append(("", live))
+    live = str(live or "").replace("\r\n", "\n").strip()
+    live = "" if LIVE_MARK_RE.search(live) else _clean(live)
+    if live and _key(live) not in seen:
+        out.append(("", live))
     return out
 
 
@@ -100,8 +100,8 @@ def _stamp_time(stamp):
 
 
 def read_notes(d, now):
-    """Every note in the window, as plain dicts: one paged read of the Tasks table. A reply with no `records`
-    list is a ReadError, never an empty board."""
+    """(every note in the window, tasks read): one paged read of the Tasks table, newest first. A reply with no
+    `records` list is a ReadError, never an empty board."""
     fields = [d.AF[k] for k in ("name", "description", "notes", "feedbackHistory", "approvalFeedback",
                                 "sentForApprovalBy", "teamMember")]
     formula = ("AND(OR(LEN({Feedback History}&'')>0, LEN({Approval Feedback}&'')>0), "
@@ -130,70 +130,53 @@ def read_notes(d, now):
         if not agent:
             continue
         name = str(f.get(d.AF["name"]) or "")
-        tier1 = bool(d.task_tier1(name, f.get(d.AF["description"]) or "", f.get(d.AF["notes"]) or ""))
+        task_t1 = bool(d.task_tier1(name, f.get(d.AF["description"]) or "", f.get(d.AF["notes"]) or ""))
         for stamp, words in notes_in(f.get(d.AF["feedbackHistory"]), f.get(d.AF["approvalFeedback"])):
             when = _stamp_time(stamp) if stamp else now
             if when is None or when < cutoff:
                 continue
-            out.append({"agent": agent, "tier1": tier1, "stamp": stamp, "at": when.isoformat(),
+            # His own words are tested too: an ordinary card whose note names a tier-1 matter is tier 1.
+            tier1 = task_t1 or bool(d.task_tier1(words, "", ""))
+            out.append({"agent": agent, "tier1": tier1, "stamp": stamp, "at": when,
                         "task": r.get("id"), "name": name, "words": words})
     out.sort(key=lambda n: n["at"], reverse=True)
     return out, len(records)
 
 
-def cache_path():
-    return os.environ.get(CACHE_ENV) or DEFAULT_CACHE
+def _block(n, words=None):
+    when = n["stamp"] or "now, in the Approval Feedback box"
+    return (f"- {when}, on {n['task']} \"{n['name'][:120]}\":\n"
+            + "\n".join("    " + ln for ln in (n["words"] if words is None else words).splitlines()))
 
 
-def load_notes(d, now):
-    """(notes, read time, tasks read, 'cached' or 'fresh'). A cache under CACHE_MINUTES old is reused."""
-    path = cache_path()
-    try:
-        with open(path, encoding="utf-8") as fh:
-            got = json.load(fh)
-        read_at = datetime.fromisoformat(got["readAt"])
-        if timedelta(0) <= now - read_at < timedelta(minutes=CACHE_MINUTES) and isinstance(got.get("notes"), list):
-            return got["notes"], read_at, int(got.get("tasksRead") or 0), "cached"
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    notes, tasks_read = read_notes(d, now)
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"readAt": now.isoformat(), "tasksRead": tasks_read, "notes": notes}, fh)
-        os.replace(tmp, path)
-    except OSError:
-        pass                         # no cache only costs the next queue a fresh read
-    return notes, now, tasks_read, "fresh"
-
-
-def render(agent_name, notes, read_at, tier1):
-    """One file's text: three header lines, then the notes newest first, cut to FILE_MAX_CHARS keeping the
-    newest, with a line saying how many older notes were left out."""
+def render(stem, notes, read_at, tier1):
+    """(text, notes in the file, notes left out). The newest note is always shown, cut to fit when it alone is
+    too long; after it, notes are added newest first and one that does not fit is skipped, not a stop."""
     shown = read_at.astimezone(LONDON).strftime("%d %b %Y %H:%M")
-    head = [f"KEVIN'S RECENT NOTES for {agent_name}: every note Kevin wrote in the last {WINDOW_DAYS} days on a "
-            "card you raised, newest first" + (", tier-1 cards included." if tier1 else "."),
+    head = [f"KEVIN'S RECENT NOTES for {stem}: every note Kevin wrote in the last {WINDOW_DAYS} days on a card "
+            "you raised, newest first" + (", tier-1 cards included." if tier1 else "."),
             HEADER_WHY,
-            f"Read {shown} (London).", ""]
+            f"Read from Airtable {shown} (London).", ""]
     if not notes:
         return "\n".join(head[:3] + ["", f"No notes from Kevin on your cards in the last {WINDOW_DAYS} days "
-                                         f"(read {shown})."]) + "\n"
-    blocks = []
-    for n in notes:
-        when = n["stamp"] or "now, in the Approval Feedback box"
-        blocks.append(f"- {when}, on {n['task']} \"{n['name'][:120]}\":\n"
-                      + "\n".join("    " + ln for ln in n["words"].splitlines()))
-    room = FILE_MAX_CHARS - len("\n".join(head)) - 120
-    kept, used = [], 0
-    for b in blocks:
+                                          f"(read {shown})."]) + "\n", 0, 0
+    room = FILE_MAX_CHARS - len("\n".join(head)) - 120      # 120 keeps room for the footer line
+    first = _block(notes[0])
+    if len(first) + 1 > room:
+        note = (f"(cut: this note is {len(notes[0]['words'])} characters; read the task {notes[0]['task']} "
+                "for all of it)")
+        allowed = max(0, room - len(_block(notes[0], "")) - len(note) - 12)
+        first = _block(notes[0], notes[0]["words"][:allowed].rstrip() + "\n" + note)
+    kept, used = [first], len(first) + 1
+    for n in notes[1:]:
+        b = _block(n)
         if used + len(b) + 1 > room:
-            break
+            continue
         kept.append(b)
         used += len(b) + 1
-    left = len(blocks) - len(kept)
-    tail = [f"({left} older note(s) left out for size; the newest are above.)"] if left else []
-    return "\n".join(head + kept + tail) + "\n"
+    left = len(notes) - len(kept)
+    tail = [f"({left} note(s) left out for size: every note above is shown in full or marked cut.)"] if left else []
+    return "\n".join(head + kept + tail) + "\n", len(kept), left
 
 
 def _write(path, text):
@@ -205,36 +188,42 @@ def _write(path, text):
 
 
 def build(q, d, queue_path, now):
-    notes, read_at, tasks_read, how = load_notes(d, now)
-    cutoff = now - timedelta(days=WINDOW_DAYS)
-    notes = [n for n in notes if datetime.fromisoformat(n["at"]) >= cutoff]
+    notes, tasks_read = read_notes(d, now)
     work = q.get("worklist") or []
     folder = os.path.join(os.path.dirname(os.path.abspath(queue_path)), "kevin-notes") if queue_path else ""
+    agents = getattr(d, "ALL_AGENTS", {}) or {}
     files, plan = {}, []
     for item in work:
         agent = item.get("agentId") or ""
         tier1 = bool(item.get("tier1"))
-        mine = [n for n in notes if n["agent"] == agent and (tier1 or not n["tier1"])]
-        path = ""
-        if folder and agent:
-            meta = (getattr(d, "ALL_AGENTS", {}) or {}).get(agent, {})
-            stem = meta.get("agent") or agent
-            path = os.path.join(folder, stem + (".tier1.md" if tier1 else ".md"))
-            if path not in files:
-                files[path] = render(meta.get("name") or stem, mine, read_at, tier1)
-        plan.append((item, path, len(mine)))
-    for path, text in files.items():
-        _write(path, text)
-    for item, path, count in plan:
-        item["kevinNotesFile"] = path or None
-        item["kevinNotesCount"] = count
-    shown = read_at.astimezone(LONDON).strftime("%d %b %Y %H:%M")
-    q["kevinNotesSummary"] = (f"kevin notes: {len(notes)} notes in the last {WINDOW_DAYS} days from {tasks_read} "
-                              f"tasks ({how}, read {shown}), {len(files)} file(s) written"
+        stem = (agents.get(agent) or {}).get("agent") or agent
+        # Every agent row that maps to this file id shares the one file.
+        rows = {agent} | {k for k, v in agents.items() if (v or {}).get("agent") == stem}
+        key = (stem, tier1)
+        if agent and key not in files:
+            mine = [n for n in notes if n["agent"] in rows and (tier1 or not n["tier1"])]
+            text, shown, left = render(stem, mine, now, tier1)
+            path = os.path.join(folder, stem + (".tier1.md" if tier1 else ".md")) if folder else ""
+            files[key] = (path, text, shown, left)
+        plan.append((item, files.get(key) if agent else None))
+    written = 0
+    for path, text, _, _ in files.values():
+        if path:
+            _write(path, text)
+            written += 1
+    for item, got in plan:
+        item["kevinNotesFile"] = (got[0] or None) if got else None
+        item["kevinNotesCount"] = got[2] if got else 0
+        item["kevinNotesLeftOut"] = got[3] if got else 0
+    shown = now.astimezone(LONDON).strftime("%d %b %Y %H:%M")
+    t1 = sum(1 for n in notes if n["tier1"])
+    q["kevinNotesSummary"] = (f"kevin notes: {len(notes)} notes ({t1} tier 1) in the last {WINDOW_DAYS} days from "
+                              f"{tasks_read} tasks (read {shown}), {written} file(s) written"
                               + ("" if folder else " (no AGENT_RUN_QUEUE, so no files)"))
     counts = q.setdefault("counts", {})
     counts["kevinNotesRead"] = len(notes)
-    counts["kevinNotesFiles"] = len(files)
+    counts["kevinNotesTier1"] = t1
+    counts["kevinNotesFiles"] = written
 
 
 def attach_to_queue(q, d, queue_path="", now=None):

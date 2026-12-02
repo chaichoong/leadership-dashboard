@@ -5,8 +5,9 @@
 // what Kevin had to repeat on 3 of 24, and an attack proved six faults, among them a tier-1 note copied onto an
 // ordinary task and a note split at a date-like line. Its replacement matches nothing: each agent gets a file of
 // every note Kevin wrote in the last 30 days on a card it raised. These tests hold the few rules that design
-// still has: the tier-1 fence, the exact stamp split, what is left out, the agent fence, the window, the
-// cache, the cap, the files beside the queue, and that nothing here can break the queue.
+// still has: the tier-1 fence (the card and his own words), the exact stamp split, what is left out, the agent
+// fence, shared file ids, the window, the cap, the files beside the queue, and that nothing here can break the
+// queue. There is no cache: a cached tier mark went stale.
 //
 // Every name and word below is invented.
 import { describe, it, expect } from 'vitest';
@@ -22,22 +23,18 @@ const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
 const A = 'recwWvBju2ycB63i4';   // property-administration
 const B = 'rec7aHLK1Q8fMLRXH';   // cash-flow-voids
 
-// cfg.records: [{id, name, by, team, fh: [[daysAgo, text], ...] | raw string, live}]
+// cfg.records: [{id, name, by, team, description, notes, fh: [[daysAgo, text], ...] | raw string, live}]
 // cfg.worklist: [{id, agentId, tier1}]
-// cfg.mode: 'ok' | 'raise' | 'exit' | 'norecords'
-// cfg.runs: how many `queue` runs; cfg.ageCacheMinutes: before the last run, age the cache by this much.
+// cfg.mode: 'ok' | 'raise' | 'exit' | 'norecords'; cfg.counts: what the fake build_queue puts in counts
 function run(cfg) {
   const script = `
 import importlib.util, json, io, os, sys, tempfile, contextlib, types
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote_plus
 cfg = json.loads(${JSON.stringify(JSON.stringify(cfg))})
 tmp = tempfile.mkdtemp()
-os.environ["KEVIN_NOTES_CACHE"] = os.path.join(tmp, "cache", "notes-cache.json")
 qpath = os.path.join(tmp, "run", "queue.json")
-if not cfg.get("noQueuePath"):
-    os.environ["AGENT_RUN_QUEUE"] = qpath
-else:
-    os.environ.pop("AGENT_RUN_QUEUE", None)
+os.environ["AGENT_RUN_QUEUE"] = qpath
 spec = importlib.util.spec_from_file_location("d", ${JSON.stringify(DISPATCH)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -57,10 +54,12 @@ for r in cfg.get("records") or []:
     if r.get("by"): f[AF["sentForApprovalBy"]] = [r["by"]]
     if r.get("team"): f[AF["teamMember"]] = [r["team"]]
     if r.get("live"): f[AF["approvalFeedback"]] = r["live"]
+    if r.get("description"): f[AF["description"]] = r["description"]
+    if r.get("notes"): f[AF["notes"]] = r["notes"]
     recs.append({"id": r["id"], "fields": f})
 calls = []
 def fake_request(method, path, body=None):
-    calls.append(path)
+    calls.append(unquote_plus(path))
     mode = cfg.get("mode", "ok")
     if mode == "raise": raise RuntimeError("HTTP 503 from the invented test")
     if mode == "exit": raise SystemExit("ERROR: the invented read gave up")
@@ -71,30 +70,39 @@ def fake_request(method, path, body=None):
     if page * 2 + 2 < len(recs): out["offset"] = "p" + str(page + 1)
     return out
 m._request = fake_request
-built = []
 def fake_build_queue(args=None):
-    built.append(1)
-    return {"worklist": [dict(w, name="Invented task " + w["id"]) for w in cfg.get("worklist") or []], "counts": {}}
+    return {"worklist": [dict(w, name="Invented task " + w["id"]) for w in cfg.get("worklist") or []],
+            "counts": cfg.get("counts", {})}
 m.build_queue = fake_build_queue
-result = {}
-for i in range(cfg.get("runs", 1)):
-    if i == cfg.get("runs", 1) - 1 and cfg.get("ageCacheMinutes"):
-        p = os.environ["KEVIN_NOTES_CACHE"]
-        c = json.load(open(p))
-        c["readAt"] = (datetime.fromisoformat(c["readAt"]) - timedelta(minutes=cfg["ageCacheMinutes"])).isoformat()
-        json.dump(c, open(p, "w"))
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        m.cmd_queue(types.SimpleNamespace())
-    result = {"queue": json.loads(out.getvalue()), "err": err.getvalue()}
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    m.cmd_queue(types.SimpleNamespace())
+result = {"queue": json.loads(out.getvalue()), "err": err.getvalue()}
 folder = os.path.join(tmp, "run", "kevin-notes")
 files = {}
 if os.path.isdir(folder):
     for n in sorted(os.listdir(folder)):
         files[n] = open(os.path.join(folder, n)).read()
-result.update(calls=len(calls), files=files, built=len(built), folder=folder,
-              queueOnDisk=os.path.exists(qpath) and json.load(open(qpath)) is not None)
+result.update(calls=calls, files=files, folder=folder, queueOnDisk=os.path.exists(qpath) and json.load(open(qpath)) is not None)
 print("---JSON---"); print(json.dumps(result))
+`;
+  const out = execFileSync('python3', ['-c', script], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return JSON.parse(out.split('---JSON---')[1]);
+}
+
+// The dispatcher's own marks, called directly: _mark_task (main's lines) and task_tier1 (the notes' pure test).
+function marks(cases) {
+  const script = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("d", ${JSON.stringify(DISPATCH)})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+out = []
+for name, notes in json.loads(${JSON.stringify(JSON.stringify(cases))}):
+    t = {"name": name, "description": "", "notes": notes, "inboundTask": False, "inboundSender": ""}
+    m._mark_task(t, {})
+    out.append({"tier1": t["tier1"], "matchedPattern": t["matchedPattern"], "pure": m.task_tier1(name, "", notes)})
+print("---JSON---"); print(json.dumps(out))
 `;
   const out = execFileSync('python3', ['-c', script], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return JSON.parse(out.split('---JSON---')[1]);
@@ -130,6 +138,36 @@ describe("Kevin's recent notes: the tier-1 fence", () => {
     expect(text).toContain('Offer the lowest plan only, nothing else.');
     expect(text).toContain('Use the supplier we already hold an account with.');
     expect(w.kevinNotesCount).toBe(2);
+  });
+});
+
+describe("Kevin's recent notes: a note's own words and the card's Notes are tested for tier 1", () => {
+  const wl = t1 => [{ id: 'recWORKWORDS00001', agentId: A, tier1: t1 }];
+  const cases = [
+    ['his own words name a tier-1 matter', { id: 'recWORDSCARD00001', name: 'Order bin bags for the invented hall', by: A,
+      fh: [[1, 'This is about the restraint order, hold it.']] }, 'about the restraint order'],
+    ["the card's Notes field is tier 1", { id: 'recNOTESCARD00001', name: 'Order bin bags for the invented hall', by: A,
+      notes: 'Linked to the restraint order.', fh: [[1, 'Use the usual invented supplier.']] }, 'usual invented supplier'],
+    ['the card is creditor work (the creditor half of the test)', { id: 'recCREDCARD000001',
+      name: 'Final notice from the invented water company', by: A, fh: [[1, 'Ask for the invented plan.']] }, 'invented plan'],
+  ];
+  for (const [why, rec, words] of cases) {
+    it(`${why}: absent from the ordinary file, present in the tier-1 file`, () => {
+      const plain = run({ records: [rec], worklist: wl(false) });
+      expect(plain.files['property-administration.md']).not.toContain(words);
+      expect(item(plain.queue, 'recWORKWORDS00001').kevinNotesCount).toBe(0);
+      const t1 = run({ records: [rec], worklist: wl(true) });
+      expect(t1.files['property-administration.tier1.md']).toContain(words);
+      expect(t1.queue.counts.kevinNotesTier1).toBe(1);
+    });
+  }
+
+  it("_mark_task keeps main's marks, and task_tier1 gives the same tier answer", () => {
+    const [cred, pattern, plain] = marks([['Final notice from the invented water company', ''],
+      ['Solicitor letter on the invented lease', ''], ['Order bin bags for the invented hall', '']]);
+    expect(cred).toEqual({ tier1: true, matchedPattern: 'creditor lane', pure: true });
+    expect(pattern).toEqual({ tier1: true, matchedPattern: 'solicitor', pure: true });
+    expect(plain).toEqual({ tier1: false, matchedPattern: '', pure: false });
   });
 });
 
@@ -178,6 +216,33 @@ describe("Kevin's recent notes: what a note is", () => {
     expect(item(r.queue, 'recWORKLEFTOUT001').kevinNotesCount).toBe(2);
   });
 
+  it('a short live answer inside a longer archived note is kept; one equal to an archived note is not repeated', () => {
+    const r = run({
+      records: [
+        { id: 'recLIVECARD000001', name: 'Invented live card', by: A, live: 'Yes',
+          fh: [[2, 'Yes, use the invented lease we hold.']] },
+        { id: 'recLIVECARD000002', name: 'Invented live card two', by: A, live: '  Send   it today. ',
+          fh: [[3, 'Send it today.']] },
+      ],
+      worklist: [{ id: 'recWORKLIVE000001', agentId: A, tier1: false }],
+    });
+    const text = r.files['property-administration.md'];
+    expect(text).toContain('now, in the Approval Feedback box, on recLIVECARD000001');
+    expect(text).not.toContain('now, in the Approval Feedback box, on recLIVECARD000002');
+    expect(item(r.queue, 'recWORKLIVE000001').kevinNotesCount).toBe(3);
+  });
+
+  it('reads stamps across Windows line ends', () => {
+    const d1 = new Date(Date.now() - 2 * 86400000).toISOString().replace('T', ' ').slice(0, 16);
+    const d2 = new Date(Date.now() - 1 * 86400000).toISOString().replace('T', ' ').slice(0, 16);
+    const r = run({
+      records: [{ id: 'recCRLFCARD000001', name: 'Invented CRLF card', by: A,
+        fh: `[${d1}] First CRLF note.\r\n\r\n[${d2}] Second CRLF note.` }],
+      worklist: [{ id: 'recWORKCRLF000001', agentId: A, tier1: false }],
+    });
+    expect(item(r.queue, 'recWORKCRLF000001').kevinNotesCount).toBe(2);
+  });
+
   it("only the agent that raised the card gets its note (Sent For Approval By first, else Team Member)", () => {
     const r = run({
       records: [
@@ -221,32 +286,76 @@ describe("Kevin's recent notes never break the queue", () => {
   }
 });
 
-describe("Kevin's recent notes: cache, cap and files", () => {
-  const records = [{ id: 'recCACHECARD00001', name: 'Invented cache card', by: A, fh: [[1, 'Cached words.']] }];
-  const worklist = [{ id: 'recWORKCACHE00001', agentId: A, tier1: false }];
-
-  it('a second queue inside 60 minutes reuses the cached read', () => {
-    const r = run({ records, worklist, runs: 2 });
-    expect(r.calls).toBe(1);
-    expect(r.err).toMatch(/cached, read /);
-    expect(r.files['property-administration.md']).toMatch(/^Read \d{2} \w{3} \d{4} \d{2}:\d{2} \(London\)\.$/m);
+describe("Kevin's recent notes: a failure after items were marked", () => {
+  it('puts every item back as it was', () => {
+    // counts as a list makes the build fail AFTER it has marked the items.
+    const r = run({ counts: [], records: [{ id: 'recRESTORECARD001', name: 'Invented restore card', by: A,
+      fh: [[1, 'Restore me.']] }], worklist: [{ id: 'recWORKRESTORE001', agentId: A, tier1: false }] });
+    expect(r.queue.kevinNotesError).toMatch(/NOT read/);
+    expect(r.queue.worklist).toEqual([{ id: 'recWORKRESTORE001', agentId: A, tier1: false, name: 'Invented task recWORKRESTORE001' }]);
   });
+});
 
-  it('a cache 61 minutes old is read again', () => {
-    const r = run({ records, worklist, runs: 2, ageCacheMinutes: 61 });
-    expect(r.calls).toBe(2);
-    expect(r.err).toMatch(/fresh, read /);
-  });
+describe("Kevin's recent notes: cap, shared files and counts", () => {
+  const worklist = [{ id: 'recWORKCAP0000001', agentId: A, tier1: false }];
+  const lines = t => (t.match(/^- /gm) || []).length;
 
-  it('a file over the cap keeps the newest notes and says how many older ones were left out', () => {
+  it('many notes: the newest are kept, the count is what is in the file, and the footer counts exactly the rest', () => {
     const fh = [];
     for (let i = 0; i < 40; i++) fh.push([20 - i * 0.4, `Note number ${i} ` + 'invented words '.repeat(60)]);
     const r = run({ records: [{ id: 'recCAPCARD0000001', name: 'Invented cap card', by: A, fh }], worklist });
     const text = r.files['property-administration.md'];
+    const w = item(r.queue, 'recWORKCAP0000001');
     expect(text.length).toBeLessThanOrEqual(16000);
     expect(text).toContain('Note number 39 ');
     expect(text).not.toContain('Note number 0 ');
-    expect(text).toMatch(/\d+ older note\(s\) left out for size/);
+    expect(w.kevinNotesCount).toBe(lines(text));
+    expect(w.kevinNotesCount + w.kevinNotesLeftOut).toBe(40);
+    expect(text).toContain(`(${w.kevinNotesLeftOut} note(s) left out for size`);
+  });
+
+  it('a note too long for the room left is skipped, not a stop: shorter older notes still go in', () => {
+    const r = run({
+      records: [{ id: 'recSKIPCARD000001', name: 'Invented skip card', by: A, fh: [
+        [1, 'Newest short note.'], [2, 'Middle long note ' + 'x'.repeat(15800)], [3, 'Oldest short note.']] }],
+      worklist,
+    });
+    const text = r.files['property-administration.md'];
+    expect(text).toContain('Newest short note.');
+    expect(text).not.toContain('Middle long note');
+    expect(text).toContain('Oldest short note.');
+    expect(item(r.queue, 'recWORKCAP0000001').kevinNotesCount).toBe(2);
+    expect(item(r.queue, 'recWORKCAP0000001').kevinNotesLeftOut).toBe(1);
+  });
+
+  it('a newest note over the cap is still shown, cut, and says where the rest is', () => {
+    const r = run({
+      records: [{ id: 'recCUTCARD0000001', name: 'Invented cut card', by: A,
+        fh: [[1, 'Start of the long note. ' + 'y'.repeat(17000)], [2, 'Older short note.']] }],
+      worklist,
+    });
+    const text = r.files['property-administration.md'];
+    expect(text.length).toBeLessThanOrEqual(16000);
+    expect(text).toContain('Start of the long note.');
+    expect(text).toMatch(/\(cut: this note is 170\d\d characters; read the task recCUTCARD0000001 for all of it\)/);
+    expect(item(r.queue, 'recWORKCAP0000001').kevinNotesCount).toBe(1);
+    expect(item(r.queue, 'recWORKCAP0000001').kevinNotesLeftOut).toBe(1);
+  });
+
+  it('two agent rows that share an agent file id share one file with both their notes', () => {
+    const F1 = 'recCzAdg2rO8bha9A', F2 = 'recGvMnprGf1hr9Z1';   // two register rows, one file id (dept-finance)
+    const r = run({
+      records: [
+        { id: 'recSHAREDCARD0001', name: 'Invented card one', by: F1, fh: [[1, 'Note on the first row.']] },
+        { id: 'recSHAREDCARD0002', name: 'Invented card two', by: F2, fh: [[2, 'Note on the second row.']] },
+      ],
+      worklist: [{ id: 'recWORKSHARED0001', agentId: F1, tier1: false }, { id: 'recWORKSHARED0002', agentId: F2, tier1: false }],
+    });
+    expect(Object.keys(r.files)).toEqual(['dept-finance.md']);
+    expect(r.files['dept-finance.md']).toContain('Note on the first row.');
+    expect(r.files['dept-finance.md']).toContain('Note on the second row.');
+    expect(item(r.queue, 'recWORKSHARED0001').kevinNotesCount).toBe(2);
+    expect(item(r.queue, 'recWORKSHARED0002').kevinNotesCount).toBe(2);
   });
 
   it('writes one file per agent beside the queue, counts match, and an agent with none is told so', () => {
@@ -260,17 +369,36 @@ describe("Kevin's recent notes: cache, cap and files", () => {
     });
     expect(Object.keys(r.files).sort()).toEqual(['cash-flow-voids.md', 'property-administration.md']);
     const a = r.files['property-administration.md'];
-    expect((a.match(/^- /gm) || []).length).toBe(3);
+    expect(lines(a)).toBe(3);
     expect(item(r.queue, 'recWORKFILESA0001').kevinNotesCount).toBe(3);
     expect(item(r.queue, 'recWORKFILESA0002').kevinNotesFile).toBe(item(r.queue, 'recWORKFILESA0001').kevinNotesFile);
     expect(item(r.queue, 'recWORKFILESA0001').kevinNotesFile.startsWith(r.folder)).toBe(true);
     expect(a.indexOf('First invented note.')).toBeLessThan(a.indexOf('Third invented note.'));
     expect(a).toContain("These are Kevin's own words on your recent cards. Read them before you start.");
+    expect(a).toMatch(/^Read from Airtable \d{2} \w{3} \d{4} \d{2}:\d{2} \(London\)\.$/m);
     expect(r.files['cash-flow-voids.md']).toMatch(/No notes from Kevin on your cards in the last 30 days \(read .+\)/);
     expect(item(r.queue, 'recWORKFILESB0001').kevinNotesCount).toBe(0);
     expect(r.queue.counts.kevinNotesRead).toBe(3);
     expect(r.queue.counts.kevinNotesFiles).toBe(2);
-    expect(r.err).toMatch(/3 notes in the last 30 days from 2 tasks .*2 file\(s\) written/);
+    expect(r.err).toMatch(/3 notes \(0 tier 1\) in the last 30 days from 2 tasks .*2 file\(s\) written/);
+  });
+
+  it('follows page 2 of the read', () => {
+    const r = run({
+      records: [
+        { id: 'recPAGECARD000001', name: 'Invented page card one', by: B, fh: [[1, 'Page one note.']] },
+        { id: 'recPAGECARD000002', name: 'Invented page card two', by: B, fh: [[1, 'Page one again.']] },
+        { id: 'recPAGECARD000003', name: 'Invented page card three', by: A, fh: [[1, 'Only on page two.']] },
+      ],
+      worklist,
+    });
+    expect(r.calls.length).toBe(2);
+    expect(r.files['property-administration.md']).toContain('Only on page two.');
+  });
+
+  it('the read asks Airtable only for tasks modified in the last 30 days', () => {
+    const r = run({ records: [], worklist });
+    expect(r.calls[0]).toContain("IS_AFTER(LAST_MODIFIED_TIME(), DATEADD(NOW(), -30, 'days'))");
   });
 });
 

@@ -4585,8 +4585,9 @@ def no_lane_of(t, ctx):
 
 
 def task_tier1(name, description, notes):
-    """The tier-1 test `_mark_task` sets on every queue item: a tier-1 pattern, or the creditor lane (creditor
-    work is always tier 1). One function, so Kevin's notes (scripts/kevin_notes.py) are fenced by the same test."""
+    """The same tier-1 answer `_mark_task` gives (a tier-1 pattern, or the creditor lane, which is always tier 1),
+    as a pure function for Kevin's notes (scripts/kevin_notes.py). `_mark_task` keeps its own lines because it also
+    sets matchedPattern; tests/kevin-notes.test.js pins the two to the same answer."""
     return bool(tier_match(TIER1_PATTERNS, name, description, notes)) or creditor_match(name, description, notes)
 
 
@@ -4597,7 +4598,7 @@ def _mark_task(t, ctx):
     # and the mark rides all the way to the Slack post. Removing this line
     # so tier-1 work is prepared silently is the regression to fear.
     hit1 = tier_match(TIER1_PATTERNS, t["name"], t["description"], t["notes"])
-    t["tier1"] = task_tier1(t["name"], t["description"], t["notes"])
+    t["tier1"] = bool(hit1)
     t["matchedPattern"] = hit1 or ""
     # A message the rent agent sent back with `reassign` (not about rent: keys, papers, a repair) is the CEO's
     # to place, never the rent lane's again: otherwise the lane would take it straight back (review, 5 Oct 2026).
