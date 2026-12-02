@@ -136,6 +136,10 @@ from agent_email_format import (  # noqa: E402
     company_key,
     every_recipient,
     outside_recipients,
+    # A chase approved with its first email (1 Dec 2026, fix 2 piece 3).
+    CHASE_APPROVED_MARK,
+    chase_sha,
+    split_chase,
 )
 # The CALENDAR contract lives in one place too, shared with
 # scripts/calendar-write.py — same one-parser rule, same reason.
@@ -8275,6 +8279,12 @@ def cmd_submit(args):
     problem = post_letter_problem(output, getattr(args, "attach", None) or [], tf_early.get(AF["notes"]))
     if problem:
         sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
+    # A CHASE APPROVED WITH ITS FIRST EMAIL (1 Dec 2026): only on a plain email card of a kind whose approval
+    # may stand. The stamp is written with the SUBMITTED stamp below.
+    problem = chase_submit_problem(output, tf_early, args.agent, args.type, tier1=bool(args.tier1),
+                                   attach=getattr(args, "attach", None) or [])
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
 
     # THE PICTURE GATE (Kevin, 9 Sep 2026): an Operations Director post card without an openable picture link is refused.
     odp = od_picture_problem(tf_early.get(AF["name"], "") or "", output)
@@ -8643,6 +8653,12 @@ def cmd_submit(args):
     # approvals page shows it at the top of the card (apvChangedSince in os/agents/index.html).
     if stands and stands["mode"] == "changed":
         stamps.append(note_line("agent-dispatch", f"{CHANGED_MARK} (round {round_no}): {stands['banner']}"))
+    # THE CHASE STAMP (1 Dec 2026): the only proof send-email.py `chase` accepts that the card Kevin approved
+    # carried this chase. Read from the output as it is stored, after every rewrite above.
+    chase = chase_stamp_fields(output)
+    if chase:
+        stamps.append(note_line("agent-dispatch", f"{CHASE_APPROVED_MARK} (round {round_no}): "
+                                                  f"after {chase[0]} days, {chase[1]}"))
     tf[AF["notes"]] = append_notes(tf.get(AF["notes"]), *stamps)
     tf["_receiptAdded"] = True
 
@@ -8885,6 +8901,12 @@ def cmd_annotate(args):
             "       SITE     the robot's list cannot reach the site     (--subject <host>)\n"
             "       TOOL     the robot's own setup is broken            (--subject <short name>)\n"
             f"       KEVIN    only Kevin may: {', '.join(KEVIN_ONLY_REASONS)}  (--subject <that word>)")
+    if TYPED_STAMP_RE.search(args.note or "") or TYPED_ROUND_RE.search(args.note or ""):
+        # A typed SUBMITTED (round N) line moves the round every reader counts (submitted_round, the chase
+        # stamp's round, the page's newest-round read), and a typed line opening "[... — agent-dispatch]"
+        # passes for a code-written stamp (2 Dec 2026, the attack on PR 1055 and the chase build).
+        sys.exit(f"ERROR: refusing a note on {args.task} that writes a dispatcher stamp or a '{SUBMITTED_MARK} "
+                 "(round N)' line. Only submit and the send scripts write those. Write the note in your own words.")
     t = get_task(args.task)
     existing = t.get("fields", {}).get(AF["notes"], "")
     stamp = datetime.now(LONDON).strftime("%d %b %Y")
@@ -10402,12 +10424,74 @@ def approval_stands(task_id, tf, output, agent, task_type, plain=None, tier1=Fal
 
 
 def stands_mark_problem(*texts):
-    """Why an agent's own words may not be submitted: they carry a line only code writes (C and D)."""
+    """Why an agent's own words may not be submitted: they carry a line only code writes (C and D, and the
+    chase stamp of 1 Dec 2026)."""
     for text in texts:
         for mark in STANDS_MARKS:
             if mark.lower() in str(text or "").lower():
                 return (f"it carries '{mark}', a line only the dispatcher writes (it says what changed since "
                         "Kevin approved). Take it out")
+        if CHASE_APPROVED_MARK.lower() in str(text or "").lower():
+            return (f"it carries '{CHASE_APPROVED_MARK}', a line only the dispatcher writes (it proves the card "
+                    "Kevin approves carries its chase). Take it out")
+    return ""
+
+
+# A CHASE APPROVED WITH ITS FIRST EMAIL (Kevin, 1 Dec 2026, fix 2 piece 3: "Crack on", chases included).
+# An email card may carry its chase (agent_email_format.split_chase), and one approval covers both; the
+# chase goes later only through send-email.py `chase`, which accepts no proof but the stamp submit writes
+# here. So the stamp is the exclusion: it is written only on a plain email card whose kind's approval may
+# stand (stands_excluded, the same list: tier 1, creditor, payment, MERGE, signature, Your step, sign-in),
+# never on a rent chase, a letter, a text, a document or attachment card, or a card too long to store whole.
+CHASE_OUTPUT_MAX = 95000
+
+
+def chase_stamp_fields(output):
+    """(days, sha) of a well-formed chase block on an email card, or None. Never raises: the refusal that
+    names a malformed block is chase_submit_problem's."""
+    try:
+        if not split_chase(output)[1]:
+            return None
+        parsed = parse_email_output(output)
+    except EmailFormatError:
+        return None
+    if not parsed.get("chaseBody"):
+        return None
+    return parsed["chaseAfterDays"], chase_sha(parsed["chaseBody"])
+
+
+def chase_submit_problem(output, tf, agent="", task_type="", tier1=False, attach=()):
+    """Why this card may not carry a chase, or '' (also '' for a card with none)."""
+    take_off = ("Take the CHASE AFTER line and the \"--- CHASE IF NO REPLY ---\" block off and submit the email "
+                "alone; if a chase is needed later, it is prepared then as its own card")
+    try:
+        has = split_chase(output)[1]
+    except EmailFormatError as exc:
+        return f"the card's chase block is not right: {exc}"
+    if not has:
+        return ""
+    tf = tf or {}
+    if task_type != "Correspondence" or detect_kind(output) != "email":
+        return f"a chase rides only on a plain email card (Correspondence), not this one. {take_off}"
+    try:
+        # Read for the chase alone: the strict validator still judges the email itself further on.
+        chased = parse_email_output(output).get("chaseBody")
+        texted = parse_text(output)
+    except EmailFormatError as exc:
+        return f"the card's chase block is not right: {exc}"
+    if not chased:
+        return "the card's chase block is not right: the chase is empty"
+    if texted:
+        return f"a chase rides only on a plain email card, and this one carries a text. {take_off}"
+    if stands_document(output, attach, tf.get(AF["notes"])):
+        return f"a chase never rides on a card with a document or an attachment. {take_off}"
+    if rent_chase_card(tf.get(AF["name"]), tf.get(AF["notes"]), tf.get(AF["description"])):
+        return f"a rent chase is never chased this way: the rent check owns its chases. {take_off}"
+    why = stands_excluded(tf, (output, str(tf.get(AF["agentOutput"]) or "")), agent, tier1)
+    if why:
+        return f"a chase never rides on this card because {why}: Kevin is asked every time. {take_off}"
+    if len(output) > CHASE_OUTPUT_MAX:
+        return f"the card is too long to store whole, so the chase could be cut off. {take_off}"
     return ""
 
 
@@ -10758,6 +10842,12 @@ def attached_stamp(filename, purpose, who="agent"):
 
 def superseded_stamp(filename):
     return note_line("agent-dispatch", f"{SUPERSEDED_MARK} {filename} replaced by a newer copy with the same name")
+
+
+# What annotate refuses to type (2 Dec 2026): a line that opens like a code-written stamp, and the round line.
+TYPED_STAMP_RE = re.compile(r"^[ \t>*_]*\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-email|send-letter|send-text)\]",
+                            re.M)
+TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
 
 
 def submitted_round(notes):
