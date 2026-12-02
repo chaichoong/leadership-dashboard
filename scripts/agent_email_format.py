@@ -1573,14 +1573,85 @@ PACK_FOOTER_MARKS = (" — proof of residency — Agile Lets Limited", " — aut
 
 
 def as_received(document):
-    """True when the file sits in the inbound attachments folder: someone else's document, as received."""
-    import os
+    """True when the file sits in the inbound attachments folder: someone else's document, as received.
+    One exception (finding 20261202-agent-dispatch-1545): under its `_packs` folder only a pack that
+    `agent-dispatch.py merge-received` built, unchanged since, with its sources unchanged, counts."""
     path = os.path.realpath(os.path.expanduser(str(document or "")))
-    root = os.path.realpath(os.path.expanduser(INBOUND_ATTACHMENTS))
+    root = inbound_root()
+    if not _path_under(path, root):
+        return False
+    if _path_under(path, os.path.join(root, PACKS_FOLDER)):
+        return pack_problem(path) == ""
+    return True
+
+
+# A PACK OF DOCUMENTS AS RECEIVED (finding 20261202-agent-dispatch-1545). An approved reply needed ONE PDF joining
+# several documents exactly as they arrived, one of which carries "[approx.]" in its sender's own words. The agent
+# never supplies the pack: `agent-dispatch.py merge-received` alone copies as-received PDFs' pages, unchanged and in
+# order, into <inbound>/_packs/<task id>/<name>.pdf and writes a sidecar of sha256 sums beside it. The trust is the
+# same as for any file under the inbound folder (agents can write there); what this adds is that a pack edited after
+# it was built, or one whose sources changed or vanished, is no longer as received.
+PACKS_FOLDER = "_packs"
+PACK_SIDECAR_SUFFIX = ".pack.json"
+
+
+def inbound_root():
+    return os.path.realpath(os.path.expanduser(INBOUND_ATTACHMENTS))
+
+
+def _path_under(path, root):
     try:
         return os.path.commonpath([path, root]) == root
     except ValueError:
         return False
+
+
+def file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def pack_problem(path):
+    """'' when `path` is a pack merge-received built and nothing in it or its sources has changed, else why."""
+    import json
+    path = os.path.realpath(os.path.expanduser(str(path or "")))
+    root = inbound_root()
+    packs = os.path.join(root, PACKS_FOLDER)
+    sidecar = path + PACK_SIDECAR_SUFFIX
+    try:
+        with open(sidecar) as fh:
+            meta = json.load(fh)
+        if not isinstance(meta, dict) or not isinstance(meta.get("sources"), list) or not meta["sources"]:
+            return "its record of how it was built is not in the shape merge-received writes"
+        if file_sha256(path) != meta.get("sha256"):
+            return "it changed after merge-received built it"
+        for src in meta["sources"]:
+            real = os.path.realpath(str((src or {}).get("path") or ""))
+            if not _path_under(real, root) or _path_under(real, packs):
+                return "a source it names is not a document as received (%s)" % os.path.basename(real)
+            if not os.path.isfile(real):
+                return "a source it was built from is gone (%s)" % os.path.basename(real)
+            if file_sha256(real) != src.get("sha256"):
+                return "a source it was built from has changed (%s)" % os.path.basename(real)
+    except FileNotFoundError:
+        return "merge-received did not build it (no record of how it was built beside it)"
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return "its record of how it was built could not be read (%s)" % type(exc).__name__
+    return ""
+
+
+def received_way(document):
+    """The way through a refusal: for a file under _packs that is not a sound pack, rebuild it."""
+    path = os.path.realpath(os.path.expanduser(str(document or "")))
+    if _path_under(path, os.path.join(inbound_root(), PACKS_FOLDER)):
+        return ("%s is under the packs folder but is not a pack as received: %s. Rebuild it with `python3 "
+                "scripts/agent-dispatch.py merge-received --task <task id> --out <name>.pdf <source> <source> ...`"
+                % (os.path.basename(path), pack_problem(path)))
+    return AS_RECEIVED_WAY
 
 
 def letter_text(document):
@@ -2253,14 +2324,14 @@ def validate_submission_any(output, task_name=None, task_id=None):
             if not bad and not any(mark in text for mark in PACK_FOOTER_MARKS):
                 bad = em_dash_problem(text, "the letter")
             if bad:
-                raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
+                raise EmailFormatError("%s %s." % (bad, received_way(parsed["document"])))
         return parsed
     if kind == "sign":
         parsed = parse_sign_output(output)
         text = None if as_received(parsed["document"]) else letter_text(parsed["document"])
         bad = placeholder_problem(text, "the document") if text is not None else ""
         if bad:
-            raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
+            raise EmailFormatError("%s %s." % (bad, received_way(parsed["document"])))
         return parsed
     parsed = validate_submission(output, task_name=task_name)
     attach = parsed.get("attach")
@@ -2275,7 +2346,7 @@ def validate_submission_any(output, task_name=None, task_id=None):
     text = None if (not attach or as_received(attach)) else letter_text(attach)
     bad = placeholder_problem(text, "the attached document") if text is not None else ""
     if bad:
-        raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
+        raise EmailFormatError("%s %s." % (bad, received_way(attach)))
     return parsed
 
 

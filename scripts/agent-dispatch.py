@@ -8032,6 +8032,35 @@ def post_letter_problem(output, attach_paths, notes):
     return ""
 
 
+def email_attach_copy_problem(output, attach_paths):
+    """Why the file put on the card under an email's ATTACH name is not the file the email names, or ''.
+    The submit gate reads the ATTACH file and Kevin opens the card's copy, so the two must be the same bytes
+    (the attack on PR 1078, 2 Dec 2026: another file of the same name, carrying a placeholder, went on the card
+    while the gate read a clean one). Only a file attached in this submit can be compared, as for a letter."""
+    m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(agent_own_text(output) or ""), re.M)
+    if not m:
+        return ""
+    doc = m.group(1).strip()
+    real = os.path.realpath(os.path.expanduser(doc))
+    base = os.path.basename(doc)
+    if not os.path.isfile(real):
+        return ""
+    want = None
+    for p in attach_paths or []:
+        if os.path.basename(p) != base:
+            continue
+        with open(os.path.realpath(os.path.expanduser(p)), "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+        if want is None:
+            with open(real, "rb") as fh:
+                want = hashlib.sha256(fh.read()).hexdigest()
+        if got != want:
+            return (f"the file attached as {base!r} is not the file the email's ATTACH line names ({doc}): Kevin "
+                    f"would approve one file and the email would carry another. Attach the ATTACH file itself: "
+                    f"--attach {doc}")
+    return ""
+
+
 def cmd_submit_group(args):
     """`submit`, with --siblings: a property group submitted once on its lead."""
     siblings = [i.strip() for i in (getattr(args, "siblings", None) or "").split(",") if i.strip()]
@@ -8402,6 +8431,9 @@ def cmd_submit(args):
         sys.exit(f"ERROR: refusing to submit {args.task} — {problem}")
     # A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026; rule 13 above).
     problem = post_letter_problem(output, getattr(args, "attach", None) or [], tf_early.get(AF["notes"]))
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
+    problem = email_attach_copy_problem(output, getattr(args, "attach", None) or [])
     if problem:
         sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
 
@@ -9754,6 +9786,99 @@ def cmd_due(args):
                       **({"approvedOn": elsewhere} if elsewhere else {}),
                       **({"letterLine": letter_said, "letterLineMoved": letter_desc is not None}
                          if letter_said else {})}))
+    return 0
+
+
+# ─── A PACK OF DOCUMENTS AS RECEIVED (finding 20261202-agent-dispatch-1545) ───
+# An approved reply needed ONE PDF joining several documents exactly as they arrived, and one of them carries a
+# placeholder in its sender's own words, so no hand-made pack could pass the submit gate. This is the only maker
+# of a pack: it copies the pages of PDFs that are as received, unchanged and in order, into
+# <inbound>/_packs/<task id>/<name>.pdf, with a sidecar of sha256 sums that agent_email_format.as_received checks.
+PACK_NAME_RE = re.compile(r"^[A-Za-z0-9 _-]+\.pdf$")
+TASK_ID_RE = re.compile(r"^rec[A-Za-z0-9]{14}$")
+
+
+def _write_replacing(path, data):
+    """Write through a temp file in the same folder and os.replace it over `path`."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".merge-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def cmd_merge_received(args):
+    import io as _io
+    import agent_email_format as aef
+    task = str(args.task or "").strip()
+    if not TASK_ID_RE.match(task):
+        sys.exit(f"ERROR: --task must be a task record id (rec + 14 letters or digits), not {task!r}")
+    name = str(args.out or "")
+    if not PACK_NAME_RE.match(name):
+        sys.exit(f"ERROR: --out must be a file name of letters, digits, dashes, underscores and spaces ending .pdf, "
+                 f"with no folder, not {name!r}")
+    root = aef.inbound_root()
+    packs = os.path.join(root, aef.PACKS_FOLDER)
+    sources, seen = [], set()
+    for given in args.sources:
+        real = os.path.realpath(os.path.expanduser(given))
+        base = os.path.basename(real)
+        if not real.lower().endswith(".pdf"):
+            sys.exit(f"ERROR: {os.path.basename(given)} is not a PDF. Only PDFs as received go into a pack: convert "
+                     "nothing by hand, and raise it (a note on the task) so a way for this kind of file is built.")
+        if not aef._path_under(real, root):
+            sys.exit(f"ERROR: {given} is not under {aef.INBOUND_ATTACHMENTS} once its links and '..' are followed "
+                     f"(it is {real}), so it is not as received.")
+        if aef._path_under(real, packs):
+            sys.exit(f"ERROR: {base} is under the packs folder: a pack is never a source. Name the documents it was "
+                     "built from.")
+        if real in seen:
+            sys.exit(f"ERROR: {base} is named twice; each document goes into the pack once.")
+        if not os.path.isfile(real) or not aef.as_received(real):
+            sys.exit(f"ERROR: {given} is not a file as received.")
+        seen.add(real)
+        sources.append(real)
+    import pypdf
+    writer = pypdf.PdfWriter()
+    meta_sources = []
+    for real in sources:
+        with open(real, "rb") as fh:
+            blob = fh.read()
+        try:
+            pages = list(pypdf.PdfReader(_io.BytesIO(blob)).pages)
+        except Exception as exc:  # a PDF nobody can read never goes into a pack
+            sys.exit(f"ERROR: {os.path.basename(real)} could not be read as a PDF ({type(exc).__name__}).")
+        for page in pages:
+            writer.add_page(page)
+        meta_sources.append({"path": real, "sha256": hashlib.sha256(blob).hexdigest(), "pages": len(pages)})
+    out = _io.BytesIO()
+    writer.write(out)
+    data = out.getvalue()
+    folder = os.path.join(packs, task)
+    if os.path.islink(packs) or os.path.islink(folder):
+        sys.exit(f"ERROR: {folder} is reached through a link; the pack is written only inside the packs folder.")
+    os.makedirs(folder, exist_ok=True)
+    if os.path.realpath(folder) != folder:
+        sys.exit(f"ERROR: {folder} is reached through a link; the pack is written only inside the packs folder.")
+    dest = os.path.join(folder, name)
+    sidecar = dest + aef.PACK_SIDECAR_SUFFIX
+    for target in (dest, sidecar):
+        if os.path.islink(target) or (os.path.exists(target) and not os.path.isfile(target)):
+            sys.exit(f"ERROR: {target} is a link or a folder; nothing was written.")
+    meta = {"task": task, "pack": dest, "sha256": hashlib.sha256(data).hexdigest(),
+            "pages": sum(s["pages"] for s in meta_sources), "sources": meta_sources,
+            "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _write_replacing(dest, data)
+    _write_replacing(sidecar, (json.dumps(meta, indent=1) + "\n").encode())
+    bad = aef.pack_problem(dest)
+    if bad:
+        sys.exit(f"ERROR: the pack was written but does not read back as a pack ({bad}).")
+    print(json.dumps({"pack": dest, "attachLine": f"ATTACH: {dest}", "sources": len(sources), "pages": meta["pages"]}))
     return 0
 
 
@@ -19062,6 +19187,14 @@ def main():
                          "his words on it, and those words must name this task's record id or its name. A "
                          "past date is allowed only here, and only when his words name that day.")
 
+    mr = sub.add_parser("merge-received",
+                        help="the only maker of a pack: join PDFs as received, unchanged and in order, into "
+                             "<inbound>/_packs/<task>/<name>.pdf and print the email's ATTACH line (finding 1545)")
+    mr.add_argument("--task", required=True, metavar="TASKID", help="the task the pack is for")
+    mr.add_argument("--out", required=True, metavar="NAME.pdf",
+                    help="the pack's file name: letters, digits, dash, underscore and space, ending .pdf")
+    mr.add_argument("sources", nargs="+", metavar="SOURCE", help="each PDF as received, in order")
+
     hd = sub.add_parser("hard-deadline-off",
                         help="untick a Hard Deadline on Kevin's approval recorded on another task")
     hd.add_argument("task")
@@ -19337,6 +19470,7 @@ def main():
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,
             "hard-deadline-off": cmd_hard_deadline_off, "clear-completion": cmd_clear_completion,
+            "merge-received": cmd_merge_received,
             "delete-rows": cmd_delete_rows, "record-field": cmd_record_field,
             "complete": cmd_complete, "verify": cmd_verify,
             "score": cmd_score, "reconcile": cmd_reconcile,

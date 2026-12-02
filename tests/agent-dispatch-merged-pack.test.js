@@ -1,19 +1,22 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
-import { resolve, dirname } from 'path';
+import { mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import { resolve, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
-// FINDING 20261202-agent-dispatch-1545: a merged pack of documents as received.
+// FINDING 20261202-agent-dispatch-1545: a pack of documents as received.
 //
-// The submit gate refuses a card's file that carries placeholder text such as "[approx.]", and lets past a
-// single file as received (under the inbound attachments folder). An approved reply needed ONE PDF joining
-// several documents exactly as they arrived, one of which carries "[approx.]" in its sender's own words, so
-// the pack could never be attached. `submit --merged-from <source>` now lets the pack past the placeholder
-// check ONLY when code proves every source is as received and the pack's pages are exactly the sources'
-// pages in order. No declaration is trusted, and every other check still runs.
+// The submit gate refuses a card's file that carries placeholder text such as "[approx.]", and lets past a file
+// as received (under the inbound attachments folder). An approved reply needed ONE PDF joining several documents
+// exactly as they arrived, one of which carries "[approx.]" in its sender's own words. The agent never supplies
+// the pack: `agent-dispatch.py merge-received` is its only maker. It copies the pages of PDFs as received,
+// unchanged and in order, into <inbound>/_packs/<task>/<name>.pdf with a sidecar of sha256 sums, and
+// as_received() counts a file under _packs only while that sidecar holds. The trust is the same as for any file
+// under the inbound folder; this removes the hand-merge and catches a pack or source changed after the build.
 //
-// Drives the real validate_submission_any, merged_pack_problem, cmd_submit and cmd_merge_received. The PDFs
-// are built in the test with pypdf. Every name, address and figure is invented.
+// Every test runs with a throwaway HOME, so nothing touches the real inbound folder. PDFs are built in the test
+// with pypdf. Every name and figure is invented.
 //
 // THE BACK-TEST:
 //   git show origin/main:scripts/agent-dispatch.py > /tmp/pre.py
@@ -27,7 +30,7 @@ const DISPATCH = process.env.DISPATCH_PY ? resolve(process.env.DISPATCH_PY) : re
 const FORMAT = process.env.FORMAT_PY ? resolve(process.env.FORMAT_PY) : resolve(SCRIPTS, 'agent_email_format.py');
 
 const PRE = `
-import importlib.util, json, os, io, sys, types, tempfile, contextlib, urllib.request
+import importlib.util, json, os, io, sys, types, tempfile, contextlib, urllib.request, shutil
 from datetime import datetime, timedelta, timezone
 def boom(*a, **k): raise RuntimeError("network call in a test")
 urllib.request.urlopen = boom
@@ -35,22 +38,24 @@ sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 fspec = importlib.util.spec_from_file_location('agent_email_format', ${JSON.stringify(FORMAT)})
 aef = importlib.util.module_from_spec(fspec); sys.modules['agent_email_format'] = aef; fspec.loader.exec_module(aef)
 from pypdf import PdfWriter, PdfReader
-from pypdf.generic import NameObject, DictionaryObject, DecodedStreamObject, NumberObject
+from pypdf.generic import NameObject, DictionaryObject, DecodedStreamObject, NumberObject, ArrayObject, RectangleObject, TextStringObject
 
-TMP = tempfile.mkdtemp()
-ATT = os.path.join(TMP, "attachments")
-INB = os.path.join(ATT, "inbound", "18c0ffee00000001")
+HOME = os.environ["HOME"]
+assert HOME.startswith(tempfile.gettempdir()) or "/tmp" in HOME or "/T/" in HOME, HOME   # never the real home
+ATT = os.path.join(HOME, "knowledge-os", "attachments")
+INBOUND = os.path.join(ATT, "inbound")
+INB = os.path.join(INBOUND, "18c0ffee00000001")
 OURS = os.path.join(ATT, "ours")
+PACKS = os.path.join(INBOUND, "_packs")
 for d in (INB, OURS):
-    os.makedirs(d)
-os.environ["SEND_EMAIL_ATTACH_DIR"] = ATT
-aef.INBOUND_ATTACHMENTS = os.path.join(ATT, "inbound")
+    os.makedirs(d, exist_ok=True)
 T = "recMERGEDPACK0001"
+A4 = (595, 842)
 
 def make_pdf(path, pages):
-    """pages: ("text", words, size) | ("scan" or "badscan", image bytes, size[, drawing]) | ("odd", b"", size)."""
+    """pages: ("text", words, size) | ("scan", image bytes, size)."""
     w = PdfWriter()
-    for kind, val, size, *rest in pages:
+    for kind, val, size in pages:
         page = w.add_blank_page(*size)
         res = DictionaryObject()
         if kind == "text":
@@ -62,14 +67,11 @@ def make_pdf(path, pages):
         else:
             img = DecodedStreamObject()
             img.set_data(val)
-            img.update({NameObject("/Type"): NameObject("/XObject"),
-                        NameObject("/Subtype"): NameObject("/PS" if kind == "odd" else "/Image"),
+            img.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
                         NameObject("/Width"): NumberObject(2), NameObject("/Height"): NumberObject(2),
                         NameObject("/ColorSpace"): NameObject("/DeviceGray"), NameObject("/BitsPerComponent"): NumberObject(8)})
-            if kind == "badscan":       # stored bytes that do not decode: pypdf reads them as b""
-                img[NameObject("/Filter")] = NameObject("/FlateDecode")
             res[NameObject("/XObject")] = DictionaryObject({NameObject("/Im1"): w._add_object(img)})
-            data = rest[0].encode() if rest else b"q 100 0 0 100 50 50 cm /Im1 Do Q"
+            data = b"q 100 0 0 100 50 50 cm /Im1 Do Q"
         page[NameObject("/Resources")] = res
         cs = DecodedStreamObject()
         cs.set_data(data)
@@ -78,23 +80,11 @@ def make_pdf(path, pages):
         w.write(fh)
     return path
 
-def merge(path, parts):
-    """parts: [(pdf path, page index), ...] joined in that order with pypdf."""
-    w = PdfWriter()
-    for src, i in parts:
-        w.add_page(PdfReader(src).pages[i])
-    with open(path, "wb") as fh:
-        w.write(fh)
-    return path
-
-A4 = (595, 842)
 S1 = make_pdf(os.path.join(INB, "insurer-schedule.pdf"), [("text", "Schedule page one for an example policy.", A4),
                                                            ("text", "Schedule page two, the cover limits.", A4)])
 S2 = make_pdf(os.path.join(INB, "valuation.pdf"), [("text", "Rebuild cost [approx.] 250,000 GBP.", A4)])
 S3 = make_pdf(os.path.join(INB, "signed-scan.pdf"), [("scan", bytes([0, 255, 128, 16]), A4)])
 SOURCES = [S1, S2, S3]
-ALL = [(S1, 0), (S1, 1), (S2, 0), (S3, 0)]
-PACK = merge(os.path.join(OURS, "documents-as-received.pdf"), ALL)
 
 TRACK = "TRACK RECORD: none found (searched tasks + Gmail for email lettings@example-agent.test)\\n\\n"
 def post(doc):
@@ -102,15 +92,15 @@ def post(doc):
             f"DOCUMENT: {doc}\\n---\\nThe three documents, joined as they arrived.\\n\\n" + TRACK
             + "**Carrying this out will involve:** posting this one pack to Example Lettings Ltd.")
 def email(doc):
-    return (f"TO: lettings@example-agent.test\\nFROM: {aef.PERSONAL_SENDER}\\nSUBJECT: The documents you asked for\\n"
-            f"ATTACH: {doc}\\n---\\nHello,\\n\\nThe three documents are attached, joined as they arrived.\\n\\nKind regards\\nKevin")
+    return (TRACK + f"TO: lettings@example-agent.test\\nFROM: {aef.PERSONAL_SENDER}\\nSUBJECT: The documents you asked for\\n"
+            f"ATTACH: {doc}\\n---\\nHello,\\n\\nThe three documents are attached, joined as they arrived.\\n\\nKind regards\\nKevin"
+            "\\n\\n**Carrying this out will involve:** sending this one email to lettings@example-agent.test.")
 
-def check(output, merged_from=None):
-    """What the submit gate's file checks say: {"ok": mergedPack} or {"refused": why}."""
+def check(output):
+    """What the submit gate's file checks say: {"ok": true} or {"refused": why}."""
     try:
-        kw = {"merged_from": merged_from} if merged_from is not None else {}
-        parsed = aef.validate_submission_any(output, task_id=T, **kw)
-        return {"ok": parsed.get("mergedPack")}
+        aef.validate_submission_any(output, task_id=T)
+        return {"ok": True}
     except aef.EmailFormatError as e:
         return {"refused": str(e)}
 
@@ -118,6 +108,7 @@ def load_dispatch():
     spec = importlib.util.spec_from_file_location('d', ${JSON.stringify(DISPATCH)})
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     return m
+M = load_dispatch()
 
 def call(fn, ns):
     out, err, code = io.StringIO(), io.StringIO(), 0
@@ -129,7 +120,23 @@ def call(fn, ns):
             err.write(str(e.code))
     return {"code": code, "out": out.getvalue(), "err": err.getvalue()}
 
-def submit(output, attach, merged_from=None, task_type="Correspondence", pre_attach=None):
+def build(sources=None, name="documents-as-received.pdf", task=T):
+    r = call(M.cmd_merge_received, types.SimpleNamespace(task=task, out=name, sources=sources or SOURCES))
+    r["printed"] = json.loads(r["out"].strip().splitlines()[-1]) if r["code"] == 0 and r["out"].strip() else None
+    return r
+
+def built():
+    r = build()
+    assert r["code"] == 0, r
+    return r["printed"]["pack"]
+
+def tree():
+    out = []
+    for d, _, files in os.walk(ATT):
+        out += [os.path.relpath(os.path.join(d, f), ATT) for f in files]
+    return sorted(out)
+
+def submit(output, attach):
     """The real cmd_submit, Airtable swapped for an in-memory task (the letter-card harness)."""
     m = load_dispatch()
     AF = m.AF
@@ -137,10 +144,10 @@ def submit(output, attach, merged_from=None, task_type="Correspondence", pre_att
     m.STATE_DIR = tempfile.mkdtemp()
     os.environ.pop(m.RUN_QUEUE_ENV, None)
     agent = "recJ8J8idWE8d97tH"
-    store = {AF["name"]: "Post the documents to Example Lettings", AF["description"]: "", AF["status"]: "Today",
+    store = {AF["name"]: "Send the documents to Example Lettings", AF["description"]: "", AF["status"]: "Today",
              AF["notes"]: "", AF["teamMember"]: [agent], AF["sentForApprovalBy"]: [], AF["agentOutput"]: "",
              AF["approvalOutcome"]: None, AF["approvalFeedback"]: None, AF["approvedAt"]: None,
-             AF["taskType"]: task_type, AF["plainSummary"]: "", AF["feedbackHistory"]: ""}
+             AF["taskType"]: "Correspondence", AF["plainSummary"]: "", AF["feedbackHistory"]: ""}
     m.get_task = lambda i: {"id": i, "createdTime": (NOW - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                             "fields": dict(store)}
     def patch(i, f):
@@ -151,225 +158,228 @@ def submit(output, attach, merged_from=None, task_type="Correspondence", pre_att
     m.supersede_attachments = lambda tid, names: []
     m.fetch_role_roster = lambda: {k: {"status": "Live", "dispatchable": True} for k in m.ROLE_AGENTS}
     m.history = lambda **kw: {"terms": ["email x"], "searched": ["tasks", "Gmail"], "entries": [], "notes": []}
-    path = os.path.join(TMP, T + ".md"); open(path, "w").write(output)
-    ns = types.SimpleNamespace(task=T, agent=agent, type=task_type, output_file=path, tier1=False, attach=attach,
+    path = os.path.join(HOME, T + ".md"); open(path, "w").write(output)
+    ns = types.SimpleNamespace(task=T, agent=agent, type="Correspondence", output_file=path, tier1=False, attach=attach,
                                plain_task="The letting agent asked for the three documents as they arrived.",
-                               plain_approve="The robot posts the one pack to the letting agent.")
-    if merged_from is not None:
-        ns.merged_from = merged_from
-    if pre_attach:                 # a separate \`attach\` earlier in the round (the real cmd_attach)
-        pre = call(m.cmd_attach, types.SimpleNamespace(task=T, file=pre_attach, purpose="the pack for the reply"))
-        assert pre["code"] == 0, pre
+                               plain_approve="The robot sends the one pack to the letting agent.")
     r = call(m.cmd_submit, ns)
     r["status"] = m.sel(store[AF["status"]])
-    r["notes"] = store[AF["notes"]]
     return r
+
+def rewrite_pack(path, mutate):
+    """Edit a built pack in place with pypdf, as an agent could."""
+    w = PdfWriter(clone_from=PdfReader(path))
+    mutate(w, w.pages[len(w.pages) - 2])
+    buf = io.BytesIO(); w.write(buf)
+    open(path, "wb").write(buf.getvalue())
 `;
 
+// pypdf may live in the user's site-packages, found through HOME: keep that one path while HOME is a throwaway.
+const USER_BASE = execFileSync('python3', ['-c', 'import site; print(site.getuserbase())'], { encoding: 'utf8' }).trim();
+
 function py(body) {
-  const out = execFileSync('python3', ['-c', PRE + body],
-    { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SIGNIN_SKIP_WALK: '1' } });
+  const home = mkdtempSync(join(tmpdir(), 'od-pack-home-'));
+  const env = { ...process.env, HOME: home, PYTHONUSERBASE: USER_BASE, SIGNIN_SKIP_WALK: '1' };
+  delete env.SEND_EMAIL_ATTACH_DIR;
+  delete env.AGENT_DISPATCH_DIR;
+  const out = execFileSync('python3', ['-c', PRE + body], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env });
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-describe('finding 1545: a pack proved to be documents as received', () => {
-  it('a proved pack carrying "[approx.]" goes to Kevin, and its ATTACHED line says it was proved', () => {
-    const r = py(`print(json.dumps(submit(post(PACK), [PACK], merged_from=SOURCES)))`);
-    expect(r.err).toBe('');
-    expect(r.code).toBe(0);
-    expect(r.status).toBe('Approval');
-    const line = r.notes.split('\n').find((l) => l.includes('ATTACHED: documents-as-received.pdf'));
-    expect(line).toMatch(/proved page for page a merge of 3 files as received/);
-    expect(r.notes).not.toMatch(/\[approx\.\]/);        // no file contents in Notes
+const PLACEHOLDER = /still carries a placeholder \('\[approx\.\]'\)/;
+const REBUILD = /is under the packs folder but is not a pack as received: .*Rebuild it with `python3 scripts\/agent-dispatch\.py merge-received/;
+
+describe('finding 1545: merge-received is the only maker of a pack', () => {
+  it('a built pack carrying "[approx.]" passes the placeholder check and goes to Kevin', () => {
+    const r = py(`
+pack = built()
+print(json.dumps({"pack": pack, "post": submit(post(pack), [pack]), "email": check(email(pack)),
+                  "emailSubmit": submit(email(pack), [pack])}))`);
+    expect(r.pack).toMatch(/\/knowledge-os\/attachments\/inbound\/_packs\/recMERGEDPACK0001\/documents-as-received\.pdf$/);
+    expect(r.post.code).toBe(0);
+    expect(r.post.status).toBe('Approval');
+    expect(r.email.ok).toBe(true);
+    expect(r.emailSubmit.code).toBe(0);
+    expect(r.emailSubmit.status).toBe('Approval');
   });
 
-  it('an email card whose pack went on the card by an earlier attach gets one MERGED PACK line', () => {
-    const r = py(`print(json.dumps(submit(TRACK + email(PACK) + "\\n\\n**Carrying this out will involve:** sending this one email to lettings@example-agent.test.", None, merged_from=SOURCES, pre_attach=[PACK])))`);
-    expect(r.err).not.toMatch(/ERROR/);
-    expect(r.code).toBe(0);
-    const lines = r.notes.split('\n').filter((l) => l.includes('MERGED PACK (round 1)'));
-    expect(lines).toEqual([expect.stringMatching(/documents-as-received\.pdf proved page for page a merge of 3 files as received$/)]);
-  });
-
-  it('the same proof lets an email\'s ATTACH pack past the placeholder check', () => {
-    const r = py(`print(json.dumps(check(email(PACK), SOURCES)))`);
-    expect(r.refused).toBeUndefined();
-    expect(r.ok).toEqual({ file: 'documents-as-received.pdf', sources: 3 });
-  });
-
-  it('CONTROL: the same pack with no --merged-from is judged as today and refused for "[approx.]"', () => {
-    const r = py(`print(json.dumps({"check": check(post(PACK)), "submit": submit(post(PACK), [PACK])}))`);
-    expect(r.check.refused).toMatch(/still carries a placeholder \('\[approx\.\]'\)/);
-    expect(r.submit.code).toBe(1);
-    expect(r.submit.status).toBe('Today');
+  it('copies the pages unchanged and in order, writes only the pack and its sidecar, and prints the ATTACH line', () => {
+    const r = py(`
+before = tree()
+res = build()
+pack = res["printed"]["pack"]
+meta = json.load(open(pack + ".pack.json"))
+reader = PdfReader(pack)
+print(json.dumps({"res": res, "added": sorted(set(tree()) - set(before)), "meta": meta,
+                  "texts": [p.extract_text() for p in reader.pages], "sha": aef.file_sha256(pack),
+                  "srcSha": [aef.file_sha256(s) for s in SOURCES], "real": [os.path.realpath(s) for s in SOURCES],
+                  "leftovers": [f for f in tree() if f.endswith(".tmp")]}))`);
+    expect(r.res.code).toBe(0);
+    expect(r.res.printed.attachLine).toBe(`ATTACH: ${r.res.printed.pack}`);
+    expect(r.added).toEqual(['inbound/_packs/recMERGEDPACK0001/documents-as-received.pdf',
+      'inbound/_packs/recMERGEDPACK0001/documents-as-received.pdf.pack.json']);
+    expect(r.leftovers).toEqual([]);
+    expect(r.texts).toEqual(['Schedule page one for an example policy.', 'Schedule page two, the cover limits.',
+      'Rebuild cost [approx.] 250,000 GBP.', '']);
+    expect(r.meta.sha256).toBe(r.sha);
+    expect(r.meta.pages).toBe(4);
+    expect(r.meta.sources.map((s) => s.path)).toEqual(r.real);
+    expect(r.meta.sources.map((s) => s.sha256)).toEqual(r.srcSha);
+    expect(r.meta.sources.map((s) => s.pages)).toEqual([2, 1, 1]);
+    expect(r.meta.builtAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   });
 
   it('CONTROL: a single file of ours carrying "[approx.]" is still refused', () => {
     const r = py(`
 ours = make_pdf(os.path.join(OURS, "our-letter.pdf"), [("text", "Rebuild cost [approx.] 250,000 GBP.", A4)])
-print(json.dumps(check(email(ours))))`);
-    expect(r.refused).toMatch(/still carries a placeholder/);
+print(json.dumps(check(post(ours))))`);
+    expect(r.refused).toMatch(PLACEHOLDER);
   });
 
-  it('refuses an extra page', () => {
-    const r = py(`
-p = merge(os.path.join(OURS, "extra.pdf"), ALL + [(S1, 0)])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/the pack has 5 pages and the 3 sources have 4 between them/);
-  });
-
-  it('refuses a missing page', () => {
-    const r = py(`
-p = merge(os.path.join(OURS, "missing.pdf"), ALL[:3])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/the pack has 3 pages and the 3 sources have 4 between them/);
-  });
-
-  it('refuses reordered pages, naming the page', () => {
-    const r = py(`
-p = merge(os.path.join(OURS, "reordered.pdf"), [ALL[1], ALL[0], ALL[2], ALL[3]])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/page 1 of the pack \(page 1 of insurer-schedule\.pdf\) does not carry the same text/);
-  });
-
-  it('refuses sources named in another order than the pack', () => {
-    const r = py(`print(json.dumps(check(post(PACK), [S2, S1, S3])))`);
-    expect(r.refused).toMatch(/page 1 of the pack \(page 1 of valuation\.pdf\)/);
-  });
-
-  it('refuses a page whose text was changed', () => {
-    const r = py(`
-fake = make_pdf(os.path.join(TMP, "fake.pdf"), [("text", "Rebuild cost [approx.] 950,000 GBP.", A4)])
-p = merge(os.path.join(OURS, "changed.pdf"), [ALL[0], ALL[1], (fake, 0), ALL[3]])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/page 3 of the pack \(page 1 of valuation\.pdf\) does not carry the same text/);
-  });
-
-  it('refuses a page of another size', () => {
-    const r = py(`
-big = make_pdf(os.path.join(TMP, "big.pdf"), [("text", "Rebuild cost [approx.] 250,000 GBP.", (612, 1008))])
-p = merge(os.path.join(OURS, "size.pdf"), [ALL[0], ALL[1], (big, 0), ALL[3]])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/page 3 of the pack .* is a different size or turn/);
-  });
-
-  it('refuses a source that is not as received', () => {
-    const r = py(`
-mine = make_pdf(os.path.join(OURS, "valuation.pdf"), [("text", "Rebuild cost [approx.] 250,000 GBP.", A4)])
-p = merge(os.path.join(OURS, "notreceived.pdf"), [ALL[0], ALL[1], (mine, 0), ALL[3]])
-print(json.dumps(check(post(p), [S1, mine, S3])))`);
-    expect(r.refused).toMatch(/--merged-from valuation\.pdf is not as received/);
-  });
-
-  it('refuses a source that is not a PDF, saying to convert nothing by hand', () => {
-    const r = py(`
-img = os.path.join(INB, "photo.jpg"); open(img, "wb").write(b"\\xff\\xd8 not really a picture")
-print(json.dumps(check(post(PACK), [S1, S2, img])))`);
-    expect(r.refused).toMatch(/photo\.jpg is not a PDF.*convert nothing by hand, and raise it/);
-  });
-
-  it('a scanned page is proved by its bytes: another image refuses', () => {
-    const r = py(`
-other = make_pdf(os.path.join(TMP, "other-scan.pdf"), [("scan", bytes([0, 255, 128, 17]), A4)])
-p = merge(os.path.join(OURS, "scan-image.pdf"), ALL[:3] + [(other, 0)])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/page 4 of the pack \(page 1 of signed-scan\.pdf\) has no text to compare and its drawing or images differ/);
-  });
-
-  it('a scanned page is proved by its bytes: the same image drawn differently refuses', () => {
-    const r = py(`
-other = make_pdf(os.path.join(TMP, "moved-scan.pdf"), [("scan", bytes([0, 255, 128, 16]), A4, "q 10 0 0 10 50 50 cm /Im1 Do Q")])
-p = merge(os.path.join(OURS, "scan-drawing.pdf"), ALL[:3] + [(other, 0)])
-print(json.dumps(check(post(p), SOURCES)))`);
-    expect(r.refused).toMatch(/page 4 of the pack .* drawing or images differ/);
-  });
-
-  it('a scanned page is proved by its STORED bytes: two different damaged images never match', () => {
-    const r = py(`
-a = make_pdf(os.path.join(INB, "damaged-a.pdf"), [("badscan", b"not zlib, version a", A4)])
-b = make_pdf(os.path.join(TMP, "damaged-b.pdf"), [("badscan", b"not zlib, version b", A4)])
-p = merge(os.path.join(OURS, "damaged-pack.pdf"), [(b, 0)])
-print(json.dumps(check(post(p), [a])))`);
-    expect(r.refused).toMatch(/page 1 of the pack \(page 1 of damaged-a\.pdf\) has no text to compare/);
-  });
-
-  it('a scanned page whose drawing cannot be read is refused, never passed, even when both sides match', () => {
-    const r = py(`
-odd = make_pdf(os.path.join(INB, "odd.pdf"), [("odd", b"", A4)])
-p = merge(os.path.join(OURS, "odd-pack.pdf"), [(odd, 0)])
-print(json.dumps(check(post(p), [odd])))`);
-    expect(r.refused).toMatch(/page 1 of the pack \(page 1 of odd\.pdf\) could not be proved the same/);
-  });
-
-  it('--merged-from on a card whose file is already as received proves nothing and is refused', () => {
-    const r = py(`print(json.dumps(check(post(S2), [S2])))`);
-    expect(r.refused).toMatch(/--merged-from was given but the card's file \(valuation\.pdf\) was not proved as a pack/);
-  });
-
-  it('every other check still runs on a proved pack: an email ATTACH outside the sendable folders is refused', () => {
-    const r = py(`
-elsewhere = os.path.join(TMP, "documents-as-received.pdf")
-merge(elsewhere, ALL)
-print(json.dumps(check(email(elsewhere), SOURCES)))`);
-    expect(r.refused).toMatch(/ATTACH is outside the attachments directory/);
-  });
-
-  it('every other check still runs on a proved pack: a letter with an em dash is refused', () => {
-    const r = py(`
-dash = make_pdf(os.path.join(INB, "dash.pdf"), [("text", "Cover note \\u2014 as sent.", A4)])
-p = merge(os.path.join(OURS, "dash-pack.pdf"), [(dash, 0)])
-print(json.dumps(check(post(p), [dash])))`);
-    expect(r.refused).toMatch(/em dash/);
-  });
-
-  it('--merged-from on a card that is not Correspondence is refused', () => {
-    const r = py(`print(json.dumps(submit(post(PACK), [PACK], merged_from=SOURCES, task_type="Drafting")))`);
-    expect(r.code).toBe(1);
-    expect(r.err).toMatch(/--merged-from proves the file .* only a Correspondence card carries one/);
+  it('CONTROL: a single file as received carrying "[approx.]" still passes', () => {
+    const r = py(`print(json.dumps(check(post(S2))))`);
+    expect(r.ok).toBe(true);
   });
 });
 
-describe('finding 1545: merge-received builds the pack and prints the flags', () => {
-  it('joins the sources in order, writes only the pack, and the pack proves at submit', () => {
-    const r = py(`
-m = load_dispatch()
-out = os.path.join(OURS, "built.pdf")
-before = sorted(os.listdir(INB))
-res = call(m.cmd_merge_received, types.SimpleNamespace(out=out, sources=SOURCES))
-printed = json.loads(res["out"].strip().splitlines()[-1])
-print(json.dumps({"res": res, "printed": printed, "same": sorted(os.listdir(INB)) == before,
-                  "check": check(post(out), SOURCES)}))`);
-    expect(r.res.code).toBe(0);
-    expect(r.printed.sources).toBe(3);
-    expect(r.printed.flags.match(/--merged-from /g).length).toBe(3);
-    expect(r.printed.flags.indexOf('insurer-schedule.pdf')).toBeLessThan(r.printed.flags.indexOf('signed-scan.pdf'));
-    expect(r.same).toBe(true);
-    expect(r.check.ok).toEqual({ file: 'built.pdf', sources: 3 });
-  });
-
-  it('refuses to write the pack into the inbound folder, where it would pass as received unproved', () => {
-    const r = py(`
-m = load_dispatch()
-out = os.path.join(INB, "built.pdf")
-res = call(m.cmd_merge_received, types.SimpleNamespace(out=out, sources=SOURCES))
-print(json.dumps({"res": res, "exists": os.path.exists(out)}))`);
-    expect(r.res.code).toBe(1);
-    expect(r.res.err).toMatch(/refusing to write the pack under/);
-    expect(r.exists).toBe(false);
-  });
-
-  it('refuses a source that is not as received, or not a PDF, and writes nothing', () => {
-    const r = py(`
-m = load_dispatch()
+describe('finding 1545: a file under _packs that is not a sound pack is not as received', () => {
+  const cases = [
+    ['a PDF copied there by hand, with no sidecar', `
+p = os.path.join(PACKS, T, "hand.pdf"); os.makedirs(os.path.dirname(p), exist_ok=True)
+shutil.copy(S2, p)`, /merge-received did not build it/],
+    ['a pack edited after it was built', `
+p = built()
+open(p, "ab").write(b"\\n% one more line\\n")`, /it changed after merge-received built it/],
+    ['a pack whose source changed', `
+p = built()
+make_pdf(S1, [("text", "Schedule page one, changed.", A4), ("text", "Schedule page two, the cover limits.", A4)])`,
+    /a source it was built from has changed \(insurer-schedule\.pdf\)/],
+    ['a pack whose source was deleted', `
+p = built()
+os.remove(S3)`, /a source it was built from is gone \(signed-scan\.pdf\)/],
+    ['a sidecar naming a source outside the inbound folder', `
+p = built()
 mine = make_pdf(os.path.join(OURS, "mine.pdf"), [("text", "Our own words.", A4)])
+meta = json.load(open(p + ".pack.json"))
+meta["sources"][0] = {"path": mine, "sha256": aef.file_sha256(mine), "pages": 1}
+json.dump(meta, open(p + ".pack.json", "w"))`, /a source it names is not a document as received \(mine\.pdf\)/],
+    ['a sidecar naming another pack as its source', `
+p = built()
+q = build(name="second.pdf")["printed"]["pack"]
+meta = json.load(open(p + ".pack.json"))
+meta["sources"][0] = {"path": q, "sha256": aef.file_sha256(q), "pages": 4}
+json.dump(meta, open(p + ".pack.json", "w"))`, /a source it names is not a document as received \(second\.pdf\)/],
+    ['a sidecar that is not in the shape merge-received writes', `
+p = built()
+open(p + ".pack.json", "w").write("[1, 2, 3]")`, /not in the shape merge-received writes/],
+  ];
+  for (const [label, setup, why] of cases) {
+    it(`${label}: refused for its placeholder, with the rebuild named`, () => {
+      const r = py(`${setup}
+print(json.dumps({"received": aef.as_received(p), "check": check(post(p))}))`);
+      expect(r.received).toBe(false);
+      expect(r.check.refused).toMatch(PLACEHOLDER);
+      expect(r.check.refused).toMatch(REBUILD);
+      expect(r.check.refused).toMatch(why);
+    });
+  }
+
+  // The attack on PR 1078 (2 Dec 2026), shapes B1a to B1d: each needed an agent-made pack. Under this design an
+  // agent can only edit a built pack, and every edit changes its sha256.
+  const edits = [
+    ['B1a a white box over a text page', `
+def m(w, page):
+    cs = DecodedStreamObject(); cs.set_data(b"q 1 1 1 rg 60 690 400 30 re f Q")
+    page[NameObject("/Contents")] = ArrayObject([page["/Contents"], w._add_object(cs)])`],
+    ['B1b an annotation carrying words', `
+def m(w, page):
+    a = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/FreeText"),
+                          NameObject("/Rect"): RectangleObject([60, 600, 400, 640]),
+                          NameObject("/Contents"): TextStringObject("Rebuild cost 950,000 GBP")})
+    page[NameObject("/Annots")] = ArrayObject([w._add_object(a)])`],
+    ['B1c a CropBox that hides the page', `
+def m(w, page):
+    page[NameObject("/CropBox")] = RectangleObject([0, 0, 10, 10])`],
+    ['B1d a swapped scan image', `
+def m(w, page):
+    nxt = w.pages[len(w.pages) - 1]
+    img = nxt["/Resources"]["/XObject"]["/Im1"].get_object()
+    img.set_data(bytes([255, 255, 255, 255]))`],
+  ];
+  for (const [label, mutate] of edits) {
+    it(`${label}, made to a built pack, is caught by its sha256`, () => {
+      const r = py(`${mutate}
+p = built()
+rewrite_pack(p, m)
+print(json.dumps({"received": aef.as_received(p), "check": check(post(p))}))`);
+      expect(r.received).toBe(false);
+      expect(r.check.refused).toMatch(/it changed after merge-received built it/);
+    });
+  }
+});
+
+describe('finding 1545: merge-received refuses what is not as received, and writes nothing', () => {
+  const cases = [
+    ['a source outside the inbound folder', `
+mine = make_pdf(os.path.join(OURS, "mine.pdf"), [("text", "Our own [approx.] words.", A4)])
+r = build([S1, mine])`, /is not under .* once its links and '\.\.' are followed/],
+    ['a link inside the inbound folder that points out', `
+mine = make_pdf(os.path.join(OURS, "mine.pdf"), [("text", "Our own [approx.] words.", A4)])
+link = os.path.join(INB, "link.pdf"); os.symlink(mine, link)
+r = build([S1, link])`, /is not under .* once its links and '\.\.' are followed/],
+    ['a path that climbs out with ..', `
+mine = make_pdf(os.path.join(OURS, "mine.pdf"), [("text", "Our own [approx.] words.", A4)])
+r = build([S1, os.path.join(INB, "..", "..", "ours", "mine.pdf")])`, /is not under .* once its links and '\.\.' are followed/],
+    ['a source that is not a PDF', `
 img = os.path.join(INB, "photo.jpg"); open(img, "wb").write(b"\\xff\\xd8 not really a picture")
-a = call(m.cmd_merge_received, types.SimpleNamespace(out=os.path.join(OURS, "a.pdf"), sources=[S1, mine]))
-b = call(m.cmd_merge_received, types.SimpleNamespace(out=os.path.join(OURS, "b.pdf"), sources=[S1, img]))
-print(json.dumps({"a": a, "b": b, "wrote": [os.path.exists(os.path.join(OURS, n)) for n in ("a.pdf", "b.pdf")]}))`);
-    expect(r.a.code).toBe(1);
-    expect(r.a.err).toMatch(/is not a file under .* so it is not as received/);
-    expect(r.b.code).toBe(1);
-    expect(r.b.err).toMatch(/photo\.jpg is not a PDF/);
-    expect(r.wrote).toEqual([false, false]);
+r = build([S1, img])`, /photo\.jpg is not a PDF\. .*convert nothing by hand, and raise it/],
+    ['the same source twice', `
+r = build([S1, S2, S2])`, /valuation\.pdf is named twice/],
+    ['the same source twice under another spelling', `
+r = build([S2, os.path.join(INB, ".", "valuation.pdf")])`, /valuation\.pdf is named twice/],
+    ['a source under the packs folder', `
+first = built()
+r = build([S1, first], name="again.pdf")`, /is under the packs folder: a pack is never a source/],
+    ['a name with a folder in it', `
+r = build(name="../escape.pdf")`, /--out must be a file name/],
+    ['a name that does not end .pdf', `
+r = build(name="pack.txt")`, /--out must be a file name/],
+    ['a task that is not a record id', `
+r = build(task="../../ours")`, /--task must be a task record id/],
+  ];
+  for (const [label, setup, why] of cases) {
+    it(`refuses ${label}`, () => {
+      // The listing is taken just before the build, after the fixtures exist.
+      const r = py(`${setup.replace('r = build(', 'before = tree()\nr = build(')}
+print(json.dumps({"r": r, "added": sorted(set(tree()) - set(before))}))`);
+      expect(r.r.code).toBe(1);
+      expect(r.r.err).toMatch(why);
+      expect(r.added).toEqual([]);
+    });
+  }
+
+  it('refuses a packs folder reached through a link, and writes nothing there', () => {
+    const r = py(`
+os.makedirs(os.path.join(HOME, "elsewhere"))
+os.makedirs(INBOUND, exist_ok=True)
+os.symlink(os.path.join(HOME, "elsewhere"), PACKS)
+r = build()
+print(json.dumps({"r": r, "elsewhere": os.listdir(os.path.join(HOME, "elsewhere"))}))`);
+    expect(r.r.code).toBe(1);
+    expect(r.r.err).toMatch(/is reached through a link/);
+    expect(r.elsewhere).toEqual([]);
+  });
+});
+
+describe('the card carries the file the email names (attack on PR 1078, shape B2e)', () => {
+  it('another file of the same name, carrying a placeholder, cannot go on the card beside a clean ATTACH', () => {
+    const r = py(`
+pack = built()
+os.makedirs(os.path.join(OURS, "other"))
+impostor = make_pdf(os.path.join(OURS, "other", "documents-as-received.pdf"), [("text", "Invented figure [approx.] 999,999 GBP.", A4)])
+print(json.dumps(submit(email(pack), [impostor])))`);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/the file attached as 'documents-as-received\.pdf' is not the file the email's ATTACH line names/);
+    expect(r.status).toBe('Today');
   });
 });
