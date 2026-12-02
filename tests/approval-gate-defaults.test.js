@@ -204,7 +204,8 @@ describe('the rules are enforced where they cannot be skipped', () => {
     // 18 Nov 2026: the call also carries task_id, so the ATTACH type and root checks the send
     // path runs can run here, before Kevin decides (round 2 of PR 962). Still the strict one.
     const src = readFileSync(DISPATCH, 'utf8');
-    expect(src).toMatch(/validate_any_submission\(output(?:, task_name=_pn)?(?:, task_id=args\.task)?\)/);
+    // 2 Dec 2026: and the --merged-from sources, so a proved pack of documents as received passes (finding 1545).
+    expect(src).toMatch(/validate_any_submission\(output(?:, task_name=_pn)?(?:, task_id=args\.task)?(?:, merged_from=_merged)?\)/);
     expect(src, 'submit fell back to the permissive parser')
       .not.toMatch(/^\s*parse_email_output\(output\)/m);
   });
