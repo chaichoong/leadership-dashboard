@@ -1108,8 +1108,9 @@ print(json.dumps({"off": [off["raised"], rc.agent_late_line(off)], "dry": [dry["
     expect(r.assignee).toBeNull();
     expect(r.key).toBe('RENT AGENT KEY: recAgent:2026-09-30');
     expect(r.tenancies).toEqual(['recAgent']);
-    // Kevin's decision card recinoFWz6fQ6JVVB (16 Nov 2026): from info@, signed Roy Lavin, Agile Lets.
-    expect(r.desc).toContain('It goes from info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line');
+    // Kevin's decision card recinoFWz6fQ6JVVB (16 Nov 2026) put this mail on info@, and his ruling of
+    // 26 Nov 2026 (task recVkxhoYY0BrTSJU) changed its sign-off to the company's own name.
+    expect(r.desc).toContain('It goes from info@agilelets.co.uk, signed Agile Lets on a line of its own');
     // Only the open ROY step is offered to his email again (its ledger never sends a second copy); the agent's card never.
     expect(r.mailed).toEqual([['recOPENROY000001', 'roy@example.test']]);
     expect(r.line).toMatch(/^Agent-managed late rent raised: AGENT RENT LATE: Example Lettings/);

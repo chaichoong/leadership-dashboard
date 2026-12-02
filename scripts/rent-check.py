@@ -1070,8 +1070,9 @@ def agent_late_plan(res, tenancies, existing, day, tenants=()):
             name = f"{title} ({count}, second email)"
             ask = [f"The email to the letting agent went on {sent('first')} and the rent has still not arrived. One "
                    "email covers every unit above. Draft a second, firmer email, from info@agilelets.co.uk, signed "
-                   "Roy Lavin, then Agile Lets on the next line, in the thread of the first email where it went from "
-                   "info@, asking for the payment date in writing. Nothing goes to the tenant."]
+                   "Agile Lets on a line of its own (Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU), in the thread of "
+                   "the first email where it went from info@, asking for the payment date in writing. Nothing goes "
+                   "to the tenant."]
         else:
             name = f"{title} ({count}): phone the letting agent"
             ask = [f"Two emails to the letting agent ({sent('first')} and {sent('second')}) and the rent for "

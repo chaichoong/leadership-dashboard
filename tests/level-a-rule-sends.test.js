@@ -105,7 +105,10 @@ describe('the send gate re-checks every rule at send time', () => {
   it('passes its selftest, including the rule refusals', () => {
     const out = execFileSync('python3', [SEND, 'selftest'], { encoding: 'utf8' });
     expect(out).toMatch(/selftest OK/);
-    expect((out.match(/PASS rule:/g) || []).length).toBe(13);
+    // 14 since 2 Dec 2026 (finding 20261126-agent-dispatch-1461): the quote-request branch gained a case
+    // for each sign-off it accepts, Kevin's 22 Oct pair and the `Agile Lets` of his 26 Nov ruling,
+    // beside the wrong-signer refusal that was already there.
+    expect((out.match(/PASS rule:/g) || []).length).toBe(14);
   });
 
   it('the coverage marker the rule reads is the one submit writes', () => {
