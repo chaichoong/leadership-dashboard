@@ -258,6 +258,47 @@ print(json.dumps([l, m, n]))`);
     expect(out[2].colour).toBe('grey');
   });
 
+  it('a broken first-time figure: the fall-back colour is the final verdict\'s own band, and with no final verdicts the line is grey and names the fault', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+a = A.judge_firsttime({"asIs": 75, "total": 100, "firstError": "tally broke"})
+b = A.judge_firsttime({"asIs": 0, "total": 0, "firstError": "tally broke"})
+print(json.dumps([a, b]))`);
+    expect(out[0].colour).toBe('amber');                  // 75% of final verdicts: amber, not a fixed green
+    expect(out[0].number).toBe(75);
+    expect(out[1].colour).toBe('grey');
+    expect(out[1].answer).toContain('the first-time figure could not be read (tally broke)');
+  });
+
+  it('the week that straddles the change compares the lights the old way, so the new rule alone is not "worse"', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+def lines(first_time, as_is):
+    ls = [A.line(d["key"], "green", "fine", 0, (), [], "s") for d in A.LINES if d["key"] != "firsttime"]
+    ls.append(A.judge_firsttime({"asIs": as_is, "total": 100, "first": {"cards": 100, "firstTime": first_time}}))
+    return sorted(ls, key=lambda l: l["n"])
+def run(first_time, as_is, last_day, prev_keep="green"):
+    ls = lines(first_time, as_is)
+    lights = A.build_lights(ls, A.group_verdicts(ls))
+    keep = [x for x in lights if x["key"] == "keep"][0]
+    old = A.lights_the_old_way(ls, last_day)
+    prev = {x["key"]: "green" for x in lights}; prev["keep"] = prev_keep
+    v = A.team_verdict({"number": 3, "atLeast": False}, {"number": 3}, lights, prev, ls, old)
+    return {"keep": keep["colour"], "old": (old or {}).get("keep"), "worse": v["worseLights"], "turned": v["turnedRed"], "red": v["redLights"]}
+print(json.dumps([
+    run(73, 92, "2026-11-29"),            # amber only because the rule changed: not worse
+    run(73, 92, "2026-12-02"),            # last week already judged the new way: compared as shown
+    run(73, 75, "2026-11-29"),            # amber the old way too: really worse than last week's green
+    run(60, 92, "2026-11-29"),            # red the new way, green the old way: named red, not "went red"
+    run(60, 60, "2026-11-29"),            # red both ways: it did go red
+]))`);
+    expect(out[0]).toEqual({ keep: 'amber', old: 'green', worse: [], turned: [], red: [] });
+    expect(out[1]).toEqual({ keep: 'amber', old: null, worse: ['keep'], turned: [], red: [] });
+    expect(out[2]).toEqual({ keep: 'amber', old: 'amber', worse: ['keep'], turned: [], red: [] });
+    expect(out[3]).toEqual({ keep: 'red', old: 'green', worse: [], turned: [], red: ['keep'] });
+    expect(out[4]).toEqual({ keep: 'red', old: 'red', worse: ['keep'], turned: ['keep'], red: ['keep'] });
+  });
+
   it('a fault in the first-time figure falls back to the old colour and figure, says so, and logs it', () => {
     const out = execFileSync('/usr/bin/python3', ['-c', `
 import importlib.util, json, os, sys

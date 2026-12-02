@@ -642,6 +642,8 @@ def judge_firsttime(f):
     first = f.get("first") or {}
     cards = int(first.get("cards") or 0) if not f.get("firstError") else 0
     if not total and not cards:
+        if f.get("firstError"):   # nothing was read: say why, never "no verdicts" (review of PR 1063)
+            return grey("firsttime", "the first-time figure could not be read (%s)" % f["firstError"], src)
         return grey("firsttime", "no verdicts in the last 14 days", src)
     as_is = int(f.get("asIs") or 0)
     final_pct = round(100.0 * as_is / total) if total else None
@@ -680,11 +682,33 @@ def judge_firsttime(f):
         if f.get("other"):
             extra.append(["Final verdict: other", f["other"]])
     extra += [["All final verdicts", total], ["The colour is judged on", judged_on]]
-    # A rate, not a count of problems: its colour drives the "It can keep going" light only.
+    # A rate, not a count of problems: it never adds to "Things needing a fix". Its colour feeds the
+    # "It can keep going" light, and through it the overall and team verdicts.
     out = line("firsttime", colour, answer, pct, (), extra, src, short=short if colour != "green" else None)
     if not f.get("firstError"):
         out["historyKey"] = FIRSTTIME_HISTORY_KEY
+    if final_pct is not None:
+        out["finalColour"] = band(final_pct)   # the colour the old way: see lights_the_old_way()
     return out
+
+
+# The day the line's colour moved from the final verdict to the first-time figure (Kevin, 2 Dec 2026).
+FIRSTTIME_COLOUR_FROM = "2026-12-02"
+
+
+def lights_the_old_way(lines, last_week_day):
+    """{light key: colour} with "Drafts are right first time" coloured on the final verdict, as it
+    was before FIRSTTIME_COLOUR_FROM, or None when last week's lights were already judged the new
+    way. The verdict compares this week's lights with last week's stored ones; for the one week
+    that straddles the change it compares both the old way, so the change of rule alone never
+    reads as the team getting worse (review of PR 1063). What is shown is always the new way."""
+    if not last_week_day or str(last_week_day)[:10] >= FIRSTTIME_COLOUR_FROM:
+        return None
+    if not any(l.get("key") == "firsttime" and l.get("finalColour") for l in lines):
+        return None
+    old = [dict(l, colour=l["finalColour"]) if l.get("key") == "firsttime" and l.get("finalColour") else l
+           for l in lines]
+    return {x["key"]: x["colour"] for x in build_lights(old, group_verdicts(old))}
 
 
 def handback_colour(score):
@@ -1223,7 +1247,7 @@ def weekly_series(hist, now, head):
     return weeks, first.isoformat()
 
 
-def team_verdict(head, last_week, lights, prev_lights, lines):
+def team_verdict(head, last_week, lights, prev_lights, lines, compare_lights=None):
     """The answer at the top right, never better than the truth. In this order:
       1. red "Getting worse": with a number from last week, a light red now that was not on
          record as red at the end of last week (green, amber, grey or no record at all: review
@@ -1241,12 +1265,15 @@ def team_verdict(head, last_week, lights, prev_lights, lines):
     lw_floor = bool((last_week or {}).get("atLeast"))
     prev = prev_lights or {}
     reds = [x for x in lights if x["colour"] == "red"]
+    # `compare_lights` (lights_the_old_way): the colour to hold against last week's stored light when
+    # the rule behind a light changed in between. Every red light is still named below, as shown.
+    was = lambda x: (compare_lights or {}).get(x["key"], x["colour"])   # noqa: E731
     # Only red on record at the end of last week is "red last week". With no week to compare at
     # all (the first week), nothing is said to have gone red: the answer is "Can't tell" anyway.
-    turned = [x for x in reds if prev.get(x["key"]) != "red"] if isinstance(lw, int) else []
+    turned = [x for x in reds if was(x) == "red" and prev.get(x["key"]) != "red"] if isinstance(lw, int) else []
     unrecorded = [x for x in turned if prev.get(x["key"]) not in ("green", "amber")]
-    worse = [x for x in lights if x["colour"] in RANK and prev.get(x["key"]) in RANK
-             and RANK[x["colour"]] > RANK[prev[x["key"]]]]
+    worse = [x for x in lights if was(x) in RANK and prev.get(x["key"]) in RANK
+             and RANK[was(x)] > RANK[prev[x["key"]]]]
     greys = [l for l in lines if l["colour"] == "grey"]
     known = isinstance(n, int)
     higher = known and isinstance(lw, int) and n > lw and not lw_floor
@@ -1328,7 +1355,12 @@ def build_payload(lines, history, now, history_check=None):
     compare = head
     if last_week and not last_week.get("perFault") and isinstance(head.get("perTask"), int):
         compare = dict(head, number=head["perTask"])
-    verdict = team_verdict(compare, last_week, lights, prev, lines)
+    old_way = lights_the_old_way(lines, last_week["day"]) if last_week else None
+    verdict = team_verdict(compare, last_week, lights, prev, lines, old_way)
+    if old_way and any(old_way.get(x["key"]) != x["colour"] for x in lights):
+        verdict["reason"] += (" (the lights are compared with last week the old way: from 2 Dec 2026 "
+                              "\"Drafts are right first time\" is coloured on first-time approvals)")
+        verdict["comparedOldLights"] = True
     if compare is not head:
         verdict["reason"] += " (both weeks counted the old way, one per blocked task, to compare like with like)"
         verdict["comparedPerTask"] = True
