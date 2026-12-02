@@ -96,6 +96,7 @@ from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
+    fold_for_compare,
     CARRY_OUT_MARKER,
     CARRY_OUT_RE,
     CARRY_OUT_TAIL_MAX,
@@ -10317,10 +10318,11 @@ def cmd_revise(args):
     if not revised:
         sys.exit("ERROR: refusing to store an empty revision")
     original = str(t["agentOutput"] or "").strip()
-    if revised == original:
+    if revised == original or fold_for_compare(revised) == fold_for_compare(original):
         # An unchanged "revision" means the edit was not applied. Letting it
         # pass would tick the box while sending the text Kevin asked to change,
-        # which is the bug this command exists to end.
+        # which is the bug this command exists to end. A change of white space or
+        # an invisible character is no change (PR 1073, attack round 3).
         sys.exit(f"ERROR: refusing to revise {args.task} — the text is "
                  "identical to what was approved, so the edit was not applied. "
                  f"Kevin asked for: {str(t['feedback'])[:200]}")
@@ -11038,6 +11040,9 @@ def cmd_signed(args):
     them). Reopens the task for the agent that raised it, with the PDF
     path and the next step in Notes, and clears the gate-1 verdict so the
     gate-2 submission is judged on its own."""
+    # --agreement goes into Notes raw, line breaks and all: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement):
+        sys.exit(f"ERROR: refusing the --agreement on {args.task}: {typed_stamp_problem(args.agreement)}.")
     rec = get_task(args.task)
     tf = rec.get("fields", {}) or {}
     notes = str(tf.get(AF["notes"]) or "")
@@ -11102,6 +11107,10 @@ def cmd_signed_for_kevin(args):
     """The robot signed a SIGN AS KEVIN agreement (16 Oct 2026): one dated line on the task's trail,
     so the card shows what happened. Called by `agent-browser.js sign` after Adobe's own page stopped
     reading "Waiting For Me to Sign"; the robot's ledger row is the proof `complete` reads."""
+    # --agreement and --status go into Notes raw: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement, args.status):
+        sys.exit(f"ERROR: refusing the --agreement/--status on {args.task}: "
+                 f"{typed_stamp_problem(args.agreement, args.status)}.")
     if not robot_signed(args.task, args.agreement_id):
         sys.exit(f"ERROR: refusing to stamp {args.task} — the robot's ledger has no signature for "
                  f"{args.agreement_id}, so nothing says it was signed.")
@@ -11233,6 +11242,17 @@ TYPED_STAMP_RE = re.compile(r"\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-em
 TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
 
 
+# A forged revise mark (attack on PR 1073, round 2, 2 Dec 2026). The send script carries out an "Approved with
+# minor edits" card only after `revise` wrote its EDITS APPLIED block, and annotate keeps line breaks, so a note
+# holding a second line "[<time> — agent] EDITS APPLIED: ..." with the archive heading under it passed for that
+# block and sent the words Kevin asked to change. A note may not open a line with an agent stamp of its own, and
+# may not carry the mark or the heading anywhere: only `revise` (and cost-record.py note-applied) write them.
+TYPED_AGENT_LINE_RE = re.compile(r"^[ \t]*\[[^\]\n]*[—–-][ \t]*agent[ \t]*\]", re.M | re.I)
+EDITS_ARCHIVE_HEAD = "--- TEXT KEVIN APPROVED, BEFORE THE EDIT ---"
+TYPED_REVISE_RE = re.compile(re.escape(EDITS_APPLIED_MARK.rstrip(":")) + r"[ \t]*:|"
+                             + r"TEXT[ \t]+KEVIN[ \t]+APPROVED,?[ \t]+BEFORE[ \t]+THE[ \t]+EDIT", re.I)
+
+
 def typed_stamp_problem(*texts):
     """Why an agent's own words may not go into Notes: they hold a line only code writes."""
     for text in texts:
@@ -11240,6 +11260,11 @@ def typed_stamp_problem(*texts):
             return (f"it writes a dispatcher stamp or a '{SUBMITTED_MARK} (round N)' line. Only submit and the "
                     "send scripts write those, and the approvals page reads Kevin's banners from them. Say it in "
                     "your own words")
+        if TYPED_AGENT_LINE_RE.search(str(text or "")) or TYPED_REVISE_RE.search(str(text or "")):
+            return (f"it writes a line opening with an '[... — agent]' stamp, the '{EDITS_APPLIED_MARK}' mark or the "
+                    f"'{EDITS_ARCHIVE_HEAD}' heading. Only `revise` writes those, and the send scripts read them as "
+                    "proof Kevin's edit was applied. To apply his edit, run `agent-dispatch.py revise TASKID "
+                    "--output-file <file>`; otherwise say it in your own words on one line")
     return ""
 
 
