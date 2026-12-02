@@ -2330,8 +2330,34 @@ function stuckBanner(stuck, why) {
     + `yours: finish by hand, or close this window. At the end: ${why}.`;
 }
 
+// "Replace a key" (finding 20261118-agent-dispatch-1352): on 18 Nov a plan sent Kevin to paste an eBay key into
+// + Replace a key when the private key register had no row for it, so the app could not take it. A plan that sends
+// him there now names the key in "key", and that name must be on the register (`key-register.py names`, names
+// only, never a value), or the plan is refused at its dry run and again before the window opens.
+const REPLACE_KEY_RE = /replace\s+a\s+key/i;
+function registeredKeyNames() {
+  let out;
+  try {
+    out = execFileSync('python3', [process.env.KEY_REGISTER_SCRIPT || path.join(REPO, 'scripts', 'key-register.py'), 'names'],
+      { encoding: 'utf8', timeout: 30000 });
+  } catch (e) {
+    die(`could not read the key register's names, so a plan that sends Kevin to Replace a key was not checked: ${String(e.stderr || e.message || e).trim().slice(0, 200)}`);
+  }
+  return new Set(String(out).split('\n').map(l => l.split('\t')[0].trim()).filter(Boolean));
+}
+
 function assertHandoverPlan(plan, now = new Date()) {
   if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) die('the plan has no steps');
+  const toReplace = [plan.why, plan.label, ...plan.steps.map(s => s && s.say)].some(t => REPLACE_KEY_RE.test(String(t || '')));
+  if (toReplace || plan.key !== undefined) {
+    if (typeof plan.key !== 'string' || !plan.key.trim()) {
+      die('this plan sends Kevin to "Replace a key" but does not name the key: add "key": "<its name in `python3 scripts/key-register.py names`>"');
+    }
+    if (!registeredKeyNames().has(plan.key.trim())) {
+      die(`this plan sends Kevin to "Replace a key" for "${plan.key.trim()}", which the key register does not list, so the app cannot take it. `
+        + 'The register must list the key before he is sent there.');
+    }
+  }
   if (!String(plan.why || '').trim()) die('the plan needs "why": what Kevin does when it is his turn (for example "tick the declarations and pay")');
   const whyAsks = kevinRobotWork(plan.why);
   if (whyAsks) die(`the plan's "why" asks Kevin to "${whyAsks}". ${ROBOT_WORK_HELP}`);
@@ -4689,6 +4715,18 @@ function followUp(cmd, argv) {
 async function main() {
   const [, , cmd, ...rest] = process.argv;
   const profile = arg(rest, 'profile', 'default');
+
+  // A Your turn whose window never opened (finding 20261118-agent-dispatch-1352). The Robot sign-in app showed
+  // "could not open" in an alert and logged nothing, so on 18 Nov the cause could not be found. It now writes
+  // what Kevin saw and the handover's exit code here, as a handover-failed line in the robot browser log.
+  if (cmd === 'handover-failed') {
+    const task = arg(rest, 'task');
+    if (!/^rec[A-Za-z0-9]{14}$/.test(task || '')) die(`--task must be an Airtable record id, got "${task}"`);
+    const code = Number(arg(rest, 'code'));
+    const message = String(arg(rest, 'message', '')).slice(0, 800);
+    if (!ledger({ cmd: 'handover-failed', task, exitCode: Number.isFinite(code) ? code : null, message })) process.exitCode = 1;
+    return;
+  }
 
   if (cmd === 'sites') {
     // --retired: the hosts Kevin took off the robot, each with why and the route instead.

@@ -767,6 +767,12 @@ on turnTaskId(body)
 	return ""
 end turnTaskId
 
+-- A Your turn whose window never opened, written to the robot browser log as a handover-failed line with the
+-- words Kevin was shown and the handover's exit code (finding 20261118-agent-dispatch-1352). Every part is quoted.
+on turnFailureCommand(taskId, errNum, errMsg)
+	return quoted form of nodeBin() & " scripts/agent-browser.js handover-failed --task " & quoted form of taskId & " --code " & quoted form of (errNum as text) & " --message " & quoted form of ("The robot's window could not open: " & errMsg)
+end turnFailureCommand
+
 on runTurn(taskId)
 	-- Same reason as runReplaceKey: the AI Agents page links robotsignin://turn/<task> here, and
 	-- every dialog and alert below would otherwise wait unseen behind another window.
@@ -794,6 +800,12 @@ on runTurn(taskId)
 	on error errMsg number errNum
 		-- 3: the robot got stuck but the window was still his; anything else never opened it.
 		if errNum is not 3 then
+			-- Logged before the alert (finding 20261118-agent-dispatch-1352): on 18 Nov this alert was the only trace.
+			try
+				sh(turnFailureCommand(taskId, errNum, errMsg))
+			on error logErr
+				set errMsg to errMsg & return & return & "This could not be written to the robot's log either: " & logErr
+			end try
 			display alert "Your turn" message "The robot's window could not open: " & errMsg
 			return
 		end if
