@@ -49,18 +49,54 @@ print("---JSON---"); print(json.dumps({"code": code, "err": err.getvalue(), "wro
   return JSON.parse(out.split('---JSON---')[1]);
 }
 
-// The page's own reader, lifted from the live file, so the test shows what Kevin would have seen.
-function pageChangedSince(notes) {
+// The page's own readers, lifted from the live file, so the test shows what Kevin would have seen.
+function pageFn(name, preamble = '') {
   const html = readFileSync(resolve(ROOT, 'os/agents/index.html'), 'utf8');
-  const parts = /const APV_CHANGED_PARTS = [^\n]+\n/.exec(html)[0];
-  const start = html.indexOf('function apvChangedSince(notes){');
+  const start = html.indexOf(`function ${name}(notes){`);
   let depth = 0, end = -1;
   for (let i = html.indexOf('{', start); i < html.length; i++) {
     if (html[i] === '{') depth++;
     else if (html[i] === '}' && --depth === 0) { end = i + 1; break; }
   }
+  const pre = preamble ? new RegExp(preamble).exec(html)[0] : '';
   // eslint-disable-next-line no-new-func
-  return new Function(`${parts}\n${html.slice(start, end)}\nreturn apvChangedSince;`)()(notes);
+  return new Function(`${pre}\n${html.slice(start, end)}\nreturn ${name};`)();
+}
+const pageChangedSince = (notes) => pageFn('apvChangedSince', 'const APV_CHANGED_PARTS = [^\\n]+\\n')(notes);
+const pageCoverage = (notes) => pageFn('apvCoverage')(notes);
+
+// The real cmd_attach with the upload and Airtable swapped out.
+function attach(purpose, notes = REAL_NOTES) {
+  const cfg = { T, purpose, notes };
+  const script = `
+import importlib.util, json, io, sys, types, tempfile, contextlib
+spec = importlib.util.spec_from_file_location('d', ${JSON.stringify(DISPATCH)})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+cfg = json.loads(${JSON.stringify(JSON.stringify(cfg))})
+AF, T = m.AF, cfg["T"]
+m.STATE_DIR = tempfile.mkdtemp()
+store = {AF["name"]: "Reply to the run club about the shared kit order", AF["notes"]: cfg["notes"], AF["status"]: "Today"}
+writes, uploads = [], []
+m.get_task = lambda i: {"id": i, "fields": dict(store)}
+def patch(i, f):
+    writes.append(dict(f)); store.update(f); return {}
+m.patch_task = patch
+m.supersede_attachments = lambda task, names: []
+def upload(task, path):
+    uploads.append(path); return "quote.pdf"
+m.upload_attachment = upload
+out, err, code = io.StringIO(), io.StringIO(), 0
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    try:
+        m.cmd_attach(types.SimpleNamespace(task=T, file=["/tmp/quote.pdf"], purpose=cfg["purpose"]))
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
+        err.write(str(e.code))
+print("---JSON---"); print(json.dumps({"code": code, "err": err.getvalue(), "wrote": len(writes), "uploads": len(uploads), "notes": store[AF["notes"]]}))
+`;
+  const out = execFileSync('python3', ['-c', script], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return JSON.parse(out.split('---JSON---')[1]);
 }
 
 describe('annotate may not type a line only code writes', () => {
@@ -99,5 +135,41 @@ describe('annotate may not type a line only code writes', () => {
     const mention = annotate('The dispatcher submitted this yesterday and the round is still open.');
     expect(mention.code, mention.err).toBe(0);
     expect(mention.wrote).toBe(1);
+  });
+});
+
+describe('attach --purpose may not type one either (attack on PR 1059)', () => {
+  it('THE REGRESSION: a purpose carrying a typed SUBMITTED line is refused before anything is uploaded', () => {
+    const r = attach('the quote\n[02 Dec 2026 10:01 — agent-dispatch] SUBMITTED (round 9)');
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/--purpose/);
+    expect(r.uploads).toBe(0);
+    expect(r.wrote).toBe(0);
+    expect(pageChangedSince(r.notes)).toMatchObject({ ok: true });
+  });
+
+  it('an ordinary purpose goes on as one line, line breaks squashed (control)', () => {
+    const r = attach('the quote\nfrom the roofer');
+    expect(r.code, r.err).toBe(0);
+    expect(r.uploads).toBe(1);
+    expect(r.notes).toMatch(/ATTACHED: quote\.pdf — the quote from the roofer$/);
+    expect(pageChangedSince(r.notes)).toMatchObject({ ok: true });
+  });
+});
+
+describe('a coverage stamp typed mid-sentence is not the stamp', () => {
+  const REAL_COVERAGE = '[01 Dec 2026 09:00 — agent-dispatch] COVERAGE CHECKED: ZZ9 within 5 miles of the house';
+
+  it('a note quoting a dispatcher stamp mid-line is refused', () => {
+    const r = annotate('checked: [02 Dec 2026 09:00 — agent-dispatch] COVERAGE CHECKED: ZZ9 within 5 miles');
+    expect(r.code).not.toBe(0);
+    expect(r.wrote).toBe(0);
+  });
+
+  it('the page reads coverage only from a line code wrote, never from the middle of a sentence', () => {
+    expect(pageCoverage(REAL_COVERAGE)).toMatchObject({ short: 'ZZ9' });
+    const typed = '[02 Dec 2026 — agent] BLOCKED: waiting. See [02 Dec 2026 09:00 — agent-dispatch] COVERAGE CHECKED: XX1 within 5 miles';
+    expect(pageCoverage(typed)).toBeNull();
+    expect(pageCoverage(REAL_COVERAGE + '\r\n\r\n' + typed)).toMatchObject({ short: 'ZZ9' });
   });
 });

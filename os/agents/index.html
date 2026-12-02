@@ -2750,8 +2750,9 @@ function apvAskLine(t){
 // stamp says which districts, within what the contractor stated, with source.
 function apvCoverage(notes){
     let m, last = null;
-    const re = /agent-dispatch\] COVERAGE CHECKED:\s*([^\n]+)/g;
-    while((m = re.exec(String(notes||'')))) last = m;
+    // Only at a line start, where code writes it: a copy typed mid-sentence in an agent's words is not the stamp (2 Dec 2026).
+    const re = /^\[[^\]\n]* — agent-dispatch\] COVERAGE CHECKED:[ \t]*([^\n]+)/gm;
+    while((m = re.exec(String(notes||'').replace(/\r\n?/g,'\n')))) last = m;
     if(!last) return null;
     const full = last[1].trim();
     const districts = (full.split(' within ')[0].match(/\b[A-Z]{1,2}\d{1,2}[A-Z]?\b/g) || []);

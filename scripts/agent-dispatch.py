@@ -6275,9 +6275,14 @@ def cmd_handover_property(args):
 
 
 def cmd_attach(args):
+    # The purpose goes into Notes inside the ATTACHED stamp. It kept its line breaks, so a typed copy of a
+    # dispatcher line hid Kevin's banner the same way a note did (attack on PR 1059, 2 Dec 2026). Refused
+    # before anything is uploaded, then squashed to one line.
+    purpose = " ".join(str(getattr(args, "purpose", "") or "").split()) or "attached for the approval"
+    if typed_stamp_problem(getattr(args, "purpose", ""), purpose):
+        sys.exit(f"ERROR: refusing the --purpose on {args.task}: {typed_stamp_problem(getattr(args, 'purpose', ''), purpose)}.")
     dropped = supersede_attachments(args.task, {os.path.basename(p) for p in args.file}) or []
     names = [upload_attachment(args.task, p) for p in args.file]
-    purpose = (getattr(args, "purpose", "") or "").strip() or "attached for the approval"
     notes = (get_task(args.task).get("fields", {}) or {}).get(AF["notes"])
     stamps = [superseded_stamp(n) for n in dropped] + [attached_stamp(n, purpose) for n in names]
     patch_task(args.task, {AF["notes"]: append_notes(notes, *stamps)})
@@ -10767,8 +10772,9 @@ def superseded_stamp(filename):
 # stamp, and submitted_round counts those stamps. annotate keeps line breaks, so a note holding a typed copy of
 # that line moved the round and hid a real banner from Kevin (shown on the page function in review, 2 Dec 2026),
 # and a line opening like a code-written stamp passed for one.
-TYPED_STAMP_RE = re.compile(r"^[ \t>*_]*\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-email|send-letter|send-text)\]",
-                            re.M)
+# Anywhere in the text, not only at a line start: the page reads "agent-dispatch] COVERAGE CHECKED:" with no
+# line anchor, so a stamp typed mid-sentence passed for one (attack on PR 1059, 2 Dec 2026).
+TYPED_STAMP_RE = re.compile(r"\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-email|send-letter|send-text)\]")
 TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
 
 
