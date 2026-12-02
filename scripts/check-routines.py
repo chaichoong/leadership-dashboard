@@ -132,6 +132,20 @@ APPROVED_SLOTS = {
     "payment-run": "Weekly payment list, Fridays 21:00 (Kevin, 18 Sep 2026)",
 }
 
+# ─── THE ONE OTHER CLAUDE ROUTINE ────────────────────────────────────
+#
+# 2 Dec 2026 (fix 4 of the estate review). Kevin's 20 Nov ruling gave approved builds their own
+# slot: ONE build a morning, up to 60 minutes. It ran as daily-ops phase 6, at the tail of a long
+# run, and never started on 5 of 12 mornings (the run overran, stopped, or had its late shell calls
+# refused). It is a Claude scheduled routine, not a launchd slot, because it writes code: a launchd
+# slot runs headless with the agents' read-only tool list (agent-tools.sh), and widening that list
+# is a safety change of its own. Like daily-ops it never holds the queue lock and leaves start and
+# end marks. Sanctioned here by name, so it is not ROUTINE STACKING; anything else still is. Not in
+# APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
+APPROVED_ROUTINES = {
+    "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+}
+
 # Where the slots must also be registered. An allowlist entry for a job nobody
 # registered is exactly how a rogue would get in: it would be waved through
 # here and be invisible to the digest that notices a job has stopped. So the
@@ -360,6 +374,21 @@ def _queue_module():
     return mod
 
 
+def counts_as_run(rec):
+    """False for an END mark left by an approved Claude routine (2 Dec 2026). Such a routine leaves a
+    start mark and an end mark for ONE run, so counting both made every run two and hid a missed day.
+    The end-mark rule is job-queue.py's own is_end_mark, never a copy."""
+    if rec.get("state") != "mark" or rec.get("job") not in APPROVED_ROUTINES:
+        return True
+    global _JQ
+    if _JQ is None:
+        _JQ = _queue_module()
+    return not _JQ.is_end_mark(rec.get("job"), rec.get("note"))
+
+
+_JQ = None
+
+
 def expected_firings(cron, window_hours, ref=None, settle_minutes=SETTLE_MINUTES,
                      runs_on_days=None):
     """How many times this cron should have fired inside the window, counting only
@@ -392,7 +421,7 @@ def slot_attendance(ran, schedule, window_hours, ref=None, finished=None):
     approved slot with a cron. `finished` is {job: [exit codes]} in window order;
     a run with no finished event yet is still in progress, not dead."""
     out = {}
-    for name in sorted(APPROVED_SLOTS):
+    for name in sorted(set(APPROVED_SLOTS) | set(APPROVED_ROUTINES)):
         cfg = (schedule or {}).get(name) or {}
         cron = cfg.get("cron")
         if not cron or cfg.get("enabled") is False:
@@ -672,6 +701,8 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
     ran, finished = {}, {}
     for rec in rows:
         if rec.get("state") in RAN_STATES:
+            if not counts_as_run(rec):
+                continue
             ran.setdefault(rec.get("job"), []).append(rec.get("ts"))
         elif rec.get("state") == "finished":
             try:
@@ -682,8 +713,8 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
 
     ran_routines = sorted(n for n in ran if n in routines)
     extras = sorted(n for n in ran_routines
-                    if n != THE_ROUTINE and n not in APPROVED_SLOTS)
-    slots_that_ran = sorted(n for n in ran if n in APPROVED_SLOTS)
+                    if n != THE_ROUTINE and n not in APPROVED_SLOTS and n not in APPROVED_ROUTINES)
+    slots_that_ran = sorted(n for n in ran if n in APPROVED_SLOTS or n in APPROVED_ROUTINES)
 
     try:
         with open(SCHEDULE_FILE) as f:

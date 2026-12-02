@@ -47,6 +47,7 @@ function writeEvents(rows) {
   writeFileSync(eventsPath, rows.map((r) => JSON.stringify({
     ts: r.ts ?? hoursAgo(2), job: r.job, state: r.state ?? 'acquired',
     ...(r.exit !== undefined ? { exit: r.exit } : {}),
+    ...(r.note !== undefined ? { note: r.note } : {}),
   })).join('\n') + '\n');
 }
 
@@ -393,6 +394,50 @@ describe('approved role-agent slots run beside daily-ops', () => {
     const { code, res } = guard();
     expect(code).toBe(1);
     expect(res.extras).toEqual(['drift-monitor']);
+  });
+
+  it('the build slot routine (its own Claude task since 2 Dec 2026) runs beside daily-ops without stacking', () => {
+    // Fix 4: approved builds left daily-ops phase 6, where the slot never started on 5 of 12 mornings.
+    // It is sanctioned by name; a second unnamed routine is still the alarm.
+    writeRoutines(['daily-ops', 'build-slot', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.code).toBe(0);
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot');
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    expect(guard().res.extras).toEqual(['drift-monitor']);
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
+  });
+
+  it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
+    // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
+    // run a day read as two and one missed morning in two read as none missed.
+    writeRoutines(['daily-ops', 'build-slot']);
+    writeSchedule(['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
+                   'uc-check', 'prod-sweep-weekly', 'payment-run', 'build-slot']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark', note: '', ts: hoursAgo(3) },
+      { job: 'build-slot', state: 'mark', note: 'end: PR #1100 merged', ts: hoursAgo(2) },
+    ]);
+    const { res } = guard();
+    expect(res.slot_attendance['build-slot'].ran).toBe(1);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark', note: 'build-slot finished: nothing to build', ts: hoursAgo(2) },
+    ]);
+    // An end mark alone is not a run that started in the window.
+    expect(guard().res.slot_attendance['build-slot'].ran).toBe(0);
   });
 
   it('names the slots that ran, so a clean run still shows its working', () => {
