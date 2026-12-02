@@ -727,6 +727,62 @@ print(json.dumps({"before": before, "after": after, "again": again, "a": state()
     expect(r.again).not.toMatch(/20261110-lane-101/);
   });
 
+  // 2 Dec 2026: a build Kevin approved on 30 Nov as its own pull request was flagged "inside" a bundle
+  // approved a week earlier that only named its task. A reader recorded that it stands, the flag stayed,
+  // and the first `next --apply` of the new 10:50 routine would have deferred it unread.
+  it('a build a reader marked as standing is not deferred into the older build that names it', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-11-25T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "A bundle: also does part of task recBuildAaaaaaaaa."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+before = run(bl.cmd_next, json=False)["out"]
+st = run(bl.cmd_stands, finding="20261110-lane-101", note="approved later as its own pull request")
+after = run(bl.cmd_next, json=False, apply=True)["out"]
+print(json.dumps({"before": before, "after": after, "st": st, "a": state()["20261110-lane-101"]}))`, three);
+    expect(r.before).toMatch(/CHECK FIRST 20261110-lane-101 .*carries this build/);
+    expect(r.st.err).toBeNull();
+    expect(r.after).not.toMatch(/SETTLED/);
+    expect(r.after).not.toMatch(/CHECK FIRST 20261110-lane-101/);
+    expect(r.a.status).toBe('open');
+  });
+
+  // The clock that matters is the OLDER build's approval, not this build's own: a mark between the two
+  // still settles the pair (a check against this build's own approval time would wrongly defer here).
+  it('a stands note after the older build\'s approval counts even when it is before this build\'s own', () => {
+    const between = three + line({ op: 'recur', id: '20261110-lane-101', ts: '2026-11-24T09:00:00Z',
+      note: 'STANDS CHECKED: built on its own, not in the bundle', fix: '' });
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-11-25T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "A bundle: build 20261110-lane-101 and two more as six PRs."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+after = run(bl.cmd_next, json=False, apply=True)["out"]
+print(json.dumps({"after": after, "a": state()["20261110-lane-101"]}))`, between);
+    expect(r.after).not.toMatch(/SETTLED/);
+    expect(r.a.status).toBe('open');
+  });
+
+  it('a stands note from BEFORE the older build was approved does not stop the deferral', () => {
+    const old = three + line({ op: 'recur', id: '20261110-lane-101', ts: '2026-11-20T09:00:00Z',
+      note: 'STANDS CHECKED: an earlier commit was a different box', fix: '' });
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-11-25T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "A bundle: build 20261110-lane-101 and two more as six PRs."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+after = run(bl.cmd_next, json=False, apply=True)["out"]
+print(json.dumps({"after": after, "a": state()["20261110-lane-101"]}))`, old);
+    expect(r.after).toMatch(/SETTLED 20261110-lane-101/);
+    expect(r.a.status).toBe('deferred');
+  });
+
   it('a NEWER plan carrying an older build does not defer it, so a pair or a loop never defers each other', () => {
     const r = lane(`
 task("recBuildAaaaaaaaa", approved="2026-11-01T10:00:00.000Z")
