@@ -364,14 +364,19 @@ res = [may("a.insv", one, {"a.insv": one}),
        may("b.insv", dict(one, joined_from="a.insv"), {}),
        may("b.insv", one, {"a.insv": {"day": 2300, "episode": 2300, "role": "episode", "status": "rendered"}}),
        may("b.insv", one, {"a.insv": {"day": 2300, "episode": 2300, "role": "part", "joined_into": "c.insv"}}),
-       may("b.insv", one, {"n.insv": {"day": 2300, "status": "new", "size": 10**10}}),
+       may("b.insv", one, {"2300 Full Part 2.insv": {"day": 2300, "status": "new"}}),
        may("b.insv", one, {"a.insv": {"day": 2300, "episode": 2299, "role": "episode", "status": "rendered"}}),
        render.note_time_may_cut(one, [300.0, 400.0], "a.insv", "", {}),
-       render.note_time_may_cut(dict(one, lfmd_window_doubted=[1.0, 90.0]), None, "a.insv", "", {})]`).res;
+       render.note_time_may_cut(dict(one, lfmd_window_doubted=[1.0, 90.0]), None, "a.insv", "", {}),
+       # S1 (review of 3b3b57be): another episode's catch-up clip from the same day, not pulled yet, is not a part of
+       # this one; a clip with no episode yet still waits on the day, as keep_for_next_part does
+       may("b.insv", one, {"cu.insv": {"day": 2300, "episode": None, "status": "new", "size": 10**10}}),
+       may("b.insv", one, {"cu.insv": {"day": 2300, "episode": 2300, "status": "pulled", "size": 10**10}}),
+       may("b.insv", {"day": 2300}, {"cu.insv": {"day": 2300, "episode": None, "status": "new", "size": 10**10}})]`).res;
     // one recording; Part 2 by name; by its note to the editor; joined; another recording of its episode rendered;
     // its episode has a joined part; a long clip of its day still waits; a catch-up episode of another day (2131 on
     // 2132's recording day) is not a part; a finder window; a doubted hand window
-    expect(r).toEqual([true, false, false, false, false, false, false, true, false, false]);
+    expect(r).toEqual([true, false, false, false, false, false, false, true, false, false, true, false, false]);
   });
 });
 
@@ -388,7 +393,8 @@ def refresh(day, receipt=None):
     if not qa.lfmd_position(led["c.insv"], 0, day)[0]: raise SystemExit("episode %d: the output gate blocked the refresh; fix the files first" % day)
     sent.append(open(receipt).read())
 approval.refresh_card = refresh
-render.raise_note_refused_task = lambda day, key, detail, e, card: tasks.append([day, key]) or "recFAKEREFUSED"
+render.raise_note_refused_task = lambda day, key, detail, e, card, earlier=None: tasks.append([day, key]) or "recFAKEREFUSED"
+approval.open_task_named = lambda name, what="task": "recFAKEREFUSED" if tasks else None
 lst = os.path.join(tmp, "redo"); open(lst, "w").write("2121 Kevin's note\n")
 def night():
     o = io.StringIO()
@@ -416,7 +422,7 @@ res = {"n1": n1, "r1": r1, "n2": n2, "r2": r2, "r3": r3, "receipt": sent, "n3": 
   it('a new note is a new answer: the next night cuts again; a task the gate refused is tried again, never another render', () => {
     const r = py(NIGHTS(String.raw`
 calls = []
-def flaky(day, key, detail, e, card):
+def flaky(day, key, detail, e, card, earlier=None):
     calls.append(key)
     if len(calls) == 1: raise SystemExit("task gate failed: down")
     return "recFAKEREFUSED"
@@ -440,7 +446,7 @@ class R:
     def __init__(self, rc, out): self.returncode, self.stdout, self.stderr = rc, out, ""
 render.subprocess = types.SimpleNamespace(run=lambda cmd, *a, **k: calls.append(cmd) or R(0, '{"taskId": "recNEWREFUSED"}'))
 board = {}
-approval.existing_task = lambda name: board.get(name)
+approval.open_task_named = lambda name, what="task": board.get(name)
 e = {"lfmd_window": [113.0, 290.0], "intro_at": 25.65, "duration": 600.0}
 card = {"task": "recCARD00000002121", "feedback": "Learnings from my diary is at 2:00 of the full episode."}
 first = render.raise_note_refused_task(2121, "abc123", "the gate's words", e, card)
@@ -463,5 +469,68 @@ res = {"first": first, "again": again, "calls": len(calls), "owner": calls[0][ca
     expect(r.desc).toContain('not an approval');
     expect(r.k1).toBe(r.k2);                           // the same note, spaced differently, is the same note
     expect(r.k1).not.toBe(r.k3);
+  });
+});
+
+// S2 (review of 3b3b57be): a refusal task closed with no answer left the episode waiting for ever, because the old
+// check matched a task of ANY status. The wait holds only while its task is OPEN.
+describe('S2: a note refusal waits only while its task is open', () => {
+  const EARLY = 'Learnings from my diary is at 2:00 of the full episode.';
+  const CAPS_EARLY = '1\n00:01:45,000 --> 00:02:05,000\nand the dog was barking at the gate the whole way round\n\n'
+    + '2\n00:04:40,000 --> 00:04:50,000\nthank you as always, see you tomorrow\n';
+  const RUN = (closeIt) => REBUILD(2121, EARLY, CAPS_EARLY, { duration: 600.0, intro_at: 25.65 }) + String.raw`
+renders, raised, board = [], [], {"open": None}
+real_transcribe = render.transcribe
+render.transcribe = lambda c, w: renders.append(1) or real_transcribe(c, w)
+def refresh(day, receipt=None):
+    if not qa.lfmd_position(led["c.insv"], 0, day)[0]: raise SystemExit("episode %d: the output gate blocked the refresh" % day)
+    sent.append(1)
+approval.refresh_card = refresh
+def raise_task(day, key, detail, e, card, earlier=None):
+    raised.append(earlier); board["open"] = "recREF%d" % len(raised); return board["open"]
+render.raise_note_refused_task = raise_task
+approval.open_task_named = lambda name, what="task": board["open"]
+lst = os.path.join(tmp, "redo"); open(lst, "w").write("2121 Kevin's note\n")
+def night():
+    o = io.StringIO()
+    with contextlib.redirect_stdout(o): render.redo_requested(lst)
+    return o.getvalue()
+night()
+${closeIt ? 'board["open"] = None' : ''}
+n2 = night(); n3 = night()
+res = {"renders": len(renders), "raised": raised, "task": led["c.insv"]["lfmd_note_refused"]["task"], "n2": n2, "n3": n3, "sent": len(sent)}`;
+
+  it('closed with no answer: ONE new task naming the closed one, still no nightly render', () => {
+    const r = py(RUN(true)).res;
+    expect(r.raised).toEqual([null, 'recREF1']);       // the second task names the first, closed one
+    expect(r.task).toBe('recREF2');
+    expect(r.renders).toBe(1);
+    expect(r.sent).toBe(0);
+    expect(r.n2).toContain('note refusal task was closed without an answer; task recREF2 raised');
+    expect(r.n3).not.toContain('raised');              // the new one is open: no third
+  });
+
+  it('control: still open, nothing new is raised', () => {
+    const r = py(RUN(false)).res;
+    expect(r.raised).toEqual([null]);
+    expect(r.task).toBe('recREF1');
+    expect(r.renders).toBe(1);
+  });
+
+  it('the new task says the earlier one was closed without an answer, and the open-only read is the duplicate guard', () => {
+    const r = py(String.raw`
+calls = []
+class R:
+    def __init__(self, rc, out): self.returncode, self.stdout, self.stderr = rc, out, ""
+render.subprocess = types.SimpleNamespace(run=lambda cmd, *a, **k: calls.append(cmd) or R(0, '{"taskId": "recNEW"}'))
+names = []
+approval.open_task_named = lambda name, what="task": names.append(name) or None
+e = {"lfmd_window": [113.0, 290.0], "intro_at": 25.65, "duration": 600.0}
+tid = render.raise_note_refused_task(2121, "abc123", "words", e, {"task": "recCARD"}, earlier="recOLDCLOSED")
+desc = json.loads(calls[0][calls[0].index("--fields-json") + 1])[approval.TF["desc"]]
+res = {"tid": tid, "names": names, "desc": desc}`).res;
+    expect(r.tid).toBe('recNEW');
+    expect(r.names).toEqual(['CONTENT: Runpreneur Episode 2121 Learnings clip at the note time starts too early (note abc123)']);
+    expect(r.desc).toContain('An earlier task for this, recOLDCLOSED, was closed without either answer, so the card is still held.');
   });
 });

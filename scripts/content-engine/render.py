@@ -1443,12 +1443,13 @@ def note_time_refusal(e, day):
     return detail if (not ok and qa.NOTE_TIME_UNCONFIRMED in detail) else ""
 
 
-def raise_note_refused_task(day, key, detail, e, card):
-    """ONE task through the sanctioned gate, or the one already on the board under the same name (once per day and
-    note). Returns its id; raises SystemExit when the gate refuses."""
+def raise_note_refused_task(day, key, detail, e, card, earlier=None):
+    """ONE OPEN task per day and note through the sanctioned gate: the open one under the same name is reused. A task
+    closed with no answer does not end the wait (review of PR 1076, S2): `earlier` names it, and the new task says it
+    was closed without one. Returns the id; raises SystemExit when the gate or the read fails."""
     import approval
     name = NOTE_REFUSED_TASK % (day, key)
-    tid = approval.existing_task(name)
+    tid = approval.open_task_named(name, "note refusal task")
     if tid: return tid
     today = dt.date.today().isoformat()
     w = e.get("lfmd_window") or [0, 0]
@@ -1459,8 +1460,9 @@ def raise_note_refused_task(day, key, detail, e, card):
             "things happens:\n1. The clip is right: someone watches it and runs python3 scripts/content-engine/qa.py "
             "accept-early --day %d. The next night sends the card back to Kevin, with no new render.\n2. The time is "
             "wrong: the right time goes on Kevin's send-back note on card %s. The next night cuts the clip there.\n"
-            "The output gate said: %s.\nThis is a task, not an approval: nothing waits on a yes."
-            % (day, window_words(w, e.get("intro_at"), jingle_of(e)), day, (card or {}).get("task") or "(no card recorded)", detail[:600]))
+            "The output gate said: %s.\n%sThis is a task, not an approval: nothing waits on a yes."
+            % (day, window_words(w, e.get("intro_at"), jingle_of(e)), day, (card or {}).get("task") or "(no card recorded)", detail[:600],
+               ("An earlier task for this, %s, was closed without either answer, so the card is still held.\n" % earlier) if earlier else ""))
     fields = {approval.TF["name"]: name, approval.TF["desc"]: desc, approval.TF["status"]: "Today", approval.TF["priority"]: "Medium",
               approval.TF["due"]: today, approval.TF["business"]: [approval.BUSINESS_PERSONAL],
               approval.TF["notes"]: "Raised by the Content Engine Learnings rebuild %s (review of PR 1076, S4). Created with --force: "
@@ -1487,7 +1489,7 @@ def record_note_refusal(day, e, card, detail, raise_task=None):
     return tid
 
 
-def refusal_waits(day, e, card, window=None, raise_task=None):
+def refusal_waits(day, e, card, window=None, raise_task=None, open_task=None):
     """What a recorded refusal means for tonight's rebuild: '' (none, or answered by a new note or a hand window: the
     record is dropped and the rebuild runs), 'accepted' (the clip was accepted: resend, no render), or the reason the
     rebuild is skipped (its task is raised again first if the gate refused it before)."""
@@ -1501,6 +1503,22 @@ def refusal_waits(day, e, card, window=None, raise_task=None):
         e.pop("lfmd_note_refused")
         record_note_refusal(day, e, card, r.get("detail") or "", raise_task)
         r = e["lfmd_note_refused"]
+    else:
+        # The wait holds only while its task is OPEN (review of PR 1076, S2). Closed with the same note and no accepted
+        # clip: ONE new task saying so, and the wait goes on. A read that fails changes nothing tonight.
+        import approval
+        try: still = (open_task or approval.open_task_named)(NOTE_REFUSED_TASK % (day, r["note"]), "note refusal task")
+        except (Exception, SystemExit) as ex:
+            still = r["task"]
+            print("episode %d: NOT CHECKED whether note refusal task %s is still open (%s)" % (day, r["task"], str(ex)[-160:]), file=sys.stderr)
+        if still: r["task"] = still
+        else:
+            try:
+                r["task"] = (raise_task or raise_note_refused_task)(day, r["note"], r.get("detail") or "", e, card, earlier=r["task"])
+                print("ERROR: episode %d: note refusal task was closed without an answer; task %s raised, the card still waits" % (day, r["task"]))
+            except (Exception, SystemExit) as ex:
+                print("ERROR: episode %d: note refusal task closed and a new one was not raised (%s); tried again next night" % (day, str(ex)[-200:]))
+                r["task"] = None
     return ("episode %d %s: the Learnings clip cut at the time on Kevin's note starts in the first 40%% of the episode (task %s); "
             "not rebuilt again until it is accepted (qa.py accept-early --day %d) or the note changes" % (day, NOTE_REFUSED_WAITS, r.get("task"), day))
 
@@ -2030,8 +2048,23 @@ def joined_or_joining(key, e, text, ledger):
         if k2 == key or ep is None or v.get("episode") != ep: continue
         if v.get("role") == "part" or v.get("joined_into") or v.get("joined_from"): return "its episode has a joined part"
         if v.get("role") == "episode" and v.get("status") == "rendered": return "another recording of its episode has rendered"
-    if keep_for_next_part(key, e, ledger or {}): return "a later part of its day waits to be joined to it"
+    if next_part_waits(key, e, ledger or {}): return "a later part of its episode waits to be joined to it"
     return ""
+
+
+def next_part_waits(key, e, ledger):
+    """keep_for_next_part, matched on the EPISODE once it is known (review of PR 1076, S1): another episode's catch-up
+    clip recorded the same day and not yet pulled is not a part of this one. A waiting clip counts when its entry or its
+    name ("2300 Full Part 2") gives this episode. Before the first render resolves the episode, the day decides, as
+    keep_for_next_part does."""
+    ep = e.get("episode")
+    if ep is None: return keep_for_next_part(key, e, ledger)
+    for k2, v in ledger.items():
+        if k2 == key or v.get("status") not in ("new", "pulled", "pulling"): continue
+        if not ((part_number(k2) or 0) >= 2 or (v.get("size") or 0) >= PART_KEEP_MIN_BYTES): continue
+        named = watch.DAY_NAMED_RE.match((k2 or "").strip())
+        if v.get("episode") == ep or (named and int(named.group(1)) == ep): return True
+    return False
 
 
 def note_time_may_cut(e, window, key=None, text="", ledger=None, kept=None, doubted=None):

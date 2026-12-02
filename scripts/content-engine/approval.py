@@ -248,6 +248,19 @@ def existing_task(name):
     return recs[0]["id"] if recs else None
 
 
+def open_task_named(name, what="task"):
+    """The OPEN task (Status not Completed, not Cancelled) under exactly this name, or None. Read WITH a control, as
+    existing_task is: a broken read returns zero rows and would read as 'none open', which mints a second. A reply with
+    no records list is an error, never an empty board (review of PR 1076). Raises SystemExit on either."""
+    ctl = watch._airtable("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote('FIND("Runpreneur",{Task Name})'))
+    if not ctl.get("records"):
+        raise SystemExit("%s: task read CONTROL failed (no task on the board mentions Runpreneur); raising nothing" % what)
+    q = 'AND({Task Name}="%s", {Status}!="Completed", {Status}!="Cancelled")' % name.replace('"', '\\"')
+    r = watch._airtable("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote(q))
+    if not isinstance(r.get("records"), list): raise SystemExit("%s: the open-task read gave no records list; raising nothing" % what)
+    return r["records"][0]["id"] if r["records"] else None
+
+
 def append_note(rec, line):
     old = (rec.get("fields", {}).get("Notes") or "").strip()
     return ((old + "\n" + line).strip())[:2000]

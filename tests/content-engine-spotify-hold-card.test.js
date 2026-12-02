@@ -37,7 +37,14 @@ describe('a Spotify retry held on an unreadable list raises one task after 48 ho
     expect(r.second_episode).toEqual({ cards: 1, held_card: 'recFAKEHOLD1', record: [2300, 2301] });
     expect(r.after_close).toEqual({ cards: 2, held_card: 'recFAKEHOLD2' });  // closed: the next hold gets a new one
     expect(r.uploads_while_held).toBe(0);                                                         // a hold never uploads blind
-    expect(r.after_read).toEqual({ held_since: false, held_card: 'recFAKEHOLD1', uploads: 1 });
+    expect(r.after_read).toEqual({ held_since: false, held_card: false, uploads: 1 });   // the read ends the hold AND its task link
+    // MUST FIX (review of 3b3b57be): held_card counts only while THAT task is open
+    expect(r.control_still_open).toEqual({ cards: 2, held_card: 'recFAKEHOLD2' });  // still open: no second task
+    expect(r.closed_still_held).toEqual({ cards: 3, held_card: 'recFAKEHOLD3' });   // A: closed while held: a new task
+    expect(r.read_clears).toEqual({ held_since: false, held_card: false });
+    expect(r.held_again).toEqual({ cards: 4, held_card: 'recFAKEHOLD4' });          // B: read, failed upload, held again
+    // S3: the open-task read fails 8 hours running: ONE ERROR line, at the 6th; the next good read resets the count
+    expect(r.read_alarm).toEqual({ alarms: [0, 0, 0, 0, 0, 1, 0, 0], count: 8, reset: true, cards: 4, held_card: 'recFAKEHOLD4' });
     expect(r.gate_down).toEqual({ held_card: null, status: 'failed' });                          // retried next hour
   });
 
