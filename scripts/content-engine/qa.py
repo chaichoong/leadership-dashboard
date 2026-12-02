@@ -25,6 +25,9 @@ MIN_CUES_PER_MINUTE = 4
 # 54% and 81% of the way in, except 2081: cut from an aside at 14%, it reached Kevin's card ("you've clipped the wrong
 # section"). A clip starting before this share of the episode is refused until someone has looked (accept-early).
 LFMD_EARLIEST_START = 0.40
+# The words the card shows for a Learnings clip placed at Kevin's note time with no Learnings line heard there
+# (lfmd_position). approval.build_card looks for them to put a CHECK line at the top of the card.
+NOTE_TIME_UNCONFIRMED = "placed by the time on your note, captions did not confirm a Learnings line there"
 
 
 UNREADABLE_TRIES, UNREADABLE_WAIT = 5, 15
@@ -359,6 +362,11 @@ def lfmd_position(ep, podcast_seconds, day):
     except (TypeError, ValueError): from_note = False          # a record that cannot be read is no evidence: the share rule judges
     if from_note and render.LEARN_NEAR_RE.search(heard):
         return True, True, where + ', starting on "%s", heard at the time on your note (%s of the full episode)' % (" ".join(heard.split())[:60], said)
+    # HIS TIME WINS (2 Dec 2026, fix 4; 2212): a clip render.py placed at the time on his send-back note when the captions
+    # held no Learnings word there. His note is the evidence for THIS window only (same window, the mark set by
+    # render.note_record), and the card says the captions did not confirm it, so he checks it before he approves.
+    if from_note and note.get("unconfirmed") is True:
+        return True, True, where + ", %s (%s of the full episode)" % (NOTE_TIME_UNCONFIRMED, said)
     if share >= LFMD_EARLIEST_START: return True, True, where
     if isinstance(by_hand, (list, tuple)) and list(by_hand) == list(window): return True, True, where + ", accepted by hand as the diary section"
     return False, True, ("%s, and no spoken phrase was matched for it (lfmd_phrase is empty, so this clip was cut before "

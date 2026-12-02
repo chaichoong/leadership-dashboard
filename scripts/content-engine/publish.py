@@ -591,6 +591,60 @@ def adopt_youtube(entry, key, have):
 
 SPOTIFY_MAX_ATTEMPTS = 3
 
+# A RETRY HELD ON AN UNREADABLE LIST IS NEVER SILENT FOR LONG (finding 20261119-agent-dispatch-1380, task
+# recIOxibSoKTGQA0I). A retry the list could not vouch for is held, not tried, so it never adds to upload_attempts and
+# the SPOTIFY_MAX_ATTEMPTS hold above never fires: while Spotify stays signed out or blank, the episode stays off
+# Spotify and nothing says so (Kevin's no-silent-parking rule, 14 Oct 2026). The first hold stamps held_since; a hold
+# that is still standing SPOTIFY_HOLD_CARD_HOURS later raises ONE card through the task gate, and its id is kept as
+# held_card so the same episode never gets a second. A list that reads again clears held_since (the clock restarts on
+# the next hold); held_card is never cleared.
+SPOTIFY_HOLD_CARD_HOURS = 48
+
+
+def _parse_utc(stamp):
+    try: t = dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except (TypeError, ValueError): return None
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def spotify_hold_card_name(day):
+    return "CONTENT: Spotify podcast for Runpreneur Episode %d held for %d hours (the Spotify episodes list cannot be read)" % (day, SPOTIFY_HOLD_CARD_HOURS)
+
+
+def raise_spotify_hold_card(day, pod, since):
+    """ONE task through the sanctioned gate (create-agent-task.py, as approval.raise_card uses it), or the one already
+    on the board under the same name. Returns its task id; raises SystemExit when the gate refuses."""
+    name = spotify_hold_card_name(day)
+    tid = approval.existing_task(name)
+    if tid: return tid
+    today = dt.date.today().isoformat()
+    desc = ("The Spotify podcast of Runpreneur Episode %d (%s) has not gone out. Every hourly publish run since %s tried it and "
+            "held it, because the Spotify episodes list could not be read, so it could not prove the episode is not already "
+            "there (a blind upload makes a duplicate). The likely wall is the robot's Spotify sign-in: a signed-out session "
+            "shows a blank or sign-in page instead of the list. Once the list reads, the next hourly run uploads it, or "
+            "records it if it is already on Spotify. Raised once for this episode, never again."
+            % (day, pod.get("title") or "no title recorded", since))
+    fields = {approval.TF["name"]: name, approval.TF["desc"]: desc, approval.TF["status"]: "Today", approval.TF["team"]: [approval.AGENT_TM],
+              approval.TF["priority"]: "Medium", approval.TF["due"]: today, approval.TF["business"]: [approval.BUSINESS_PERSONAL],
+              approval.TF["notes"]: "Raised by the Content Engine publisher %s (finding 20261119-agent-dispatch-1380). Created with --force: "
+                                    "the episode number is the identity and the duplicate key strips numbers." % today}
+    r = subprocess.run([sys.executable, approval.GATE, "create", "--force", "--fields-json", json.dumps(fields)], capture_output=True, text=True)
+    if r.returncode != 0: raise SystemExit("spotify hold card: task gate failed: " + (r.stderr or r.stdout)[-400:])
+    return json.loads(r.stdout.strip().splitlines()[-1])["taskId"]
+
+
+def spotify_hold_check(day, pod, now=None, raise_card=None):
+    """Called on every held retry. Stamps held_since on the first; returns the card id raised on THIS call, else None."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    since = _parse_utc(pod.get("held_since"))
+    if since is None:
+        pod["held_since"] = now.strftime("%Y-%m-%dT%H:%M:%SZ"); return None     # first hold, or an unreadable stamp: the clock starts now
+    if pod.get("held_card"): return None
+    if now - since < dt.timedelta(hours=SPOTIFY_HOLD_CARD_HOURS): return None
+    tid = (raise_card or raise_spotify_hold_card)(day, pod, pod["held_since"])
+    if tid: pod["held_card"] = tid
+    return tid or None
+
 
 def finish_extras(day, entry, recs, test, save):
     """The blog article, the podcast audio and Spotify, once each, after the socials. Each has its own status and is
@@ -659,13 +713,23 @@ def finish_extras(day, entry, recs, test, save):
                     # without the podcast): look at Spotify before uploading, so a retry never publishes a second copy
                     seen, why = spotify.verify_published(ptitle, tries=1)
                     if seen in ("published", "processing"):
+                        pod.pop("held_since", None)
                         pod.update({"plan": plan_path, "title": ptitle, "status": seen, "note": "found on Spotify before a retry",
                                     "started": now_utc()}); save()   # starts the three days the sync asks for its link (review, 21 Sep 2026)
                         print("episode %d: already on Spotify (%s); not uploaded again" % (day, seen)); return done
                     if "not readable" in str(why):
                         # an unreadable list (signed out, blank page) is not proof of absence: wait for the next hour
-                        pod.update({"status": "failed", "error": "retry held: the Spotify episodes list could not be read"}); save()
-                        print("episode %d: Spotify list unreadable, podcast retry held until next run" % day, file=sys.stderr); return done
+                        pod.update({"status": "failed", "error": "retry held: the Spotify episodes list could not be read", "title": ptitle}); save()
+                        print("episode %d: Spotify list unreadable, podcast retry held until next run" % day, file=sys.stderr)
+                        try:
+                            tid = spotify_hold_check(day, pod); save()
+                            if tid: print("ERROR: episode %d: Spotify podcast held %d hours on an unreadable episodes list; card %s raised"
+                                          % (day, SPOTIFY_HOLD_CARD_HOURS, tid))
+                        except (Exception, SystemExit) as ex:
+                            # no card this hour: held_card stays unset, so the next held hour tries again
+                            print("episode %d: Spotify hold card not raised (%s); tried next run" % (day, str(ex)[-160:]), file=sys.stderr)
+                        return done
+                    pod.pop("held_since", None)          # the list read: the hold is over, the upload goes ahead
                 pod.update({"plan": plan_path, "title": ptitle, "status": "uploading", "started": now_utc(),
                             "upload_attempts": int(pod.get("upload_attempts") or 0) + (0 if test else 1)}); save()
                 done.append(run_spotify(day, card_task(day, full), plan_path, ptitle, test, pod)); save()
@@ -2420,6 +2484,68 @@ def _selftest_close_cards():
         g.update(saved)
 
 
+def _selftest_spotify_hold_card():
+    """finding 20261119-agent-dispatch-1380: a podcast retry held on an unreadable Spotify list never counted as an
+    attempt, so no card ever came. Drives the REAL finish_extras on fakes (no Spotify, Drive, GoHighLevel or Airtable):
+    a hold under 48 h raises nothing, a hold at 48 h raises exactly one card, a later hold raises no second, and a list
+    that reads again clears held_since. Returns what it saw, for tests/content-engine-spotify-hold-card.test.js."""
+    import types as _types, io as _io, contextlib as _cl, tempfile as _tf, blog as _blog
+    g = globals()
+    names = ("STATE", "media_for", "episode_files", "fetch_readable", "full_from_drive", "is_png", "run_spotify", "card_task",
+             "raise_spotify_hold_card")
+    saved = {k: g[k] for k in names}
+    saved_rt, saved_sp = _blog.ensure_reading_time, sys.modules.get("spotify")
+    tmp = _tf.mkdtemp(); media = os.path.join(tmp, "full.mp4"); open(media, "w").write("x")
+    open(os.path.join(tmp, "spotify_plan_2300.json"), "w").write("{}")        # an earlier attempt left its plan: the retry looks first
+    listing = {"seen": ("missing", "the episodes list is not readable (signed out)")}
+    cards, uploads = [], []
+    sp = _types.SimpleNamespace(PODCAST_FORMAT="video", verify_published=lambda title, tries=1: listing["seen"],
+                                write_plan=lambda day, up, copy, link, test, d, thumb=None: (os.path.join(d, "spotify_plan_%d.json" % day), "Episode %d - T" % day))
+    g.update({"STATE": os.path.join(tmp, "publishing.json"), "media_for": lambda day, entry, kinds: {},
+              "episode_files": lambda day: {"full": media, "podcast": media, "thumb": media},
+              "fetch_readable": lambda day, kind, ledger=None, download=None: media, "full_from_drive": lambda day, work=None: None,
+              "is_png": lambda p: True, "card_task": lambda day, full: "recFAKECARD",
+              "run_spotify": lambda *a, **k: uploads.append(a[0]) or "spotify upload",
+              "raise_spotify_hold_card": lambda day, pod, since: cards.append((day, since)) or "recFAKEHOLD%d" % len(cards)})
+    _blog.ensure_reading_time = lambda entry: False; sys.modules["spotify"] = sp
+    seen = {}
+    def hold_run(entry):
+        with _cl.redirect_stdout(_io.StringIO()) as out, _cl.redirect_stderr(_io.StringIO()):
+            finish_extras(2300, entry, {"Long Form Video": {"id": "recX", "fields": {"Podcast Copy": "c"}}}, False, lambda: None)
+        return out.getvalue()
+    def ago(h): return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        e = {"youtube_link": "https://youtu.be/x", "blog": {"url": "u"}, "podcast": {"status": "failed", "upload_attempts": 1}}
+        hold_run(e); pod = e["podcast"]
+        seen["first_hold"] = {"status": pod["status"], "held_since": bool(_parse_utc(pod.get("held_since"))), "cards": len(cards), "attempts": pod["upload_attempts"]}
+        pod["held_since"] = ago(47); hold_run(e)
+        seen["under_48h_cards"] = len(cards)
+        pod["held_since"] = ago(48.1); out = hold_run(e)
+        seen["at_48h"] = {"cards": len(cards), "held_card": pod.get("held_card"), "says": "ERROR: episode 2300" in out}
+        pod["held_since"] = ago(200); hold_run(e)
+        seen["second_hold_cards"] = len(cards)
+        seen["uploads_while_held"] = len(uploads)
+        listing["seen"] = ("missing", "title not in the first page of episodes")            # the list reads again
+        pod["status"] = "failed"; hold_run(e)
+        seen["after_read"] = {"held_since": "held_since" in pod, "held_card": pod.get("held_card"), "uploads": len(uploads)}
+        listing["seen"] = ("missing", "the episodes list is not readable (signed out)")
+        e2 = {"youtube_link": "https://youtu.be/x", "blog": {"url": "u"}, "podcast": {"status": "failed", "upload_attempts": 1, "held_since": ago(60)}}
+        g["raise_spotify_hold_card"] = lambda day, pod, since: (_ for _ in ()).throw(SystemExit("gate down"))
+        hold_run(e2)
+        seen["gate_down"] = {"held_card": e2["podcast"].get("held_card"), "status": e2["podcast"]["status"]}
+    finally:
+        g.update(saved); _blog.ensure_reading_time = saved_rt
+        if saved_sp is not None: sys.modules["spotify"] = saved_sp
+        else: sys.modules.pop("spotify", None)
+    assert seen["first_hold"] == {"status": "failed", "held_since": True, "cards": 0, "attempts": 1}, seen
+    assert seen["under_48h_cards"] == 0, seen
+    assert seen["at_48h"] == {"cards": 1, "held_card": "recFAKEHOLD1", "says": True}, seen
+    assert seen["second_hold_cards"] == 1 and seen["uploads_while_held"] == 0, seen
+    assert seen["after_read"] == {"held_since": False, "held_card": "recFAKEHOLD1", "uploads": 1}, seen
+    assert seen["gate_down"] == {"held_card": None, "status": "failed"}, "a refused gate is retried next hour, never recorded as raised: %s" % seen
+    return seen
+
+
 def _selftest_fill_learnings():
     """A rebuilt Learnings clip reaches the socials and the Short once it exists, for a Published record too (21 Sep
     2026: 1841's record was Published, run() skipped it before the fill, so its rebuilt clip could never go out).
@@ -2780,6 +2906,7 @@ def selftest():
     _selftest_time_budget()
     _selftest_refusal_reason()
     _selftest_close_cards()
+    _selftest_spotify_hold_card()
     import inspect as _i5; ss = _i5.getsource(sync); assert ss.index("monetise_long_video(day, entry)") < ss.index("share_to_facebook_profile(day, entry, state, clip=clip)"), "monetisation is checked every sync"
     msrc = _i5.getsource(monetise_long_video)
     # the old filter stepped over every GoHighLevel upload in silence: 2054 episode + Short and 2195 episode (20 Sep 2026)

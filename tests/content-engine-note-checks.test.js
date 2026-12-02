@@ -177,7 +177,11 @@ res = [led["VID_A.insv"].get("lfmd_at_keep"), "lfmd_at_keep" in led["VID_B.insv"
     expect(r).toEqual([{ full: 277, master: 270 }, false, 'new']);
   });
 
-  it('BACK-TEST M1: the night render cuts at his time only on Learnings words heard there; otherwise as before', () => {
+  // M1 is REVERSED for a time on his note (2 Dec 2026, fix 4; episode 2212, finding 20261011-agent-dispatch-826): the
+  // captions misheard his line at 5:55 and his own time was ignored, so the card came back with no clip. HIS TIME WINS:
+  // the clip starts on Learnings words heard there when there are any, and at his time anyway when there are none,
+  // marked unconfirmed so the card says so. The detector and a kept window still decide when no time is given.
+  it('BACK-TEST M1 (reversed 2 Dec 2026): the night render cuts at his time, on Learnings words heard there or marked unconfirmed', () => {
     // A transcript whose Learnings line the finder cannot hear ("so the latest word I say", 2122), so the detector
     // finds nothing; Kevin's 3:27 on the full episode, jingle cut at 20 s, is 200 s on the recording.
     const r = py(`
@@ -225,12 +229,14 @@ res = out_`).res;
     expect(r[3]).toEqual([null, 'detector', null, false, null, true]);         // the detector hears nothing; the search is recorded
     // a time past the end of the recording finds nothing and moves nothing, never a failed render
     expect(r[4]).toEqual([null, 'detector', null, true, 900, true]);
-    // 2132: no Learnings words near his time, so the clip already found stands, and the ledger says his time found none
-    expect(r[5]).toEqual([[150, 250], 'operator', null, true, 107, true]);
+    // No Learnings words near his time and a window kept by hand: his newer time wins over the kept window, marked
+    // unconfirmed. The end is the sign-off at 280.9 held to the 180 s ceiling on a caption end, as lfmd_window_at does.
+    const UNCONFIRMED = { full: 107, master: 100, window: [100, 279.9], heard: '', unconfirmed: true };
+    expect(r[5]).toEqual([[100, 279.9], 'operator', UNCONFIRMED, true, null, true]);
     // 2096: "about" 3 s after the line, so the clip starts on the line itself
     expect(r[6]).toEqual([[200, 280.9], 'operator', { full: 205, master: 198, window: [200, 280.9], heard: HEARD }, true, null, true]);
-    // M1: nothing heard near his time and no other clip: NO clip is cut at his time alone (the first PR 948 build cut one)
-    expect(r[7]).toEqual([null, 'detector', null, true, 107, true]);
+    // 2212: nothing heard near his time and no other clip: the clip starts at his time, marked unconfirmed
+    expect(r[7]).toEqual([[100, 279.9], 'operator', UNCONFIRMED, true, null, true]);
   });
 
   it('the Learnings rebuild takes his time off the sent-back card, and its receipt speaks the full episode\'s clock', () => {
@@ -265,7 +271,7 @@ res = {"window": led["c.insv"]["lfmd_window"], "by": led["c.insv"]["lfmd_window_
     expect(r.searched).toBe(true);
   });
 
-  it('M1: the rebuild with a time that hears no Learnings line keeps the finder\'s clip and says so on the receipt', () => {
+  it('M1 (reversed 2 Dec 2026): the rebuild with a time that hears no Learnings line starts at his time and names the finder\'s', () => {
     const r = py(`
 tmp = tempfile.mkdtemp(); clip = os.path.join(tmp, "c.insv"); open(clip, "w").write("x")
 note = "Learning from my diary is at 4m50s of the episode - please sort and resubmit for approval"
@@ -289,10 +295,12 @@ sent = []
 approval.refresh_card = lambda day, receipt=None: sent.append(open(receipt).read())
 render.redo_lfmd(2132)
 res = {"window": led["c.insv"]["lfmd_window"], "by": led["c.insv"]["lfmd_window_by"], "note": led["c.insv"].get("lfmd_from_note"), "receipt": sent}`).res;
-    expect(r.window).toEqual([418, 580]);
-    expect(r.by).toBe('detector');
-    expect(r.note).toBe(null);
-    expect(r.receipt[0]).toContain('your time (4:50) found no Learnings line; the clip is from the clip finder');
+    // 4:50 on the full episode is 283 s on the recording (jingle 7 s); the end is the sign-off held to the 180 s ceiling
+    expect(r.window).toEqual([283, 425]);
+    expect(r.by).toBe('operator');
+    expect(r.note).toEqual({ full: 290, master: 283, window: [283, 425], heard: '', unconfirmed: true, finder: [418, 580] });
+    expect(r.receipt[0]).toContain('rebuilt from 4:50 to 7:12 of the full episode (placed at the time on your note (4:50); '
+      + 'the captions did not confirm a Learnings line there, and the clip finder heard one at 7:05)');
   });
 
   it('the hourly receipt gives the full episode\'s clock, and says when his time was used or why not', () => {

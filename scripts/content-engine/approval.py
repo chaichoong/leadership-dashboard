@@ -134,6 +134,12 @@ def build_card(day, full, lfmd=None, short=None, headline="", pans_lines=None, p
     no_lfmd = [] if f.get("Reframed Video URL") else [
         ("CHECK BEFORE YOU APPROVE: %s. If you said it, send the card back with the time it starts." % looked.rstrip(".")) if looked else
         "CHECK BEFORE YOU APPROVE: this episode has NO Learnings from my diary clip (no diary section was found in the transcript). If you said it, send the card back."]
+    # HIS TIME WINS (2 Dec 2026, fix 4): a Learnings clip placed at the time on his note with no Learnings line heard
+    # there goes up as normal, with one line on top so he watches its start before he approves (qa.lfmd_position).
+    import qa
+    if f.get("Reframed Video URL") and any(qa.NOTE_TIME_UNCONFIRMED in p for p in (proof_lines or [])):
+        no_lfmd = ["CHECK BEFORE YOU APPROVE: the Learnings from my diary clip starts at the time on your note, but the captions "
+                   "did not confirm a Learnings line there. Watch its first seconds; if it is the wrong place, send the card back with the right time."]
     out = "\n\n".join([ask] + no_lfmd + ["Watch before you approve:\n" + "\n".join(watch_lines)] + ([pans_block] if pans_block else []) + ["Where it goes if you approve:\n" + "\n".join(where),
                        "The copy, as written (where it shows [ADD YOUTUBE LINK], the engine writes the YouTube link there once the video is up; "
                        "a post still carrying a placeholder is refused, never published):\n\n" + "\n\n".join(copy), checks] + ([proof_block] if proof_block else []) + [rating_block, closing])
