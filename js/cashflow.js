@@ -358,8 +358,15 @@
         let lowestDay = '';
         const rows = [];
 
-        // Daily variable cost reserve: the whole property variable budget (config.js) / 31
-        const dailyVarCostReserve = RE_VARIABLE_BUDGET_GBP / 31;
+        // Wages that are already a cost in Costs (ReKpis.labourInCosts, finding 20261201-agent-dispatch-1517).
+        // Every wages budget on this page comes down by them: the worst-case line, the what-if line, the
+        // held-back budget and the weekly costs box.
+        const waLabourIds = [REC.subOpexLabour, REC.subCOGSLabour];
+        const waCostList = waCostRows(activeCostsList);
+        const waLabour = ReKpis.labourInCosts({ costs: waCostList, labourIds: waLabourIds });
+
+        // Daily variable cost reserve: the property variable budget (config.js), less wages already in Costs, / 31
+        const dailyVarCostReserve = ReKpis.variableBudgetLeft(RE_VARIABLE_BUDGET_GBP, WAGES_TARGET_GBP, waLabour.monthly) / 31;
 
         days.forEach((key, idx) => {
             const day = dayMap[key];
@@ -459,11 +466,12 @@
         const defaultCommitments = waDefaultCommitments();
         const commitments = Array.isArray(waSettings.commitments) && waSettings.commitments.length > 0
             ? waSettings.commitments : defaultCommitments;
-        // A wages line in the box is not counted while a live weekly labour cost in Costs pays
-        // the wages (finding 20261201-agent-dispatch-1517): counting both took the same £150
-        // out twice. The box keeps the line; the note under the box names what was skipped.
-        const waSplit = waSplitCommitments(commitments, waCostDescriptors(activeCostsList), [REC.subOpexLabour, REC.subCOGSLabour]);
+        // What Costs already pays a week in wages comes off the box's wages lines, and the rest of
+        // each line still counts (finding 20261201-agent-dispatch-1517). The note under the box says
+        // the numbers; a warning names any pair that looks like the same money but does not match.
+        const waSplit = waApplyWagesInCosts(commitments, waLabour, waLabourIds);
         const countedCommitments = waSplit.counted;
+        const waWarnings = waWagesWarnings(commitments, waCostList, waLabourIds);
 
         // Today's items section removed — items are already visible in the forecast table
 
@@ -519,11 +527,11 @@
         // Without this, "safe to withdraw" counted that money as spare: £23,950 on 14 Oct 2026,
         // when £20,300 left the budget covered. Only the withdrawals shrink; the balance columns
         // still hold the money.
-        // Wages paid by a weekly labour cost in Costs are already in the outflows, so they are
-        // not held back a second time either.
+        // Wages already a cost are in the outflows too, so only the wages budget they leave is held back,
+        // and none while the box still pays wages.
         const waWagesInBox = countedCommitments.some(c => /wages/i.test(String(c.label || '')) && (c.amount || 0) > 0);
-        const waWagesPaid = waWagesInBox || waSplit.wagesInCosts;
-        const waHeldBack = RE_VARIABLE_BUDGET_GBP - (waWagesPaid ? WAGES_TARGET_GBP : 0);
+        const waWagesHeld = waWagesInBox ? 0 : ReKpis.wagesBudgetLeft(WAGES_TARGET_GBP, waLabour.monthly);
+        const waHeldBack = RE_VARIABLE_BUDGET_GBP - WAGES_TARGET_GBP + waWagesHeld;
         const waDailyHold = waProjected.length ? waHeldBack / waProjected.length : 0;
         const heldBy = n => waDailyHold * n;   // budget spent by the end of day n-1
 
@@ -643,7 +651,7 @@
                         <span style="color:var(--text-muted);font-size:var(--fs-xs)">Your actual bank balance right now</span>
                         ${waTotalAvailable > 0 ? `<span style="margin-left:auto;font-weight:var(--fw-semibold);color:var(--success)">Safe to withdraw (31-day cycle): ${fmt(waTotalAvailable)}</span>` : '<span style="margin-left:auto;color:var(--text-muted);font-size:var(--fs-sm)">No safe withdrawal windows</span>'}
                     </div>
-                    <div id="waHeldBackNote" style="margin-bottom:8px;font-size:var(--fs-xs);color:var(--text-secondary)">Holds back ${fmt(waHeldBack)} for ${waWagesInBox ? 'maintenance, compliance, utilities and the non-payment allowance. Wages are in the weekly costs below.' : waSplit.wagesInCosts ? 'maintenance, compliance, utilities and the non-payment allowance. Wages are a weekly cost in Costs.' : 'wages, maintenance, compliance, utilities and the non-payment allowance. No wages row is in the weekly costs below.'}</div>
+                    <div id="waHeldBackNote" style="margin-bottom:8px;font-size:var(--fs-xs);color:var(--text-secondary)">Holds back ${fmt(waHeldBack)} for ${waWagesInBox ? 'maintenance, compliance, utilities and the non-payment allowance. Wages are in the weekly costs below.' : waLabour.monthly > 0 ? `maintenance, compliance, utilities and the non-payment allowance${waWagesHeld > 0 ? `, and ${fmt(waWagesHeld)} of wages Costs does not pay` : ''}. Costs pays ${fmt(waLabour.perWeek)} a week of wages.` : 'wages, maintenance, compliance, utilities and the non-payment allowance. No wages row is in the weekly costs below.'}</div>
 
                     ${balanceWarning ? `<div style="padding:8px 12px;background:var(--warning-bg);border-radius:var(--radius-sm);margin-bottom:8px;font-size:var(--fs-xs);color:var(--text-primary)">
                         <strong>Balance mismatch:</strong> Entered balance (${fmt(effectiveOpening)}) differs from dashboard (${fmt(openingBalance)}) by ${fmt(Math.abs(effectiveOpening - openingBalance))}.
@@ -661,7 +669,8 @@
                     <div style="font-size:var(--fs-sm);color:var(--text-secondary)">
                         <div style="font-weight:var(--fw-medium);margin-bottom:6px">Weekly costs:</div>
                         <div id="weeklyCostRows">${costRowsHtml}</div>
-                        ${waSplit.skipped.map(s => `<div class="wa-skipped-line" style="margin:4px 0;padding:6px 10px;background:var(--warning-bg);border-radius:var(--radius-sm);font-size:var(--fs-xs);color:var(--text-primary)">Not counted: ${escHtml(s.line.label || 'Weekly cost')} ${fmt(s.line.amount || 0)} on ${DAY_NAMES_SHORT[s.line.day] || '?'}. The weekly cost "${escHtml(s.coveredBy.name || 'Unnamed cost')}" in Costs already pays the wages, so counting both would take them out twice. This line counts again if that cost stops.</div>`).join('')}
+                        ${waSplit.covered > 0 ? `<div class="wa-wages-covered" style="margin:4px 0;padding:6px 10px;background:var(--info-bg);border-radius:var(--radius-sm);font-size:var(--fs-xs);color:var(--text-primary)">Wages: box ${fmt(waSplit.boxWages)}, Costs pays ${fmt(waSplit.perWeek)} a week (${waSplit.costs.map(c => escHtml(c.name || 'Unnamed cost')).join(', ')}), ${fmt(waSplit.stillCounted)} still counted.</div>` : ''}
+                        ${waWarnings.map(w => `<div class="wa-wages-warning" style="margin:4px 0;padding:6px 10px;background:var(--warning-bg);border-radius:var(--radius-sm);font-size:var(--fs-xs);color:var(--text-primary)">${escHtml(w)}</div>`).join('')}
                         <button onclick="addWeeklyCost()" style="font-size:var(--fs-xs);color:var(--accent);background:none;border:none;cursor:pointer;padding:4px 0">+ Add</button>
                     </div>
                 </div>
@@ -801,7 +810,7 @@
         // Build what-if data: recalculate closing balances excluding unchecked items
         window._cfRows = rows;
         window._cfOpeningBalance = openingBalance;
-        const whatIfData = buildWhatIfLine(rows, openingBalance);
+        const whatIfData = buildWhatIfLine(rows, openingBalance, ReKpis.wagesBudgetLeft(WAGES_TARGET_GBP, waLabour.monthly));
 
         // Resolve design tokens to concrete colour strings BEFORE handing
         // them to Chart.js. Chart.js draws to a <canvas> and passes colour
@@ -1185,9 +1194,10 @@
         waRecalc();
     }
 
-    function buildWhatIfLine(rows, openingBalance) {
+    // wagesBudget: the wages budget less wages already in Costs (ReKpis.wagesBudgetLeft).
+    function buildWhatIfLine(rows, openingBalance, wagesBudget) {
         const excl = getCFExclusions();
-        const dailyWagesReserve = WAGES_TARGET_GBP / 31;
+        const dailyWagesReserve = (wagesBudget == null ? WAGES_TARGET_GBP : wagesBudget) / 31;
         let balance = openingBalance;
         return rows.map((r, i) => {
             let dayIn = 0, dayOut = 0;
@@ -1228,39 +1238,73 @@
     function waDefaultCommitments() {
         return [{ label: 'Wages', amount: WA_WAGES_WEEKLY_GBP, day: 5 }];
     }
-    // The box lives only in this browser, so a weekly wage recorded in the Costs table cannot
-    // edit it. The forecast instead refuses to count a box wages line while a live cost pays
-    // the wages (finding 20261201-agent-dispatch-1517). A cost "pays the wages" when it is in
-    // the active list, Weekly, above £0, and linked to a labour sub-category: the same record
-    // ids the dashboard's Wages Spend card reads (REC.subOpexLabour, REC.subCOGSLabour), never
-    // its name. A box line is a wages line when it carries a labour sub-category or its label
-    // is exactly "Wages" (the default line). Every other box line still counts.
+    // The box lives only in this browser, so a wage recorded in the Costs table cannot edit it
+    // (finding 20261201-agent-dispatch-1517). What Costs pays a week in wages (ReKpis.labourInCosts:
+    // active, above £0, Daily/Weekly/Fortnightly/4-Weekly, linked to a labour sub-category by record
+    // id) comes off the box's wages lines in order, and whatever is left of a line still counts.
+    // A box wages line is one tagged with a labour sub-category, or labelled exactly "Wages" (the
+    // default line). Every other line counts in full.
     function waLinkIds(v) {
         if (!Array.isArray(v)) return [];
         return v.map(x => (typeof x === 'string' ? x : (x && x.id) || '')).filter(Boolean);
     }
-    function waCostDescriptors(costRecords) {
+    // Active cost records in the shape ReKpis.labourInCosts reads.
+    function waCostRows(costRecords) {
         return (costRecords || []).map(r => ({
             id: r.id,
             name: String(getField(r, F.costName) || ''),
+            active: true,
+            expected: Number(getField(r, F.costExpected)) || 0,
             frequency: String((f => (f && f.name) || f || '')(getField(r, F.costFrequency))),
-            expectedMonthly: Number(getField(r, F.costExpected)) || 0,
             subCategoryIds: waLinkIds(getField(r, F.costSubCategory)),
         }));
     }
-    function waSplitCommitments(commitments, costs, labourIds) {
-        const labour = new Set((labourIds || []).filter(Boolean));
-        const twins = (costs || []).filter(c => c
-            && String(c.frequency || '').trim().toLowerCase() === 'weekly'
-            && (Number(c.expectedMonthly) || 0) > 0
-            && (c.subCategoryIds || []).some(id => labour.has(id)));
-        const isWagesLine = c => labour.has(c.subCategoryId) || /^\s*wages\s*$/i.test(String(c.label || ''));
-        const counted = [], skipped = [];
+    const waRound2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    function waIsWagesLine(c, labourIds) {
+        return (labourIds || []).includes(c.subCategoryId) || /^\s*wages\s*$/i.test(String(c.label || ''));
+    }
+    function waApplyWagesInCosts(commitments, labour, labourIds) {
+        let left = (labour && labour.perWeek) || 0;
+        let boxWages = 0, covered = 0;
+        const counted = [];
         (commitments || []).forEach(c => {
-            if (twins.length && (c.amount || 0) > 0 && isWagesLine(c)) skipped.push({ line: c, coveredBy: twins[0] });
-            else counted.push(c);
+            const amt = Number(c.amount) || 0;
+            if (amt > 0 && waIsWagesLine(c, labourIds)) {
+                boxWages += amt;
+                const take = Math.min(amt, left);
+                left -= take;
+                covered += take;
+                const rest = waRound2(amt - take);
+                if (rest > 0) counted.push(take > 0 ? { ...c, amount: rest } : c);
+                return;
+            }
+            counted.push(c);
         });
-        return { counted, skipped, wagesInCosts: twins.length > 0 };
+        boxWages = waRound2(boxWages); covered = waRound2(covered);
+        return { counted, boxWages, covered, stillCounted: waRound2(boxWages - covered), perWeek: waRound2((labour && labour.perWeek) || 0), costs: (labour && labour.costs) || [] };
+    }
+    // Pairs that look like the same money but do not match the rule: warned, never skipped.
+    const WA_WAGE_NAME_RE = /\b(wages?|retainer|salary|salaries|pay)\b/i;
+    function waWagesWarnings(commitments, costList, labourIds) {
+        const lines = (commitments || []).filter(c => (Number(c.amount) || 0) > 0
+            && (waIsWagesLine(c, labourIds) || /wage/i.test(String(c.label || ''))));
+        if (!lines.length) return [];
+        const isLabour = c => (c.subCategoryIds || []).some(id => (labourIds || []).includes(id));
+        const live = (costList || []).filter(c => (Number(c.expected) || 0) > 0);
+        const names = lines.map(c => `"${String(c.label || 'Weekly cost')}"`).join(', ');
+        const out = [];
+        live.forEach(c => {
+            const freq = String(c.frequency || '').trim().toLowerCase();
+            if (!isLabour(c) && ReKpis.isSubMonthly(c.frequency) && WA_WAGE_NAME_RE.test(String(c.name || ''))) {
+                out.push(`The box line ${names} and the cost "${c.name}" in Costs may be the same money. Both are counted. The cost has no labour category, so it is not taken off the box.`);
+            } else if (isLabour(c) && (freq === 'monthly' || freq === '')) {
+                out.push(`The box line ${names} and the monthly labour cost "${c.name}" in Costs may be the same money. Both are counted.`);
+            }
+        });
+        const loose = lines.filter(c => !waIsWagesLine(c, labourIds));
+        const weeklyLabour = live.filter(c => isLabour(c) && ReKpis.isSubMonthly(c.frequency));
+        loose.forEach(l => weeklyLabour.forEach(c => out.push(`The box line "${String(l.label || '')}" and the cost "${c.name}" in Costs may be the same money. Both are counted. Only a line called "Wages" or given a labour category is taken off.`)));
+        return out;
     }
 
     // The box is saved only in this browser, so no robot could make Kevin's two edits for him.

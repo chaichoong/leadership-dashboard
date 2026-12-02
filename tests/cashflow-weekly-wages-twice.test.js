@@ -9,121 +9,177 @@ const read = (p) => readFileSync(resolve(ROOT, p), 'utf8');
 
 // ── Cash flow: a weekly wage counted twice (finding 20261201-agent-dispatch-1517) ──
 //
-// The forecast's "Weekly costs" box lives in the browser and starts at Wages £150 every
-// Friday. Once the same wage is recorded as a Weekly row in the Costs table, the forecast
-// took £150 out from the Costs row AND £150 from the box: £300 a week for one £150 wage.
-// The fix: a box wages line is not counted while a live Weekly cost linked to a labour
-// sub-category pays the wages. Everything else in the box still counts.
+// The forecast's "Weekly costs" box lives in the browser and starts at Wages £150 every Friday.
+// Once the same wage is a Weekly row in Costs, the forecast took £150 from the Costs row AND £150
+// from the box. The rule now: what Costs pays a week in wages (active, Daily/Weekly/Fortnightly/
+// 4-Weekly, linked to a labour sub-category: ReKpis.labourInCosts) comes off the box's wages lines
+// in order, and whatever is left still counts. Pairs that look like the same money but do not match
+// the rule are warned about, never skipped.
 //
-// Loaded against the REAL js/cashflow.js in a vm, as tests/costs-variance.test.js does.
+// Loaded against the REAL js/re-kpis.js and js/cashflow.js in one vm.
 
 const LABOUR = ['recLabourOpexTest', 'recLabourCogsTest'];
 const FLD = { costName: 'fldName', costFrequency: 'fldFreq', costExpected: 'fldExp', costSubCategory: 'fldSub' };
 
-function loadCashflow() {
-  const sandbox = {
+function load() {
+  const sb = {
     window: {}, document: { getElementById: () => null, querySelectorAll: () => [] },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     console, Math, Date, Number, String, Object, Array, Set, JSON, isNaN, isFinite, parseFloat, parseInt,
     WAGES_TARGET_GBP: 650, F: FLD, getField: (r, f) => r?.fields?.[f],
   };
-  vm.createContext(sandbox);
-  vm.runInContext(read('js/cashflow.js'), sandbox);
+  vm.createContext(sb);
+  vm.runInContext(read('js/re-kpis.js'), sb);
+  sb.ReKpis = sb.window.ReKpis;
+  vm.runInContext(read('js/cashflow.js'), sb);
   vm.runInContext(`Object.assign(globalThis, {
-    waSplitCommitments, waCostDescriptors, costPerOccurrence, waDefaultCommitments,
-  })`, sandbox);
-  return sandbox;
+    waApplyWagesInCosts, waWagesWarnings, waCostRows, costPerOccurrence, waDefaultCommitments,
+  })`, sb);
+  return sb;
+}
+const s = load();
+const K = s.ReKpis;
+
+// A Costs record as Airtable returns it. Expected Cost is the MONTHLY equivalent (£650 = £150 a week).
+let n = 0;
+const cost = (o = {}) => ({ id: o.id || `recCost${++n}`, fields: {
+  [FLD.costName]: o.name || 'Weekly wage (test)',
+  [FLD.costFrequency]: o.f || 'Weekly',
+  [FLD.costExpected]: o.e ?? 650,
+  [FLD.costSubCategory]: o.s || [LABOUR[0]],
+} });
+const BOX = { label: 'Wages', amount: 150, day: 5 };
+const OCC = { weekly: 1, fortnightly: 0.5, '4-weekly': 0.25, daily: 7, monthly: 12 / 52 };
+
+// What one week takes out in the forecast: every active cost at its real per-week rate, plus the box
+// lines the rule still counts.
+function week(box, records) {
+  const rows = s.waCostRows(records);
+  const fromCosts = rows.reduce((t, c) => t + s.costPerOccurrence(c.expected, c.frequency) * (OCC[c.frequency.trim().toLowerCase()] ?? 0), 0);
+  const labour = K.labourInCosts({ costs: rows, labourIds: LABOUR });
+  const split = s.waApplyWagesInCosts(box, labour, LABOUR);
+  const fromBox = split.counted.reduce((t, c) => t + (c.amount || 0), 0);
+  return { total: Math.round((fromCosts + fromBox) * 100) / 100, split, warnings: s.waWagesWarnings(box, rows, LABOUR) };
 }
 
-const s = loadCashflow();
-
-// A Costs record as Airtable returns it. Expected Cost is the MONTHLY equivalent
-// (£650 a month = £150 a week), the convention every cost in the table follows.
-const costRec = (id, over = {}) => ({
-  id,
-  fields: {
-    [FLD.costName]: 'Weekly wage (test)',
-    [FLD.costFrequency]: 'Weekly',
-    [FLD.costExpected]: 650,
-    [FLD.costSubCategory]: [LABOUR[0]],
-    ...over,
-  },
-});
-const BOX_WAGES = { label: 'Wages', amount: 150, day: 5 };
-
-// What one week takes out: each weekly cost once (its real per-occurrence charge, from the
-// forecast's own costPerOccurrence), plus every box line the forecast counts.
-function weekOut(box, costRecords) {
-  const descs = s.waCostDescriptors(costRecords);
-  const fromCosts = descs
-    .filter((c) => c.frequency.toLowerCase() === 'weekly')
-    .reduce((t, c) => t + s.costPerOccurrence(c.expectedMonthly, 'Weekly'), 0);
-  const { counted } = s.waSplitCommitments(box, descs, LABOUR);
-  return Math.round((fromCosts + counted.reduce((t, c) => t + (c.amount || 0), 0)) * 100) / 100;
-}
-
-describe('cash flow: one £150 weekly wage is counted once', () => {
-  it('box line only: £150', () => {
-    expect(weekOut([BOX_WAGES], [])).toBe(150);
+describe('the weekly costs box: Costs pays part or all of the wages, the rest still counts', () => {
+  it('box only 150, Costs only 150, both 150', () => {
+    expect(week([BOX], []).total).toBe(150);
+    expect(week([], [cost()]).total).toBe(150);
+    expect(week([BOX], [cost()]).total).toBe(150);
   });
 
-  it('Costs row only (box cleared to an unrelated zero line): £150', () => {
-    expect(weekOut([{ label: 'Spare', amount: 0, day: 1 }], [costRec('recW1')])).toBe(150);
+  it('the default box (nothing saved) is covered the same way', () => {
+    expect(JSON.parse(JSON.stringify(s.waDefaultCommitments()))).toEqual([BOX]);
+    expect(week(s.waDefaultCommitments(), [cost()]).total).toBe(150);
   });
 
-  it('both: £150, not £300, and the skipped line is reported with the cost that covers it', () => {
-    expect(weekOut([BOX_WAGES], [costRec('recW1')])).toBe(150);
-    const split = s.waSplitCommitments([BOX_WAGES], s.waCostDescriptors([costRec('recW1')]), LABOUR);
-    expect(split.skipped).toHaveLength(1);
-    expect(split.skipped[0].line.label).toBe('Wages');
-    expect(split.skipped[0].coveredBy.id).toBe('recW1');
-    expect(split.wagesInCosts).toBe(true);
+  it('box 300 + Costs 150 = 300 (150 still counted), and the note numbers say so', () => {
+    const r = week([{ ...BOX, amount: 300 }], [cost({ name: 'Site wage (test)' })]);
+    expect(r.total).toBe(300);
+    expect(r.split).toMatchObject({ boxWages: 300, covered: 150, stillCounted: 150, perWeek: 150 });
+    expect(r.split.costs.map((c) => c.name)).toEqual(['Site wage (test)']);
   });
 
-  it('the default box (nothing saved) is the line that gets skipped', () => {
-    expect(JSON.parse(JSON.stringify(s.waDefaultCommitments()))).toEqual([BOX_WAGES]);
-    expect(weekOut(s.waDefaultCommitments(), [costRec('recW1')])).toBe(150);
+  it('two box lines of 150 + one Costs 150 = 300: the first line is covered, the second counts', () => {
+    const r = week([BOX, { label: 'Wages', amount: 150, day: 1 }], [cost()]);
+    expect(r.total).toBe(300);
+    expect(r.split.counted).toEqual([{ label: 'Wages', amount: 150, day: 1 }]);
   });
 
-  it('a box line tagged with a labour sub-category is a wages line whatever its label', () => {
-    const tagged = { label: 'Site pay', amount: 150, day: 5, subCategoryId: LABOUR[1] };
-    expect(weekOut([tagged], [costRec('recW1')])).toBe(150);
+  it('a labour-tagged weekly cost of 40 covers 40 of the box 150: 110 still counted, total 150', () => {
+    const r = week([BOX], [cost({ name: 'Cleaner (test)', e: 173.33 })]);
+    expect(r.total).toBe(150);
+    expect(r.split.counted[0].amount).toBe(110);
   });
 
-  it('linked records as objects ({id}) are read too', () => {
-    expect(weekOut([BOX_WAGES], [costRec('recW1', { [FLD.costSubCategory]: [{ id: LABOUR[0] }] })])).toBe(150);
+  it('Fortnightly, 4-Weekly and Daily labour costs cover their per-week equivalent', () => {
+    for (const f of ['Fortnightly', '4-Weekly']) expect(week([BOX], [cost({ f })]).total).toBe(150);
+    // Daily: the forecast pays 650 x 12/365 a day, 149.59 a week, so the one wage reads 149.59, never 299.59.
+    expect(week([BOX], [cost({ f: 'Daily' })]).total).toBeCloseTo(149.59, 2);
+  });
+
+  it('a row stored the old way (150 as Expected Cost on a Weekly) still adds up to 150 a week', () => {
+    // 150 a month is 34.62 a week from Costs; the box keeps 115.38 of its line.
+    expect(week([BOX], [cost({ e: 150 })]).total).toBe(150);
+  });
+
+  it('a labour line tagged with a labour category is a wages line whatever its label', () => {
+    expect(week([{ label: 'Site pay', amount: 150, day: 5, subCategoryId: LABOUR[1] }], [cost()]).total).toBe(150);
+  });
+
+  it('"wages" and "Wages " are the wages line', () => {
+    for (const label of ['wages', 'Wages ']) expect(week([{ ...BOX, label }], [cost()]).total).toBe(150);
+  });
+
+  it('linked records as objects ({id}) and a frequency with a trailing space are read too', () => {
+    // (The forecast's own projection does not trim a frequency; Airtable's single select never carries the
+    // space, so only the box side is asserted here.)
+    expect(week([BOX], [{ id: 'recObj', fields: { [FLD.costName]: 'x', [FLD.costFrequency]: 'weekly ', [FLD.costExpected]: 650, [FLD.costSubCategory]: [{ id: LABOUR[0] }] } }]).split.covered).toBe(150);
   });
 });
 
-describe('controls: what must NOT be skipped', () => {
-  it('a box line with no Costs twin still counts (Cleaner £40 beside the Costs wage)', () => {
-    expect(weekOut([BOX_WAGES, { label: 'Cleaner', amount: 40, day: 2 }], [costRec('recW1')])).toBe(190);
+describe('controls: what changes nothing', () => {
+  it('a box line with no wages meaning counts in full beside the Costs wage', () => {
+    expect(week([BOX, { label: 'Cleaner', amount: 40, day: 2 }], [cost()]).total).toBe(190);
   });
 
-  it('a weekly cost that is NOT labour leaves the box wages counted', () => {
-    const notLabour = costRec('recW2', { [FLD.costSubCategory]: ['recSomethingElse'], [FLD.costName]: 'Weekly skip hire (test)' });
-    expect(weekOut([BOX_WAGES], [notLabour])).toBe(300);
-    expect(s.waSplitCommitments([BOX_WAGES], s.waCostDescriptors([notLabour]), LABOUR).skipped).toHaveLength(0);
+  it('a weekly cost that is NOT labour leaves the box counted', () => {
+    const r = week([BOX], [cost({ s: ['recSomethingElse'], name: 'Skip hire (test)' })]);
+    expect(r.total).toBe(300);
+    expect(r.split.covered).toBe(0);
+    expect(r.warnings).toEqual([]);                   // its name does not look like wages, so no warning either
   });
 
-  it('a MONTHLY labour cost does not stand in for the weekly box wages', () => {
-    const monthly = costRec('recM1', { [FLD.costFrequency]: 'Monthly' });
-    const split = s.waSplitCommitments([BOX_WAGES], s.waCostDescriptors([monthly]), LABOUR);
-    expect(split.counted).toHaveLength(1);
-    expect(split.wagesInCosts).toBe(false);
+  it('a MONTHLY labour cost does not come off the weekly box', () => {
+    const r = week([BOX], [cost({ f: 'Monthly' })]);
+    expect(r.split.covered).toBe(0);
+    expect(r.split.counted).toEqual([BOX]);
   });
 
-  it('a weekly labour cost at £0 does not skip anything', () => {
-    const zero = costRec('recZ1', { [FLD.costExpected]: 0 });
-    expect(s.waSplitCommitments([BOX_WAGES], s.waCostDescriptors([zero]), LABOUR).counted).toHaveLength(1);
+  it('a weekly labour cost at £0 covers nothing', () => {
+    expect(week([BOX], [cost({ e: 0 })]).split.covered).toBe(0);
   });
 
-  it('a label that only contains "wages" (not exactly) is not treated as the wages line', () => {
-    const other = { label: 'Wages advance repay', amount: 25, day: 3 };
-    expect(s.waSplitCommitments([other], s.waCostDescriptors([costRec('recW1')]), LABOUR).counted).toHaveLength(1);
+  it('no labour ids: nothing is covered', () => {
+    const rows = s.waCostRows([cost()]);
+    expect(s.waApplyWagesInCosts([BOX], K.labourInCosts({ costs: rows, labourIds: [] }), []).covered).toBe(0);
+  });
+});
+
+describe('loud when it looks like the same money but does not match the rule', () => {
+  it('a weekly cost named like wages but with no labour category: warned, both counted', () => {
+    for (const name of ['Weekly wage (test)', 'Site retainer (test)', 'Staff salary (test)', 'Weekly pay (test)']) {
+      const r = week([BOX], [cost({ name, s: ['recSomethingElse'] })]);
+      expect(r.total).toBe(300);
+      expect(r.warnings).toHaveLength(1);
+      expect(r.warnings[0]).toMatch(/may be the same money\. Both are counted/);
+      expect(r.warnings[0]).toContain(name);
+    }
   });
 
-  it('no labour ids configured: nothing is skipped', () => {
-    expect(s.waSplitCommitments([BOX_WAGES], s.waCostDescriptors([costRec('recW1')]), []).counted).toHaveLength(1);
+  it('a monthly labour cost beside a box wages line: warned', () => {
+    const r = week([BOX], [cost({ f: 'Monthly', name: 'Monthly labour (test)' })]);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/monthly labour cost "Monthly labour \(test\)"/);
+  });
+
+  it('a box line with "wage" in it that is not the wages line, beside a weekly labour cost: warned', () => {
+    for (const label of ['Wage', 'Staff wages']) {
+      const r = week([{ ...BOX, label }], [cost()]);
+      expect(r.total).toBe(300);
+      expect(r.warnings[0]).toContain(`"${label}"`);
+    }
+  });
+
+  it('control: covered lines and a box with no wages lines raise no warning', () => {
+    expect(week([BOX], [cost()]).warnings).toEqual([]);
+    expect(week([{ label: 'Cleaner', amount: 40, day: 2 }], [cost({ s: ['recX'], name: 'Weekly pay (test)' })]).warnings).toEqual([]);
+  });
+
+  it('known gap: a box line named after a person is not recognised (no warning, both counted)', () => {
+    const r = week([{ label: 'Site lead', amount: 150, day: 5 }], [cost()]);
+    expect(r.total).toBe(300);
+    expect(r.warnings).toEqual([]);
   });
 });
