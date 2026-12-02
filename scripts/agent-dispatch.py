@@ -91,6 +91,7 @@ import certificate_watch  # noqa: E402
 import merge_card  # noqa: E402
 # The CLI's own usage-limit line (no silent parking reads a capacity failure as a pause, 14 Oct 2026).
 import allowance  # noqa: E402
+import kevin_notes  # noqa: E402
 from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
@@ -4583,6 +4584,13 @@ def no_lane_of(t, ctx):
                            t.get("hasAssignee"), ctx.get("no_lane_roster"), t["outcome"])
 
 
+def task_tier1(name, description, notes):
+    """The same tier-1 answer `_mark_task` gives (a tier-1 pattern, or the creditor lane, which is always tier 1),
+    as a pure function for Kevin's notes (scripts/kevin_notes.py). `_mark_task` keeps its own lines because it also
+    sets matchedPattern; tests/kevin-notes.test.js pins the two to the same answer."""
+    return bool(tier_match(TIER1_PATTERNS, name, description, notes)) or creditor_match(name, description, notes)
+
+
 def _mark_task(t, ctx):
     """The marks the lanes after it read: tier 1, the creditor lane, the rent reply lane and tier-2
     correspondence. Returns (tier-2 pattern, outbound pattern) for the park."""
@@ -5228,8 +5236,25 @@ def build_queue(args=None):
     return out
 
 
+class _ThisModule:
+    """This module, read late, for kevin_notes: a test that replaces `_request` or `build_queue` here drives
+    that module through the replacement."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
 def cmd_queue(args):
     q = build_queue()
+    # KEVIN'S RECENT NOTES (2 Dec 2026): each agent's file of Kevin's own words on its cards in the last 30
+    # days, built here once per queue, never by build_queue's offline callers (the board, verify,
+    # queue_lanes). It never stops the queue: any failure is kevinNotesError.
+    kevin_notes.attach_to_queue(q, _ThisModule(), queue_path=os.environ.get(RUN_QUEUE_ENV, "").strip())
+    if q.get("kevinNotesSummary"):
+        print(q["kevinNotesSummary"], file=sys.stderr)
     write_run_queue(q)
     print(json.dumps(q, indent=2))
 

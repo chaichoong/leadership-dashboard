@@ -44,6 +44,8 @@ const ESTATE_SCRIPTS = [
   'scripts/freeform-bridge.py',
   // 27 Nov 2026: a pen-drawn square on a Freeform board becomes a task (approved build)
   'scripts/freeform_actions.py',
+  // 2 Dec 2026: Kevin's recent notes, one file per agent, built by agent-dispatch.py queue (PR 1061)
+  'scripts/kevin_notes.py',
   'scripts/approval_evidence.py',
   'scripts/adobe_sign_link.py',
   'scripts/calendar-write.py',
