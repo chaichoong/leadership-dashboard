@@ -104,6 +104,8 @@ var AUTOMATIONS = {
           what: "Writes each reply Roy emails back onto the task it answers, within ten minutes, so nobody chases him for something he has answered, and closes the task when his reply says it is done (never when a certificate is still owed, and never a rent or tenant-finding task, whose own robot decides). Picks up what Roy forwards from info@ to info@, has the Customer Service agent work it straight away, and emails Roy what happened. Every email to a tenant, contractor or agent still waits for Kevin's yes." },
         { key: 'daily-ops', agent: true, name: 'Systems Check', when: '7:00am daily', status: 'on',
           what: 'Runs the Systems Check agent, which has its own register row above. Listed here so every scheduled job is accounted for.' },
+        { key: 'build-slot', name: 'Approved Build Slot', when: '10:50am daily', status: 'on',
+          what: 'Builds one Build card you approved each morning, up to an hour, in its own pull request through the full test gate and the second reviewer. A build that touches a protected file comes back to you as a MERGE card. It answers its own pull request first when the reviewer sent it back, and skips a build another waiting build already covers. It ran at the end of the 7am Systems Check until 2 Dec 2026, where it never started on 5 of 12 mornings.' },
         { key: 'inbound-triage', agent: true, name: 'Inbox Triage', when: '9am, 1pm, 5pm', status: 'on',
           what: 'Runs the Inbox Triage agent, which has its own register row above. Listed here so every scheduled job is accounted for.' },
         { key: 'task-manager', agent: true, name: 'Operations Manager', when: '9:20am, 1:20pm, 5:20pm', status: 'on',

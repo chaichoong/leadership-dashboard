@@ -61,7 +61,9 @@ def lane_rows(): return [dict(id=r["id"], task=r.get("build_task"), status=r.get
 ${snippet}
 `;
   const out = execFileSync('python3', ['-c', script], {
-    encoding: 'utf8', env: { ...process.env, FINDINGS_FILE: file, FINDINGS_OVERFLOW_FILE: join(dir, 'ofl.jsonl') },
+    encoding: 'utf8', env: { ...process.env, FINDINGS_FILE: file, FINDINGS_OVERFLOW_FILE: join(dir, 'ofl.jsonl'),
+      // The second reviewer's record and the queue events are read by `next` and `report`: never the live ones.
+      FIXER_REVIEW_DIR: dir, JOB_QUEUE_EVENTS: join(dir, 'queue-events.jsonl') },
   });
   return { ...JSON.parse(out.trim().split('\n').pop()), file, dir };
 }
@@ -514,3 +516,192 @@ print(json.dumps({"bad": bad, "good": good, "lane": lane_rows()}))`, qq);
   });
 });
 
+
+// THE SLOT'S OWN OPEN PULL REQUESTS (2 Dec 2026, fix 4). On 30 Nov the build slot built nothing: it had
+// no rule for its own open PRs, so it borrowed the fix queue's "three open, do not open a fourth".
+// And a send-back on a build PR was never answered (PR 1017's round 2). The lane now says what it owes
+// its own PRs, puts a sent-back build PR before any new build, and never counts the fix queue's PRs.
+describe('next: the slot works its own open build PR first, and the fix queue\'s PR cap never stops it', () => {
+  const two = ['A', 'B'].map((x, n) => line({ op: 'add', id: `b-${x}`, ts: `2026-11-1${n}T00:00:00Z`, routine: 'build-lane',
+    severity: 'high', title: `Approved build ${x}`, where: `task ${x}`, touches_code: true, build_task: `recBuild${x}aaaaaaaa` })).join('');
+
+  it('three open fix-queue PRs do not stop a build: TAKE, and the rule line counts only build PRs', () => {
+    const faults = [1, 2, 3].map(n => line({ op: 'add', id: `f-${n}`, ts: '2026-11-20T00:00:00Z', routine: 'phase-4',
+      severity: 'high', title: `Fault ${n}`, where: `scripts/x${n}.py`, touches_code: true })
+      + line({ op: 'close', id: `f-${n}`, ts: '2026-11-21T00:00:00Z', outcome: 'pending', pr: String(900 + n) })).join('');
+    const r = lane(`
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+print(json.dumps({"text": run(bl.cmd_next, json=False)["out"]}))`, two + faults);
+    expect(r.text).toMatch(/^TAKE: b-A/);
+    expect(r.text).toMatch(/OPEN PULL REQUESTS: the build slot counts only its own build PRs \(0 open\)\. The fix queue's "three open, do not open a fourth" rule is phase 4's and never stops a build\./);
+    expect(r.text).not.toMatch(/PR WAITING: f-/);
+  });
+
+  it('a build PR the second reviewer sent back is the morning\'s work: ANSWER, no new build', () => {
+    const waiting = two + line({ op: 'close', id: 'b-A', ts: '2026-11-20T08:00:00Z', outcome: 'pending', pr: '1017' });
+    const r = lane(`
+import os
+json.dump({"records": [
+  {"pr": 1017, "round": 1, "head": "a" * 40, "pass": True, "refusedBy": None, "counted": True},
+  {"pr": 1017, "round": 2, "head": "b" * 40, "pass": False, "refusedBy": "reviewer", "counted": True,
+   "at": "2026-11-30T07:47:11Z", "sendBack": [{"id": "b-A", "why": "it fixes the symptom, not the cause: the control is skipped"}]}]},
+  open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w"))
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+out = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+print(json.dumps({"text": run(bl.cmd_next, json=False)["out"], "take": out["take"], "answer": out["answer"]}))`, waiting);
+    expect(r.take).toBeNull();
+    expect(r.answer).toMatchObject({ finding: 'b-A', pr: '1017' });
+    expect(r.text).toMatch(/^ANSWER: PR #1017 \(b-A, task recBuildAaaaaaaaa\) was sent back by the second reviewer in round 2/);
+    expect(r.text).toMatch(/\n  SENT BACK b-A: it fixes the symptom, not the cause/);
+    expect(r.text).not.toMatch(/^TAKE:/m);
+    expect(r.text).toMatch(/PR WAITING: b-A .* the second reviewer sent it back in round 2\./);
+    expect(r.text).toMatch(/counts only its own build PRs \(1 open\)/);
+  });
+
+  it('a build PR the reviewer passed (waiting on Kevin\'s MERGE card) does not hold the lane: TAKE goes on', () => {
+    const waiting = two + line({ op: 'close', id: 'b-A', ts: '2026-11-20T08:00:00Z', outcome: 'pending', pr: '1037' });
+    const r = lane(`
+import os
+json.dump({"records": [{"pr": 1037, "round": 1, "head": "c" * 40, "pass": True, "refusedBy": None}]},
+  open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w"))
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+print(json.dumps({"text": run(bl.cmd_next, json=False)["out"]}))`, waiting);
+    expect(r.text).toMatch(/^TAKE: b-B/);
+    expect(r.text).toMatch(/PR WAITING: b-A .* the second reviewer passed head cccccccccccc: only the gate or Kevin's MERGE card is left\./);
+  });
+
+  it('a review record that cannot be read is said on the line, never read as passed', () => {
+    const waiting = two + line({ op: 'close', id: 'b-A', ts: '2026-11-20T08:00:00Z', outcome: 'pending', pr: '1017' });
+    const r = lane(`
+import os
+open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w").write("{not json")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+print(json.dumps({"text": run(bl.cmd_next, json=False)["out"]}))`, waiting);
+    expect(r.text).toMatch(/PR WAITING: b-A .* its review could not be read/);
+  });
+});
+
+// A BUILD THAT NO LONGER STANDS COSTS NO HOUR (2 Dec 2026, fix 4). On 1 Dec the slot spent its morning on
+// a card whose change had shipped seven weeks earlier, and three waiting builds were copies of findings
+// already inside a bundle build. Before the slot takes a build, cheap checks say whether it still stands.
+describe('next: a build that may already be done is checked first, never taken blind', () => {
+  const three = [['A', '20261110-lane-101'], ['B', '20261110-lane-102'], ['C', '20261110-lane-103']].map(([x, id], n) => line({ op: 'add', id, ts: `2026-11-1${n}T00:00:00Z`,
+    routine: 'build-lane', severity: 'high', title: `Approved build ${x}`, where: `task ${x}`, touches_code: true,
+    build_task: `recBuild${x}aaaaaaaa` })).join('');
+
+  it('a build whose finding another waiting build\'s plan carries is skipped, and --apply defers it with the reason', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "A bundle: build 20261110-lane-101 and two more as six PRs."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+before = run(bl.cmd_next, json=False)["out"]
+after = run(bl.cmd_next, json=False, apply=True)["out"]
+again = run(bl.cmd_next, json=False)["out"]
+print(json.dumps({"before": before, "after": after, "again": again, "a": state()["20261110-lane-101"]}))`, three);
+    // 20261110-lane-101 is oldest, so it was next; it is inside 20261110-lane-102, so the hour goes to 20261110-lane-102.
+    expect(r.before).toMatch(/^TAKE: 20261110-lane-102/);
+    expect(r.before).toMatch(/CHECK FIRST 20261110-lane-101 \(task recBuildAaaaaaaaa\): the approved plan of build 20261110-lane-102 \(task recBuildBaaaaaaaa\) names this build's finding, so it is built there\./);
+    expect(r.after).toMatch(/SETTLED 20261110-lane-101/);
+    expect(r.a.status).toBe('deferred');
+    expect(r.a.close_note).toMatch(/^INSIDE ANOTHER BUILD: the approved plan of build 20261110-lane-102/);
+    expect(r.a.deferred_until).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(r.again).not.toMatch(/20261110-lane-101/);
+  });
+
+  it('a build a landed build carried closes with that PR, and finish then closes its task on the merged PR', () => {
+    const landed = three + line({ op: 'close', id: '20261110-lane-102', ts: '2026-11-25T08:00:00Z', outcome: 'pending', pr: '1048' })
+      + line({ op: 'land', id: '20261110-lane-102', ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), pr: '1048' });
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z", status="Completed")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also covers 20261110-lane-101."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+PRS[1048] = {"merged": True, "mergeCommit": "d" * 40, "url": "https://example.invalid/pr/1048", "state": "closed"}
+nxt = run(bl.cmd_next, json=False, apply=True)["out"]
+fin = run(bl.cmd_finish, task="recBuildAaaaaaaaa", changed="")
+print(json.dumps({"next": nxt, "a": state()["20261110-lane-101"], "fin": fin, "calls": CALLS}))`, landed);
+    expect(r.next, r.next).toMatch(/\nSETTLED 20261110-lane-101 .*landed in PR #1048/);
+    expect(r.next).toMatch(/^TAKE: 20261110-lane-103/);
+    expect(r.a.status).toBe('fixed');
+    expect(r.a.close_note).toMatch(/^ALREADY BUILT: the build of task recBuildBaaaaaaaa, whose approved plan named this build, landed in PR #1048/);
+    expect(r.fin.err).toBeNull();
+    expect(r.calls.find(c => c[0] === 'annotate')[3]).toMatch(/^BUILT: PR #1048 merged/);
+  });
+
+  it('a commit on main naming the build is a lead, not proof: CHECK FIRST, never applied; stands clears it', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
+bl.branch_on_origin = lambda b: False
+def commits(f, t, since=""):
+    if f != "20261110-lane-101": return []
+    return [] if since and since > "2026-11-01" else [("e" * 40, "Fix: the same box (task recBuildAaaaaaaaa)")]
+bl.landed_commits = commits
+first = run(bl.cmd_next, json=False, apply=True)["out"]
+st = run(bl.cmd_stands, finding="20261110-lane-101", note="the commit fixed a different box")
+second = run(bl.cmd_next, json=False)["out"]
+print(json.dumps({"first": first, "second": second, "a": state()["20261110-lane-101"], "st": st}))`, three);
+    expect(r.first).toMatch(/CHECK FIRST 20261110-lane-101 \(task recBuildAaaaaaaaa\): commit eeeeeeeeeeee on main names it: Fix: the same box/);
+    expect(r.first).toMatch(/If it is so: python3 scripts\/findings\.py close 20261110-lane-101 --outcome fixed --evidence e{40}/);
+    expect(r.first).not.toMatch(/SETTLED/);
+    expect(r.first).toMatch(/^TAKE: 20261110-lane-102/);
+    expect(r.a.status).toBe('open');
+    expect(r.st.err).toBeNull();
+    expect(r.a.recurrences[0].note).toMatch(/^STANDS CHECKED: the commit fixed a different box/);
+    expect(r.second).toMatch(/^TAKE: 20261110-lane-101/);
+  });
+
+  it('a resumed build (its branch on origin) is never skipped by a check: the work exists', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also covers 20261110-lane-101."
+bl.branch_on_origin = lambda b: "recbuildaaaaaaaaa" in b
+bl.landed_commits = lambda f, t, since="": []
+print(json.dumps({"text": run(bl.cmd_next, json=False)["out"]}))`, three);
+    expect(r.text).toMatch(/^TAKE: 20261110-lane-101 .*RESUME/);
+    expect(r.text).not.toMatch(/CHECK FIRST 20261110-lane-101/);
+  });
+});
+
+// THE MORNING REPORT KEEPS ITS LINE (2 Dec 2026). The slot left daily-ops, so the report reads what it
+// did from the lane and the slot's own marks, and says plainly when it did not run.
+describe('report: what the build slot did, for the daily-ops report', () => {
+  it('says the slot did not run when it left no mark, and lists the lane\'s moves', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const q = line({ op: 'add', id: 'f-A', ts: '2026-11-10T00:00:00Z', routine: 'build-lane', severity: 'high',
+      title: 'Approved build A', where: 'task A', touches_code: true, build_task: 'recBuildAaaaaaaaa' })
+      + line({ op: 'claim', id: 'f-A', ts: now, by: 'build-slot' })
+      + line({ op: 'close', id: 'f-A', ts: now, outcome: 'pending', pr: '1100', note: 'built' });
+    const r = lane(`
+import os
+open(os.environ["JOB_QUEUE_EVENTS"], "w").write(json.dumps({"job": "daily-ops", "state": "mark", "ts": ${JSON.stringify(now)}}) + "\\n")
+none = run(bl.cmd_report, hours=26)["out"]
+os.remove(os.environ["JOB_QUEUE_EVENTS"])
+unread = run(bl.cmd_report, hours=26)["out"]
+with open(os.environ["JOB_QUEUE_EVENTS"], "w") as fh:
+    fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": ""}) + "\\n")
+half = run(bl.cmd_report, hours=26)["out"]
+print(json.dumps({"none": none, "half": half, "unread": unread}))`, q);
+    expect(r.none).toMatch(/^BUILD SLOT: did not run in the last 26 hours\./);
+    expect(r.none).toMatch(/took f-A \(task recBuildAaaaaaaaa\)/);
+    expect(r.none).toMatch(/built f-A \(task recBuildAaaaaaaaa\): PR #1100, waiting to merge/);
+    expect(r.unread).toMatch(/^BUILD SLOT: NOT CHECKED whether it ran/);
+    expect(r.half).toMatch(/^BUILD SLOT: ran 1 time\(s\) in the last 26 hours, and left no end mark \(stopped part way\)\./);
+  });
+});

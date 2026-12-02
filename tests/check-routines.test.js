@@ -395,6 +395,29 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(res.extras).toEqual(['drift-monitor']);
   });
 
+  it('the build slot routine (its own Claude task since 2 Dec 2026) runs beside daily-ops without stacking', () => {
+    // Fix 4: approved builds left daily-ops phase 6, where the slot never started on 5 of 12 mornings.
+    // It is sanctioned by name; a second unnamed routine is still the alarm.
+    writeRoutines(['daily-ops', 'build-slot', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.code).toBe(0);
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot');
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    expect(guard().res.extras).toEqual(['drift-monitor']);
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
+  });
+
   it('names the slots that ran, so a clean run still shows its working', () => {
     writeRoutines(['daily-ops', 'uc-check']);
     writeEvents([

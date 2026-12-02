@@ -34,6 +34,17 @@ base, so nothing the PR wrote reaches it as an instruction. Its one-JSON answer 
 field: a wrong shape, a missing finding, a stale head, any "fail", a place listed under where_else,
 or "pass" beside a fail is NOT a pass. A reviewer that cannot run is NOT a pass either.
 
+AN APPROVED BUILD IS JUDGED ON ITS PLAN (2 Dec 2026, fix 4 of the estate review). A build PR is
+one whose findings carry `build_task` (the build lane, Kevin's 20 Nov 2026 ruling), plus any change
+Kevin asked for on its MERGE card. The build slot is told to build exactly the plan Kevin approved,
+so on a build PR check 3 is not a send-back: every place the reviewer lists in where_else is filed
+as a NEW finding (`build-review`) and the build is judged on checks 1 and 2 alone. A cause fault, a
+missing or wrong test, a back-test refusal and a reviewer that could not run still block exactly as
+before. A build PR is never closed for rounds: its rounds are counted, but a build that was sent
+back stays open for the next morning's slot to answer, and it still merges only on a pass. Before
+this, PR 1015 (green gate) and PR 1026 (round 2 green) were thrown away on "two rounds used" with
+the reviewer's only complaint being sibling places outside the plan.
+
 TWO ROUNDS, EVER. review() records each verdict per PR and head. A PR gets two counted rounds in
 its life; a third is refused before anything runs, and so is a later round that lost a finding an
 earlier round reviewed; then the fixer closes the PR and reopens its findings. A could-not-run is recorded and never counts. Any exception inside review() is a recorded
@@ -551,6 +562,50 @@ def is_kevin_edit(t):
     return t.get("routine") == "merge-approved" and str(t.get("title") or "").startswith("Kevin asked for a change")
 
 
+def is_build_pr(pr, expected):
+    """True when PR is an approved build (2 Dec 2026): at least one of its findings carries
+    `build_task` and every other one is a change Kevin asked for on its MERGE card. A PR that mixes a
+    build with fault fixes is not one: the fault fixes keep the full three checks and the two rounds."""
+    if not expected:
+        return False
+    findings = _load("findings", "findings.py")
+    state = findings.current_state()
+    builds = {fid for fid in expected if (state.get(fid) or {}).get("build_task")}
+    return bool(builds) and all(fid in builds or is_kevin_edit(expected[fid]) for fid in expected)
+
+
+OUT_OF_PLAN_ROUTINE = "build-review"
+
+
+def file_out_of_plan(pr, items):
+    """File each build finding's where_else places as ONE new finding per build finding: the same bug
+    outside the plan Kevin approved. Returns (filed ids, error or None). A filing that fails is an
+    error, never a silent drop: the review is then a could-not-run and nothing merges."""
+    import contextlib
+    findings = _load("findings", "findings.py")
+    ids = []
+    for it in items:
+        places = [p for p in it.get("places") or [] if str(p).strip()]
+        if not places:
+            continue
+        f = {"routine": OUT_OF_PLAN_ROUTINE, "severity": "medium", "touches_code": True, "agent": "",
+             "title": "Same bug outside approved build %s (PR #%d)" % (it["id"], pr),
+             "where": ", ".join(places[:12]),
+             "detail": ("The second reviewer found the bug that build %s fixes in places its approved plan "
+                        "did not name. The build was judged on its plan; these places are their own work. "
+                        "Reviewer: %s" % (it["id"], str(it.get("why") or "")[:600])),
+             "fix": "Fix the same bug at each place listed, with a test that fails without the fix."}
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                rc, fid = findings.file_finding(findings.current_state(), f)
+        except Exception as e:  # noqa: BLE001 — returned as the error, never swallowed
+            return ids, "the out-of-plan places of %s could not be filed: %s" % (it["id"], e)
+        if rc != 0 or not fid:
+            return ids, "the out-of-plan places of %s could not be filed (exit %s)" % (it["id"], rc)
+        ids.append(fid)
+    return ids, None
+
+
 def no_findings_why(pr):
     """Why review() does not run on a PR the ledger records no finding against. fixer-merge.py says the
     same before its gate (second review C11), so the fixer never waits ten minutes to learn it."""
@@ -807,8 +862,12 @@ def doc_only(t):
     return bool(DOC_REF_RE.search(text)) and not CODE_REF_RE.search(text)
 
 
-def judge(obj, bt, expected):
+def judge(obj, bt, expected, out_of_plan=None):
     """[{id, why}] for every finding the answer itself fails. Code decides, not the verdict field.
+
+    OUT_OF_PLAN is a list only for an approved build PR (is_build_pr): check 3 is then not a reason to
+    send back, and each finding's where_else places are appended to it as {id, places, why} to be filed
+    as new findings. Checks 1 and 2 are unchanged for a build.
 
     Check 1 passes on exactly three kinds of evidence, all from the PR itself (second review V1):
     a "yes" naming a PROVES test; a "not-needed" for a finding whose own where and fix are doc text
@@ -839,8 +898,16 @@ def judge(obj, bt, expected):
         if f["cause"] == "fail":
             reasons.append("it fixes the symptom, not the cause")
         if f["elsewhere"] == "fail" or f["where_else"]:
-            places = ", ".join(f["where_else"][:8])
-            reasons.append("the same bug is elsewhere" + (": " + places if places else ""))
+            if out_of_plan is not None:
+                # An approved build is judged on its plan: the places go on as their own finding.
+                # "elsewhere: fail" naming no place cannot be filed, so it is still a send-back.
+                if f["where_else"]:
+                    out_of_plan.append({"id": f["id"], "places": list(f["where_else"]), "why": why})
+                else:
+                    reasons.append("the same bug is elsewhere, but the reviewer named no place to file")
+            else:
+                places = ", ".join(f["where_else"][:8])
+                reasons.append("the same bug is elsewhere" + (": " + places if places else ""))
         t = f["test_fails_without_fix"]
         if t == "yes":
             mine = cited(f)
@@ -872,11 +939,12 @@ def tree_diff(tree, base_sha):
     return r.stdout or ""
 
 
-def ai_review(pr, head, bt, tree, expected):
+def ai_review(pr, head, bt, tree, expected, build=False):
     """One fresh headless reviewer over the merge tree. Returns
-    {"ran", "cannotRun": why|None, "findings", "sendBack", "verdict", "pass", "seconds", "putBack"}."""
+    {"ran", "cannotRun": why|None, "findings", "sendBack", "verdict", "pass", "seconds", "putBack",
+    "outOfPlan"}. BUILD (an approved build PR) judges it on its plan: see judge()."""
     res = {"ran": False, "cannotRun": None, "head": head, "findings": [], "sendBack": [],
-           "verdict": None, "pass": False, "seconds": 0, "putBack": []}
+           "verdict": None, "pass": False, "seconds": 0, "putBack": [], "outOfPlan": []}
 
     def cannot(why):
         res["cannotRun"] = "reviewer could not run: " + why
@@ -909,11 +977,20 @@ def ai_review(pr, head, bt, tree, expected):
         return cannot("the PR moved during the review (head now %s, reviewed %s)" % (after[:12], head[:12]))
     res["findings"] = [dict(f, why=f["why"].strip()[:500]) for f in obj["findings"]]
     res["verdict"] = obj["verdict"]
-    res["sendBack"] = judge(obj, bt, expected)
-    if not res["sendBack"] and obj["verdict"] != "pass":
+    res["sendBack"], res["outOfPlan"] = build_verdict(obj, bt, expected, build)
+    if not res["sendBack"] and obj["verdict"] != "pass" and not res["outOfPlan"]:
         return cannot("its verdict is send-back but it failed no check")
-    res["pass"] = not res["sendBack"] and obj["verdict"] == "pass"
+    # A build whose only failing check is "the same bug is elsewhere" passes on its plan: the
+    # reviewer's send-back verdict was that check, and its places are filed as their own finding.
+    res["pass"] = not res["sendBack"] and (obj["verdict"] == "pass" or bool(res["outOfPlan"]))
     return res
+
+
+def build_verdict(obj, bt, expected, build):
+    """(sendBack, outOfPlan) for a parsed answer. outOfPlan is [] unless BUILD."""
+    out = [] if build else None
+    send = judge(obj, bt, expected, out_of_plan=out)
+    return send, out or []
 
 
 # ─── PART C: THE RECORD, THE ROUNDS AND THE ANSWER fixer-merge.py ASKS ─
@@ -1051,7 +1128,12 @@ def _review(pr, base, tree, result):
     edits = {fid for fid, t in expected.items() if is_kevin_edit(t)}
     counted = [r for r in recs if r.get("counted") and edits <= set(r.get("findings") or [])]
     result["round"] = len(counted) + 1
-    if len(counted) >= MAX_ROUNDS and not (isinstance(newest, dict) and newest.get("pass") is True):
+    # An approved build is never closed for rounds (2 Dec 2026): it stays open for the next
+    # morning's slot to answer and still merges only on a pass. Every other PR keeps the two.
+    build = is_build_pr(pr, expected)
+    result["build"] = build
+    if (not build and len(counted) >= MAX_ROUNDS
+            and not (isinstance(newest, dict) and newest.get("pass") is True)):
         return _finish(result, "rounds", ROUNDS_USED)     # before anything is built or run
     left = findings_left(pr, expected)
     if left:
@@ -1076,7 +1158,7 @@ def _review(pr, base, tree, result):
             # The same code, base and findings already passed (second review C8): a re-run after a failed
             # merge call or card write is that pass, never a new round. Nothing new is recorded.
             return dict(newest, reused=True)
-        if len(counted) >= MAX_ROUNDS:
+        if len(counted) >= MAX_ROUNDS and not build:
             return _finish(result, "rounds", ROUNDS_USED)
         bt = back_test(pr, base, tree=tree)
         result["backTest"] = bt
@@ -1098,7 +1180,7 @@ def _review(pr, base, tree, result):
             result["sendBack"] = [{"id": fid, "why": "; ".join(v)} for fid, v in sorted(send.items())]
             return _finish(result, "back-test", "the back-test refused %d test file(s)" % len(refused), counted=True)
 
-        rv = ai_review(pr, result["head"], bt, tree, expected)
+        rv = ai_review(pr, result["head"], bt, tree, expected, build=build)
         result["review"] = rv
         if rv["cannotRun"]:
             return _finish(result, "cannot-run", rv["cannotRun"])
@@ -1106,8 +1188,19 @@ def _review(pr, base, tree, result):
         if not rv["pass"]:
             return _finish(result, "reviewer", "the reviewer sent back %d of %d finding(s)" % (
                 len(rv["sendBack"]), len(rv["findings"])), counted=True)
+        filed = []
+        if rv.get("outOfPlan"):
+            # The places outside the approved plan are filed BEFORE the pass is recorded: a pass whose
+            # out-of-plan work was lost would hide the bug the reviewer found (not a round).
+            filed, err = file_out_of_plan(pr, rv["outOfPlan"])
+            result["outOfPlanFiled"] = filed
+            if err:
+                return _finish(result, "cannot-run", err + ". Nothing merges until they are recorded")
         result["pass"] = True
-        return _finish(result, None, "%d finding(s) checked, none sent back" % len(rv["findings"]), counted=True)
+        return _finish(result, None, "%d finding(s) checked, none sent back%s" % (
+            len(rv["findings"]),
+            ("; same bug outside the approved plan filed as %s" % ", ".join(filed)) if filed else ""),
+            counted=True)
     finally:
         if own:
             fm.destroy_merge_result(tree)
