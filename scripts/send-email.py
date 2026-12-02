@@ -1743,7 +1743,7 @@ def cmd_selftest(args):
               "taskType": "Correspondence"}
     q = {"to": ["jobs@spark.example"], "cc": [], "from": "info@agilelets.co.uk",
          "subject": "EICR quote request - 5 Dalham Place, CB9 0AL",
-         "body": "Hello,\n\nCould you quote for an EICR at 5 Dalham Place?\n\nKind regards,\nRoy Lavin\nAgile Lets",
+         "body": "Hello,\n\nCould you quote for an EICR at 5 Dalham Place?\n\nKind regards,\nAgile Lets",
          "attach": None}
     cases.append(("rule: quote request qualifies", rule_send_problem("quote-request", q, q_task) == ""))
     cases.append(("rule: quote needs the coverage check",
@@ -1754,8 +1754,11 @@ def cmd_selftest(args):
                   rule_send_problem("quote-request", {**q, "to": ["a@x.com", "b@x.com", "c@x.com", "d@x.com"]}, q_task) != ""))
     cases.append(("rule: quote commits to nothing",
                   rule_send_problem("quote-request", {**q, "body": q["body"] + "\nPlease book it in."}, q_task) != ""))
-    cases.append(("rule: quote signed Roy Lavin",
+    cases.append(("rule: quote signed Agile Lets (Kevin, 26 Nov 2026)",
                   rule_send_problem("quote-request", {**q, "body": "Could you quote?\nKevin"}, q_task) != ""))
+    cases.append(("rule: quote in the head of property's name refused (Kevin, 26 Nov 2026)",
+                  rule_send_problem("quote-request", {**q, "body": q["body"].replace(
+                      "Kind regards,\nAgile Lets", "Kind regards,\nRoy Lavin\nAgile Lets")}, q_task) != ""))
     cases.append(("rule: quote never to our own address",
                   rule_send_problem("quote-request", {**q, "to": ["kevin@runpreneur.org.uk"]}, q_task) != ""))
     cases.append(("rule: unknown rule refused", rule_send_problem("anything", q, q_task) != ""))

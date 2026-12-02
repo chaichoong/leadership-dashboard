@@ -27,7 +27,7 @@ WHAT IT DOES, each rent check
      Never a name match against Airtable, never a guess.
   4. Sends ONE email from info@agilelets.co.uk to that address and Roy (agent-dispatch.py ROY_EMAIL), both in To as
      in Kevin's own forward of 8 Oct 2026, subject "Fwd: <Adobe's subject>", with Adobe's signed PDF attached, signed
-     Roy Lavin, Agile Lets. The ledger row is written BEFORE the send: one that died part way is never sent twice.
+     Agile Lets alone (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU). The ledger row is written BEFORE the send: one that died part way is never sent twice.
   5. No address yet (the agreement reaches the tenant once info@ has signed it, often the next morning): waits, and
      says so. Still none after HOLD_DAYS, two different addresses, no signed PDF on Adobe's email, or a send that may
      have gone: ONE task for Kevin. His forward shows in his Sent, and that run, or a send by this lane, closes it.
@@ -86,7 +86,7 @@ LONDON = ZoneInfo("Europe/London")
 BODY = ("Hello,\n\n"
         "Please find attached your signed proof of residency. Upload the document to your Universal Credit journal "
         "along with your tenancy agreement.\n\n"
-        "Kind regards,\nRoy Lavin\nAgile Lets")
+        "Kind regards,\nAgile Lets")
 
 
 def subject(msg):

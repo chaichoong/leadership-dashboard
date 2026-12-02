@@ -85,8 +85,8 @@ def rule(name, body):
         "subject": "Quote request: gas check", "body": body}, {"name": name, "notes": ef.RULE_COVERAGE_MARK, "taskType": "Correspondence"}, require_stamp=False)
 Q = "Please could you quote for a gas safety check at 9 Example Road, Exampletown?\\n\\nThanks\\n\\nAgile Lets"
 out["ruleAgileLets"] = rule("COMPLIANCE: quotes", Q)
-# A rule send stamped before the change is re-checked at send time and still goes as it was stamped.
-out["ruleOldStamped"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets"))
+# A rule send is stamped and sent inside one submit, so none signed the old way can be waiting: refused.
+out["ruleOldSigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets"))
 out["ruleUnsigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Thanks"))
 print(json.dumps(out))
 `);
@@ -103,9 +103,9 @@ print(json.dumps(out))
     expect(r.kevin).toMatch(/is signed 'Kevin Brittain'/);
     expect(r.phone).toMatch(/phone number/);
   });
-  it('a quote request that goes out by rule is signed Agile Lets anywhere; one stamped the old way still goes', () => {
+  it('a quote request that goes out by rule is signed Agile Lets, never in the head of property\'s name', () => {
     expect(r.ruleAgileLets).toBe('');
-    expect(r.ruleOldStamped).toBe('');
+    expect(r.ruleOldSigned).toMatch(/signed Agile Lets/);
     expect(r.ruleUnsigned).toMatch(/signed Agile Lets/);
   });
 });

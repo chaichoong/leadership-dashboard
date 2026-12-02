@@ -181,6 +181,9 @@ def read_may_be_stale(now=None, status_path=None, env=None):
 # (regex, retired on, what replaced it). Keep each pattern specific enough that
 # it cannot match a sentence describing the rule as history. Add a line here in
 # the same change that retires the rule; that is the whole protocol.
+SIGNOFF_FIX = ("property mail and texts from info@ are written as \"we\" and signed Agile Lets alone; the head "
+               "of property may be named in the body, in the third person, as the contact for access")
+
 RETIRED = [
     # The certificate price cap (Decisions/2026-10-19 Delete the certificate booking price cap;
     # findings 20261020-phase-2-1006 and 20261018-phase-5-976). Every certificate booking is a
@@ -316,7 +319,7 @@ RETIRED = [
     # robots' files 18 Nov 2026). Four of the losing lines, so a surface that still states one is stale.
     (r"(?i)knows? him as the landlord", "2026-11-16",
      "every email to a letting agent, AGENT RENT LATE included, goes from info@agilelets.co.uk signed "
-     "Roy Lavin, Agile Lets"),
+     "Agile Lets"),
     (r"(?i)one to three (recipients|tradespeople|companies)", "2026-11-16",
      "a quote request is one company per email; several companies are several separate emails"),
     (r"(?i)out of agent work entirely", "2026-11-16",
@@ -327,6 +330,15 @@ RETIRED = [
     (r"(?i)should its agent finish it now", "2026-12-01",
      "no 'shall I?' cards: a task with nothing landed goes back to its agent once to land it, and only a "
      "second miss (or 48 hours with nothing landed) reaches Kevin, as one card carrying what the robots wrote"),
+    # Property mail is signed Agile Lets (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU), retiring the
+    # sign-off in the head of property's name (16 Nov 2026) and the first-person rule (22 Oct 2026). A surface
+    # that still tells a robot to sign in his name, or to write as him, is stale. "never sign as Roy" (the
+    # signature rule in BINDING-RULES) does not fire: it forbids the old shape.
+    (r"(?i)signed \"?Roy\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)ends \"?Roy Lavin\"? then", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bRoy, Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)writing as Roy\b|written as Roy\b|written by Roy\b", "2026-11-26", SIGNOFF_FIX),
+    (r"^\s*Roy Lavin\s*$", "2026-11-26", SIGNOFF_FIX),
 ]
 
 # A line that is describing the old rule, not stating it.
@@ -567,6 +579,20 @@ def selftest():
     assert scan_text("Roy forwards a message FROM info@agilelets.co.uk TO itself.", "x")
     assert scan_text("Roy forwards from info@ to info@ with one line.", "x")
     assert not scan_text("Roy emails info@ from his own Gmail and Inbox Triage works it.", "x")
+    # Property mail is signed Agile Lets (26 Nov 2026): every old sign-off instruction fires; the new rule,
+    # the signature rule's "never sign as Roy", and naming him for access do not.
+    assert scan_text("- From info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line.", "x")
+    assert scan_text("Submit with --plain-approve \"The email goes from info@agilelets.co.uk, signed Roy.\"", "x")
+    assert scan_text('Property mail goes from info@agilelets.co.uk signed "Roy Lavin, Agile Lets".', "x")
+    assert scan_text('Property mail goes FROM info@agilelets.co.uk and ends "Roy Lavin" then "Agile Lets".', "x")
+    assert scan_text("TEXT: Hello Sam, your rent has not reached us. Roy, Agile Lets", "x")
+    assert scan_text("**Writing as Roy:** plain, warm, short.", "x")
+    assert scan_text("   Roy Lavin", "x")
+    assert not scan_text("Property mail goes from info@agilelets.co.uk, written as \"we\" and signed Agile Lets.", "x")
+    assert not scan_text("  company's site, paper) is his Your step, and never sign as Roy or anyone else.", "x")
+    assert not scan_text("For access, please contact Roy Lavin on the day.", "x")
+    assert not scan_text("Roy Lavin, head of property, gives access on the day.", "x")
+    assert not scan_text("Adobe sends the signed copy to the tenant and Roy.", "x")
     # Every wall gets a door (7 Oct 2026): the dead-end wording fires; the MERGE card route does not.
     assert scan_text("TOOL: the setup is repaired; a fix to a protected file needs a Claude Code session.", "x")
     assert scan_text("3 tasks need a Claude Code session to fix the robot.", "x")

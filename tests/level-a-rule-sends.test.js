@@ -32,7 +32,7 @@ def lv(output, task_type, r, plans=None):
     return [x["level"], x["category"], x.get("carry", ""), x.get("rule", "")]
 TAIL = "\\n**Carrying this out will involve:** done."
 QUOTE = ("TO: jobs@spark.example\\nFROM: info@agilelets.co.uk\\nSUBJECT: EICR quote request - 5 Dalham Place, CB9 0AL\\n---\\n"
-         "Hello,\\n\\nCould you quote for an EICR at 5 Dalham Place, CB9 0AL?\\n\\nKind regards,\\nRoy Lavin\\nAgile Lets")
+         "Hello,\\n\\nCould you quote for an EICR at 5 Dalham Place, CB9 0AL?\\n\\nKind regards,\\nAgile Lets")
 EICR = "COMPLIANCE: EICR renewal due 2026-10-14 - 5 Dalham Place"
 ${snippet}
 `;
@@ -59,7 +59,7 @@ describe('redirect reply: fixed text, only to the inbound sender, property mail 
   });
 });
 
-describe('quote request: coverage checked, from info@, signed Roy Lavin, no commitment', () => {
+describe('quote request: coverage checked, from info@, signed Agile Lets, no commitment', () => {
   it('acts only when every condition holds', () => {
     const out = py(`
 cov = "COVERAGE CHECKED: CB9 (5 Dalham Place) within Spark Electrical covers CB9"
@@ -105,7 +105,9 @@ describe('the send gate re-checks every rule at send time', () => {
   it('passes its selftest, including the rule refusals', () => {
     const out = execFileSync('python3', [SEND, 'selftest'], { encoding: 'utf8' });
     expect(out).toMatch(/selftest OK/);
-    expect((out.match(/PASS rule:/g) || []).length).toBe(13);
+    // 14 since 26 Nov 2026: a quote signed in the head of property's name is refused by the rule.
+    expect((out.match(/PASS rule:/g) || []).length).toBe(14);
+    expect(out).toMatch(/PASS rule: quote in the head of property's name refused/);
   });
 
   it('the coverage marker the rule reads is the one submit writes', () => {

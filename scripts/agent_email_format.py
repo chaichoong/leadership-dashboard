@@ -772,11 +772,13 @@ def rule_send_problem(rule, mail, task, require_stamp=True):
             return "a quote request belongs to a COMPLIANCE task"
         if sender != PROPERTY_SENDER:
             return "a quote request goes from info@agilelets.co.uk"
-        # Signed `Agile Lets` (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU). The old `Roy Lavin`
-        # sign-off is still accepted HERE because send-email.py re-checks a stamped rule send at send time, and
-        # one stamped before the change must still go as it was stamped; a new one signed that way is refused
-        # at submit by property_signoff_problem before it can be stamped.
-        if "roy lavin" not in body.lower() and not agile_lets_signed(own_words(body)):
+        # Signed `Agile Lets` alone (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU). The old sign-off
+        # in the head of property's name is NOT accepted here: the only caller of a rule send is
+        # agent-dispatch.py submit, which writes the rule stamp and runs send-email.py --rule in the same
+        # call, straight after validate_submission, so no rule send stamped under the old rule can be
+        # waiting (14 tasks carried the stamp on 2 Dec 2026; each was sent or fell back to a card in its own
+        # submit). A card Kevin approved is sent through the approval path, which never calls this.
+        if not agile_lets_signed(own_words(body)):
             return "a quote request is signed Agile Lets"
         if "quote" not in (mail.get("subject") or "").lower():
             return "the subject does not say quote"

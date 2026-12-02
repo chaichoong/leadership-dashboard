@@ -531,7 +531,9 @@ print(json.dumps({"from": parsed["from"], "to": parsed["to"], "body": parsed["bo
     const f = readFileSync(AGENT_FILE, 'utf8');
     expect(f).toMatch(/^name: cash-flow-voids$/m);
     expect(f).toContain('FROM: info@agilelets.co.uk');
-    expect(f).toContain('Roy Lavin\n   Agile Lets');
+    // Signed Agile Lets alone (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU).
+    expect(f).toContain('Kind regards\n   Agile Lets');
+    expect(f).not.toContain('Roy Lavin\n   Agile Lets');
     expect(f).toContain('--agent rec7aHLK1Q8fMLRXH');
     // The trial ended on 5 Oct 2026: the file says so, and that every card still waits for Kevin's approval.
     expect(f).toMatch(/Your trial ended \(Kevin, 5 Oct 2026/);
