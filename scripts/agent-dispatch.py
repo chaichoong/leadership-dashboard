@@ -91,8 +91,7 @@ import certificate_watch  # noqa: E402
 import merge_card  # noqa: E402
 # The CLI's own usage-limit line (no silent parking reads a capacity failure as a pause, 14 Oct 2026).
 import allowance  # noqa: E402
-# The MATTER SHEET (2 Dec 2026): what we already hold about each task the queue hands a run.
-import matter_sheet  # noqa: E402
+import kevin_notes  # noqa: E402
 from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
@@ -4585,6 +4584,12 @@ def no_lane_of(t, ctx):
                            t.get("hasAssignee"), ctx.get("no_lane_roster"), t["outcome"])
 
 
+def task_tier1(name, description, notes):
+    """The tier-1 test `_mark_task` sets on every queue item: a tier-1 pattern, or the creditor lane (creditor
+    work is always tier 1). One function, so Kevin's notes (scripts/kevin_notes.py) are fenced by the same test."""
+    return bool(tier_match(TIER1_PATTERNS, name, description, notes)) or creditor_match(name, description, notes)
+
+
 def _mark_task(t, ctx):
     """The marks the lanes after it read: tier 1, the creditor lane, the rent reply lane and tier-2
     correspondence. Returns (tier-2 pattern, outbound pattern) for the park."""
@@ -4592,7 +4597,7 @@ def _mark_task(t, ctx):
     # and the mark rides all the way to the Slack post. Removing this line
     # so tier-1 work is prepared silently is the regression to fear.
     hit1 = tier_match(TIER1_PATTERNS, t["name"], t["description"], t["notes"])
-    t["tier1"] = bool(hit1)
+    t["tier1"] = task_tier1(t["name"], t["description"], t["notes"])
     t["matchedPattern"] = hit1 or ""
     # A message the rent agent sent back with `reassign` (not about rent: keys, papers, a repair) is the CEO's
     # to place, never the rent lane's again: otherwise the lane would take it straight back (review, 5 Oct 2026).
@@ -5231,8 +5236,9 @@ def build_queue(args=None):
 
 
 class _ThisModule:
-    """This file's own names, read when used, so scripts/matter_sheet.py calls whatever a test put in
-    place (the reads, the Gmail search) without importing this file a second time."""
+    """This module, read late, for kevin_notes: a test that replaces `_request` or `build_queue` here drives
+    that module through the replacement."""
+
     def __getattr__(self, name):
         try:
             return globals()[name]
@@ -5242,28 +5248,14 @@ class _ThisModule:
 
 def cmd_queue(args):
     q = build_queue()
-    # THE MATTER SHEET (2 Dec 2026): every task a run is handed carries what we already hold about it,
-    # built here by code, never by an agent or the dispatcher routine remembering to. Only this command,
-    # never build_queue's offline callers (the board, verify, queue_lanes).
-    path = os.environ.get(RUN_QUEUE_ENV, "").strip()
-    line = matter_sheet.attach_to_queue(q, _ThisModule(), queue_path=path)
-    print(line, file=sys.stderr)
+    # KEVIN'S RECENT NOTES (2 Dec 2026): each agent's file of Kevin's own words on its cards in the last 30
+    # days, built here once per queue, never by build_queue's offline callers (the board, verify,
+    # queue_lanes). It never stops the queue: any failure is kevinNotesError.
+    kevin_notes.attach_to_queue(q, _ThisModule(), queue_path=os.environ.get(RUN_QUEUE_ENV, "").strip())
+    if q.get("kevinNotesSummary"):
+        print(q["kevinNotesSummary"], file=sys.stderr)
     write_run_queue(q)
     print(json.dumps(q, indent=2))
-
-
-def cmd_matter_sheet(args):
-    """One task's MATTER SHEET, for a hand session, a test or the replay. --as-at uses only the events,
-    notes and emails dated strictly before that moment."""
-    try:
-        as_at = matter_sheet.parse_as_at(args.as_at) if args.as_at else None
-    except ValueError:
-        sys.exit(f"ERROR: --as-at {args.as_at!r} is not an ISO date or time (2026-11-24T12:00:00Z)")
-    ctx = matter_sheet.Context(_ThisModule())
-    # The cache is read only when asked for, and never with --as-at (a past moment is never cached).
-    use_cache = bool(getattr(args, "cache", False)) and as_at is None
-    print(matter_sheet.sheet_for_id(_ThisModule(), ctx, args.task, as_at=as_at, cache=use_cache), end="")
-    return 0
 
 
 # ─── WRITES ───────────────────────────────────────────────────────────
@@ -11186,15 +11178,14 @@ def _stamp_to_iso(day, time_):
     return d + (" " + time_ if time_ else "")
 
 
-def history_gmail(terms, days, accounts=None, max_pages=3):
+def history_gmail(terms, days, accounts=None):
     """Dated email events for the terms through the triage worker's Gmail
     listing. Returns (entries, note); the note says what was NOT searched.
     `accounts` names the mailboxes to search (the status-update reply check asks
     for every mailbox the estate reads, 15 Nov 2026); left out, the worker's
     triage mailbox, as the TRACK RECORD always has. Each entry carries the whole
     From header in `from` (the text keeps 80 characters for the printed block),
-    so a long display name never hides the address. `max_pages` (25 messages a page, 505 of the mailbox's
-    1010 units a minute) is 1 for the MATTER SHEET, which searches once per worklist item every queue."""
+    so a long display name never hides the address."""
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbound-triage.py")
     try:
@@ -11219,7 +11210,7 @@ def history_gmail(terms, days, accounts=None, max_pages=3):
     for account in (accounts or [None]):
         where = f" in {account}" if account else ""
         try:
-            msgs, truncated = it.worker_list(q=q, max_pages=max_pages, account=account)
+            msgs, truncated = it.worker_list(q=q, max_pages=3, account=account)
         except SystemExit as e:
             why = (getattr(it, "_last_fail", {}) or {}).get("message") or str(e)
             notes.append(f"Gmail not searched{where} ({str(why)[:80]})")
@@ -18285,14 +18276,6 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("queue")
-    ms = sub.add_parser("matter-sheet", help="print one task's MATTER SHEET: Kevin's notes on the same matter, "
-                                             "house, managing agent or contact; the matter so far; what we hold")
-    ms.add_argument("task")
-    ms.add_argument("--as-at", dest="as_at", default=None,
-                    help="ISO moment: use only events, notes and emails dated strictly before it")
-    ms.add_argument("--cache", action="store_true",
-                    help="reuse a sheet the queue built under 6 hours ago when nothing on the task or its matter "
-                         "changed (never with --as-at)")
 
     sc = sub.add_parser("score",
                         help="compute the Customer Service 24h metric, "
@@ -18725,7 +18708,7 @@ def main():
     # as success. Nothing looked wrong because the handlers that refuse do it by
     # calling sys.exit() — but `reconcile` and `lessons` report by RETURNING, so
     # discarding the result here would make both checks ornamental.
-    return {"queue": cmd_queue, "matter-sheet": cmd_matter_sheet, "route": cmd_route, "escalate": cmd_escalate, "decided": cmd_decided, "restore-park": cmd_restore_park,
+    return {"queue": cmd_queue, "route": cmd_route, "escalate": cmd_escalate, "decided": cmd_decided, "restore-park": cmd_restore_park,
             "handover": cmd_handover, "submit": cmd_submit_group, "roy-followups": cmd_roy_followups,
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,

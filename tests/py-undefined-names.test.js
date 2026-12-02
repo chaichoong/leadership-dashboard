@@ -23,6 +23,8 @@ const CHECK = resolve(ROOT, 'tests/helpers/py_undefined_names.py');
 // ["INTRO_LOCAL"]; the repaired file reports [].
 const ESTATE_SCRIPTS = [
   'scripts/content-engine/render.py',
+  // 2 Dec 2026: the brain page check, run inside the daily estate-drift job
+  'scripts/brain-pages-check.py',
   // 20 Nov 2026: the build lane (an approved Build card gets built), run by the hand-back runs and the build slot
   'scripts/build-lane.py',
   // 13 Nov 2026: the clause a slot's "run OK" line carries, called from slot-postrun.sh
@@ -42,8 +44,8 @@ const ESTATE_SCRIPTS = [
   'scripts/freeform-bridge.py',
   // 27 Nov 2026: a pen-drawn square on a Freeform board becomes a task (approved build)
   'scripts/freeform_actions.py',
-  // 2 Dec 2026: the MATTER SHEET every queue item carries (agent-dispatch.py queue, matter-sheet)
-  'scripts/matter_sheet.py',
+  // 2 Dec 2026: Kevin's recent notes, one file per agent, built by agent-dispatch.py queue (PR 1061)
+  'scripts/kevin_notes.py',
   'scripts/approval_evidence.py',
   'scripts/adobe_sign_link.py',
   'scripts/calendar-write.py',
