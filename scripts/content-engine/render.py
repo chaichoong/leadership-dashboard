@@ -1227,28 +1227,28 @@ def process(key, ledger, keep=False):
     # LOOK: the clip starts there only when a Learnings word is heard at that time, and then it beats a window kept by
     # hand and the detector, as his newest word on this clip. Nothing heard: the clip is decided as before, and the
     # receipt says his time found no Learnings line. A time that makes no allowed clip is said and dropped.
+    # The ONE exception (2 Dec 2026, fix 4; 2212): when nothing else gives a clip (no Learnings window anywhere in the
+    # episode, no window kept or placed by hand), his time is the cut, marked unconfirmed (place_at_note_time).
     at_keep = e.get("lfmd_at_keep")
-    note_at, heard, unconfirmed, finder_w = None, None, False, None
+    note_at, heard, unconfirmed = None, None, False
     e.pop("lfmd_note_unused", None)
     if at_keep:
         try:
             placed, heard = place_from_note(segs, at_keep["master"])
-            if placed is None:
-                # HIS TIME WINS (2 Dec 2026): no Learnings word heard near it, the clip starts there anyway, marked
+            if placed is None and not window and not kept and not doubted:
                 placed = place_at_note_time(segs, at_keep["master"]); unconfirmed = placed is not None
             if placed is None:
-                e["lfmd_note_unused"] = {"full": at_keep["full"]}      # past the end of the recording: nothing to place
-                print("%s: the Learnings time on Kevin's note (%s of the full episode) is past the end of the recording; %s decides this render"
+                e["lfmd_note_unused"] = {"full": at_keep["full"]}
+                print("%s: the Learnings time on Kevin's note (%s of the full episode) found no Learnings line; %s decides this render"
                       % (key, mmss(at_keep["full"]), "the kept window" if kept else "the detector"), file=sys.stderr)
             else:
-                finder_w = window if unconfirmed else None
                 window, by_hand = check_lfmd_window(placed, duration, e.get("episode") or date_day), True
                 kept, doubted, note_at = None, None, at_keep
                 print("%s: Learnings clip placed %s (%s of the full episode), %.2f to %.2f s"
-                      % (key, ("at the time on Kevin's note; the captions did not confirm a Learnings line there" if unconfirmed
+                      % (key, ("at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if unconfirmed
                                else "on \"%s\", heard at the time on Kevin's note" % heard[:60]), mmss(at_keep["full"]), window[0], window[1]))
         except (SystemExit, KeyError, TypeError, ValueError) as ex:
-            heard, unconfirmed, finder_w = None, False, None
+            heard, unconfirmed = None, False
             if isinstance(ex, SystemExit):           # a line was heard, but the rules refuse the clip: the receipt says why
                 try: e["lfmd_note_unused"] = {"full": float(at_keep["full"]), "why": unused_why(ex)}
                 except (KeyError, TypeError, ValueError): pass
@@ -1292,7 +1292,7 @@ def process(key, ledger, keep=False):
     e.pop("lfmd_early_ok", None)      # a clip cut again is watched again before an early start is accepted (qa.py accept-early)
     e["lfmd_window"] = window; e["lfmd_closes_talk"] = lfmd_closes_talk(segs, window); e["role"] = role; e["duration"] = round(duration, 1)
     e["lfmd_window_by"] = "operator" if by_hand else "detector"
-    note_record(e, note_at, window, heard, unconfirmed, finder_w)
+    note_record(e, note_at, window, heard, unconfirmed)
     e["lfmd_searched"] = searched
     # The spoken phrase the start was matched on, so the output gate judges the clip by the phrase and not by its
     # share of the episode (finding 20261019-phase-3-983). A window read off the captions by hand has no phrase.
@@ -1447,7 +1447,7 @@ def redo_lfmd(day, window=None):
     card = approval.load_state().get(str(day)) or {}
     # A window typed on the command line or the redo list wins; next, the start Kevin gave on the card he sent back.
     note_at = None if by_hand or card.get("verdict") != "changes" else note_learnings_at(card.get("feedback", ""), e)
-    heard, unused, unconfirmed, finder_w = None, None, False, None
+    heard, unused, unconfirmed = None, None, False
     if by_hand:
         window = check_lfmd_window(window, e.get("duration"), day)
         print("episode %d: Learnings window given by hand, %.2f to %.2f s; the detector is not consulted" % (day, window[0], window[1]))
@@ -1460,8 +1460,9 @@ def redo_lfmd(day, window=None):
         e["lfmd_retried"] = dict(e["lfmd_searched"])
         if note_at:
             placed, heard = place_from_note(segs, note_at["master"])
-            if placed is None:
-                # HIS TIME WINS (2 Dec 2026, 2212): no Learnings word heard near it, the clip starts there anyway, marked
+            if placed is None and not window:
+                # 2 Dec 2026, fix 4 (2212): no Learnings word near his time AND the finder heard no Learnings line anywhere
+                # in the episode: his time is the cut, marked unconfirmed. A finder window elsewhere stands (M1, 2132).
                 placed = place_at_note_time(segs, note_at["master"]); unconfirmed = placed is not None
             try: placed = placed and check_lfmd_window(placed, e.get("duration"), day)
             except SystemExit as ex:
@@ -1472,14 +1473,13 @@ def redo_lfmd(day, window=None):
                 print("episode %d: the Learnings time on Kevin's note (%s of the full episode) gave no clip the rules allow (%s); the finder decides"
                       % (day, mmss(unused["full"]), unused["why"]), file=sys.stderr)
             if placed:
-                finder_w = window if unconfirmed else None
                 window, by_hand = placed, True
                 print("episode %d: Learnings clip placed %s (%s of the full episode), %.2f to %.2f s"
-                      % (day, ("at the time on Kevin's note; the captions did not confirm a Learnings line there" if unconfirmed
+                      % (day, ("at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if unconfirmed
                                else "on \"%s\", heard at the time on Kevin's note" % heard[:60]), mmss(note_at["full"]), window[0], window[1]))
             elif note_at:
                 unused, note_at = note_at, None
-                print("episode %d: the Learnings time on Kevin's note (%s of the full episode) is past the end of the recording; the finder decides"
+                print("episode %d: the Learnings time on Kevin's note (%s of the full episode) found no Learnings line; the finder decides"
                       % (day, mmss(unused["full"])), file=sys.stderr)
     if not window:
         if e.get("lfmd_searched"): watch.save_ledger(ledger)      # the search is recorded even when it found nothing
@@ -1496,7 +1496,7 @@ def redo_lfmd(day, window=None):
     if links.get("lfmd"): watch._airtable("PATCH", watch.API + "/" + rid, {"fields": {"Reframed Video URL": links["lfmd"]}})
     e["lfmd_window"] = window; e["lfmd_closes_talk"] = lfmd_closes_talk(segs, window)
     e["lfmd_window_by"] = "operator" if by_hand else "detector"
-    note_record(e, note_at, window, heard, unconfirmed, finder_w)
+    note_record(e, note_at, window, heard, unconfirmed)
     if unused: e["lfmd_note_unused"] = {k: v for k, v in (("full", unused["full"]), ("why", unused.get("why"))) if v is not None}
     else: e.pop("lfmd_note_unused", None)
     e.pop("lfmd_doubted_kept", None)      # this rebuild decided the clip afresh
@@ -1522,8 +1522,8 @@ def redo_lfmd(day, window=None):
         # card sent back with no note at all has nothing to answer.
         receipt = lfmd_receipt(card.get("feedback", ""), window, intro_at=e.get("intro_at"), unused=(unused or {}).get("full"),
                                why_unused=(unused or {}).get("why"), jingle_s=jingle_of(e),
-                               unconfirmed=(note_at or {}).get("full") if unconfirmed else None, finder=finder_w)
-        placed_how = ("placed at the time on Kevin's note; the captions did not confirm a Learnings line there" if note_at and unconfirmed
+                               unconfirmed=(note_at or {}).get("full") if unconfirmed else None)
+        placed_how = ("placed at the time on Kevin's note; the captions heard no Learnings line anywhere in the episode" if note_at and unconfirmed
                       else "placed on the Learnings line heard at the time on Kevin's note" if note_at else "window read off the captions by hand"
                       if by_hand else "found by the detector")
         if receipt and not clear_block(day, card, "the Learnings clip of episode %d was rebuilt from %.1f to %.1f s (%s)"
@@ -1841,37 +1841,35 @@ def note_learnings_at(feedback, entry):
 
 
 def place_at_note_time(segments, master_s):
-    """HIS TIME WINS (2 Dec 2026, fix 4; finding 20261011-agent-dispatch-826, episode 2212). When the captions near the
-    time on Kevin's send-back note hold no Learnings word (place_from_note found none: the small speech model can mishear
-    the line), the clip still starts at his time. The start snaps back to a caption that begins up to LEARN_SNAP_S before
-    it, and the end is found exactly as for a caption-found start (lfmd_window_at: the first sign-off after it, held to
-    the same floor and ceiling). None only when his time is past the end of the recording. The result is recorded as
-    UNCONFIRMED (note_record) and says so on the receipt and the card, so he knows the captions did not back it."""
+    """The ONE case Kevin's time is the cut on its own (2 Dec 2026, fix 4; finding 20261011-agent-dispatch-826, episode
+    2212): no Learnings word near his time AND the clip finder heard no Learnings line anywhere in the episode AND no
+    window kept or placed by hand, so without it there is no clip and the sent-back card is stuck for ever. Callers check
+    those conditions; everywhere else M1 stands (review of PR 948: his time is where to look, never a cut on its own).
+    The start snaps back to a caption that begins up to LEARN_SNAP_S before his time, and the end is found exactly as for
+    a caption-found start (lfmd_window_at: the first sign-off after it, held to the same floor and ceiling). None when his
+    time is past the end of the recording. Recorded as UNCONFIRMED (note_record) and said on the receipt, the gate's
+    proof line and the top of the card."""
     return lfmd_window_at(segments, master_s)
 
 
-def note_record(e, note_at, window, heard=None, unconfirmed=False, finder=None):
+def note_record(e, note_at, window, heard=None, unconfirmed=False):
     """Keep on the ledger that THIS window starts at the time on Kevin's note: on the Learnings words heard there (and
-    those words), or, when nothing was heard there, at his time anyway, marked unconfirmed (with the clip finder's own
-    window, if it found one, so the receipt can name it). The output gate (qa.lfmd_position) takes either as evidence
-    for this window: the heard words, or his note with the unconfirmed mark it then shows on the card. A window carried
-    through a later re-render keeps the record only while it is still the same window."""
+    those words), or, in the one case place_at_note_time allows, at his time with no Learnings line heard anywhere,
+    marked unconfirmed. The output gate (qa.lfmd_position) takes heard words as evidence; an unconfirmed window is still
+    judged by the share rule and its proof line carries the mark. A window carried through a later re-render keeps the
+    record only while it is still the same window."""
     if note_at and heard:
         e["lfmd_from_note"] = {"full": note_at["full"], "master": note_at["master"], "window": list(window), "heard": heard}
     elif note_at and unconfirmed and window:
-        rec = {"full": note_at["full"], "master": note_at["master"], "window": list(window), "heard": "", "unconfirmed": True}
-        if finder: rec["finder"] = [round(float(x), 2) for x in finder]
-        e["lfmd_from_note"] = rec
+        e["lfmd_from_note"] = {"full": note_at["full"], "master": note_at["master"], "window": list(window), "heard": "", "unconfirmed": True}
     elif window is None or (e.get("lfmd_from_note") or {}).get("window") != list(window):
         e.pop("lfmd_from_note", None)
 
 
-def note_unconfirmed_words(full_s, finder=None, intro_at=None, jingle_s=None):
-    """The receipt clause for a clip placed at his time with no Learnings line heard there."""
-    s = "placed at the time on your note (%s); the captions did not confirm a Learnings line there" % mmss(full_s)
-    if finder:
-        s += ", and the clip finder heard one at %s" % mmss(full_time(finder[0], intro_at, jingle_s))
-    return s
+def note_unconfirmed_words(full_s):
+    """The receipt clause for a clip placed at his time because the captions heard no Learnings line anywhere."""
+    return ("placed at the time on your note (%s), because the captions did not hear the Learnings line anywhere in "
+            "this episode" % mmss(full_s))
 
 
 def note_unused_words(full_s, where, why=None):
@@ -1979,7 +1977,7 @@ def window_words(window, intro_at=None, jingle_s=None):
     return "%s to %s of the full episode" % (mmss(full_time(window[0], intro_at, jingle_s)), mmss(full_time(window[1], intro_at, jingle_s)))
 
 
-def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_unused=None, jingle_s=None, unconfirmed=None, finder=None):
+def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_unused=None, jingle_s=None, unconfirmed=None):
     """One '- <his point> → <what changed>' line per point after a Learnings rebuild. A point about the clip is answered
     with the rebuild; any other point says what the rebuild did and that nothing else on the episode changed, so he can
     see at once if a point needed more. '' only when he left no note (7 Oct 2026; before, '' whenever any point lacked
@@ -1988,7 +1986,7 @@ def lfmd_receipt(feedback, window, points=None, intro_at=None, unused=None, why_
     pts = points if points is not None else receipt_points(feedback)
     if not pts: return ""
     clip = "the Learnings from my diary clip is rebuilt from %s" % window_words(window, intro_at, jingle_s)
-    if unconfirmed is not None: clip += " (%s)" % note_unconfirmed_words(unconfirmed, finder, intro_at, jingle_s)
+    if unconfirmed is not None: clip += " (%s)" % note_unconfirmed_words(unconfirmed)
     elif unused is not None: clip += " (%s)" % note_unused_words(unused, "the clip finder", why_unused)
     elif learnings_times_unused(feedback): clip += " (%s)" % learnings_times_unused(feedback)
     return answer_points([p.strip() for p in pts], clip + " and goes to the socials and the YouTube Short with this episode",
@@ -2589,7 +2587,7 @@ def concrete_receipt(text, day, ledger, card):
     note, unused = ep.get("lfmd_from_note") or {}, ep.get("lfmd_note_unused") or {}
     where = "the clip finder" if ep.get("lfmd_window_by") == "detector" else "the window placed by hand before"
     mine = note.get("window") == list(w)
-    placed = (" (%s)" % note_unconfirmed_words(note.get("full"), note.get("finder"), at, j) if mine and note.get("unconfirmed") is True else
+    placed = (" (%s)" % note_unconfirmed_words(note.get("full")) if mine and note.get("unconfirmed") is True else
               ", starting on the Learnings line heard at the time on your note" if mine else
               " (%s)" % note_unused_words(unused["full"], where, unused.get("why")) if unused.get("full") is not None else
               # his note said the hand-placed section was wrong and gave no time, and the finder found no other start
