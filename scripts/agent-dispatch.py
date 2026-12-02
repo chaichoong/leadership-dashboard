@@ -8511,10 +8511,6 @@ def cmd_submit(args):
     # action out. Validate with the SAME parser the send gate uses, or the
     # promise is only discovered to be false days later, after Kevin has
     # approved it (finding 20260811-agent-dispatch-085, task recFdEICxHjYCzDkS).
-    merged_pack = None
-    if getattr(args, "merged_from", None) and args.type != "Correspondence":
-        sys.exit(f"ERROR: refusing to submit {args.task}: --merged-from proves the file an email, letter or "
-                 "signature card carries, and only a Correspondence card carries one.")
     if args.type == "Correspondence":
         # validate_submission is the STRICT layer: the send path's parser plus
         # the two defaults Kevin was correcting by hand (sender identity and a
@@ -8525,11 +8521,7 @@ def cmd_submit(args):
             # SEND path runs can run here too, before Kevin decides (round 2 of
             # PR 962; findings 862, 1143 and 1301). Without it the folder rule
             # cannot tell this task's run folder from another's, so it is told.
-            # --merged-from (finding 1545): the card's file is a pack of documents as received, proved page for
-            # page by code before the placeholder check lets it past. Every other check still runs.
-            _merged = getattr(args, "merged_from", None) or None
-            _checked = validate_any_submission(output, task_name=_pn, task_id=args.task, merged_from=_merged)
-            merged_pack = (_checked or {}).get("mergedPack") if isinstance(_checked, dict) else None
+            validate_any_submission(output, task_name=_pn, task_id=args.task)
         except EmailFormatError as exc:
             sys.exit(
                 f"ERROR: refusing to submit {args.task} as Correspondence — {exc}\n"
@@ -8759,17 +8751,9 @@ def cmd_submit(args):
     # The stamp names EVERY file of the round, including one put on with a
     # separate `attach` before this submit; the card reads the round from it.
     round_files = uploaded + sorted(files_this_round(tf.get(AF["notes"])) - set(uploaded))
-    # A pack proved as a merge of files as received says so on its ATTACHED line (finding 1545), and on a line
-    # of its own when the card's file was not put on the card in this submit. Code-written, one line each.
-    proved_as = (f"proved page for page a merge of {merged_pack['sources']} files as received"
-                 if merged_pack else "")
     stamps = ([superseded_stamp(n) for n in dropped]
-              + [attached_stamp(n, f"with this submission (round {round_no})"
-                                + (f"; {proved_as}" if proved_as and os.path.basename(n) == merged_pack["file"] else ""))
-                 for n in uploaded]
+              + [attached_stamp(n, f"with this submission (round {round_no})") for n in uploaded]
               + [submitted_stamp(round_no, args.type, round_files)])
-    if proved_as and merged_pack["file"] not in {os.path.basename(n) for n in uploaded}:
-        stamps.append(note_line("agent-dispatch", f"MERGED PACK (round {round_no}): {merged_pack['file']} {proved_as}"))
     tenant_notice = " ".join(str(getattr(args, "tenant_notice", "") or "").split())
     if tenant_notice:
         stamps.append(note_line("agent-dispatch", f"TENANT NOTICE (round {round_no}): {tenant_notice[:300]}"))
@@ -9638,37 +9622,8 @@ LETTER_DEADLINE_PHRASE = "DEADLINE FROM THE LETTER:"
 LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b([^\n\r]*)(\r?)$", re.M)
 
 
-LETTER_LINE_IN_QUOTE_RE = re.compile(r"(?:^|\n)[ \t>*`\"'-]*(DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b[^\n]*)")
-# Characters that end or fake a line somewhere: a replacement line carrying one is refused, never squashed.
-LINE_BREAK_TRICKS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
-
-
-def approved_letter_line(quote, new_iso):
-    """(the line Kevin approved, or "", why it is refused, or ""). The quote carries a complete replacement
-    line when a line of it STARTS with the phrase and the exact new date (finding 20261202-agent-dispatch-1548).
-    One line only, squashed; a dispatcher stamp, a second phrase or a line-break trick refuses it."""
-    q = FEEDBACK_STAMP.sub(" ", str(quote or ""))
-    hits = [m for m in LETTER_LINE_IN_QUOTE_RE.finditer(q) if m.group(2) == new_iso]
-    if not hits:
-        return "", ""
-    if len(hits) > 1:
-        return "", "Kevin's quoted words carry the letter-deadline line more than once, so which one he approved is not certain"
-    raw = hits[0].group(1).rstrip().rstrip("`\"'").rstrip()
-    if any(ch in raw for ch in LINE_BREAK_TRICKS):
-        return "", "the approved letter-deadline line carries a hidden line break, so it is not written"
-    line = " ".join(raw.split())
-    if line.count(LETTER_DEADLINE_PHRASE) != 1:
-        return "", "the approved letter-deadline line carries the phrase twice, so it is not written"
-    stamp = typed_stamp_problem(raw, line)
-    if stamp:
-        return "", f"the approved letter-deadline line is refused: {stamp}"
-    return line, ""
-
-
-def letter_deadline_rewrite(description, new_iso, ruling_id, approved_line=""):
-    """(new Description or None, what happened). None means: write nothing to the Description.
-    `approved_line` is Kevin's own replacement line (approved_letter_line); without it the line keeps its
-    words after the date and gains the dispatcher's own "(moved from ...)" wording."""
+def letter_deadline_rewrite(description, new_iso, ruling_id):
+    """(new Description or None, what happened). None means: write nothing to the Description."""
     text = str(description or "")
     if not text.strip():
         return None, "not touched: the Description reads blank, and a blank read is a STOP"
@@ -9683,12 +9638,9 @@ def letter_deadline_rewrite(description, new_iso, ruling_id, approved_line=""):
     old = m.group(1)
     if old == new_iso:
         return None, f"the letter-deadline line already reads {new_iso}"
-    if approved_line:
-        new_line = approved_line + m.group(3)
-    else:
-        new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso}{m.group(2)} (moved from {old} on Kevin's approval recorded "
-                    f"on {ruling_id}){m.group(3)}")
-    return text[:m.start()] + new_line + text[m.end():], f"letter-deadline line moved from {old} to {new_iso}"
+    new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso}{m.group(2)} (moved from {old} on Kevin's approval recorded "
+                f"on {ruling_id}){m.group(3)}")
+    return text[:m.start()] + new_line + text[m.end():], f"letter-deadline line {old} -> {new_iso}"
 
 
 def cmd_due(args):
@@ -9758,56 +9710,26 @@ def cmd_due(args):
     # proved to be on the approved card and to name this task) themselves speak of the letter-deadline line
     # AND name the new date exactly. The phrase anywhere else on the card may be about another task (attack
     # on PR 1070). Read and written by field id, like everything else here.
-    letter_desc, letter_said, letter_wording = None, "", ""
+    letter_desc, letter_said = None, ""
     if elsewhere:
         said_q = FEEDBACK_STAMP.sub(" ", str(args.quote or ""))
         if LETTER_DEADLINE_PHRASE.lower() in " ".join(said_q.split()).lower() \
                 and quote_names_exact_date(said_q, new_due):
-            # A3 (finding 1548): his own replacement line, when his quoted words carry one, is the line written.
-            approved_line, line_refused = approved_letter_line(args.quote, new_due.isoformat())
-            if line_refused:
-                print(json.dumps({"refused": args.task, "why": line_refused + ". Nothing was written."}))
-                return 2
             letter_desc, letter_said = letter_deadline_rewrite(fields.get(AF["description"]),
-                                                               new_due.isoformat(), elsewhere, approved_line)
-            if letter_desc is not None:
-                letter_wording = ("the line reads exactly as Kevin's approved words give it" if approved_line else
-                                  "the dispatcher's own wording stands in for the approved text: his quoted words "
-                                  "name the line and the new date but do not give the whole line, so the line keeps "
-                                  "its words after the date and says it was moved on his approval")
+                                                               new_due.isoformat(), elsewhere)
         elif LETTER_DEADLINE_PHRASE in str(fields.get(AF["description"]) or ""):
             letter_said = ("not touched: Kevin's quoted words do not name the letter-deadline line and the new "
                            "date together")
         if letter_desc is not None and at_approval:
-            # A card waiting in his queue changes under him only on his own words for THAT card (finding
-            # 20261202-agent-dispatch-1548): the quoted words themselves carry its record id, the phrase and the
-            # exact new date in full. The approved card naming the task elsewhere is not enough, and a card he
-            # has already answered never changes.
-            said_flat = " ".join(said_q.split())
-            gap = ("" if args.task in said_flat else "this task's record id") or \
-                  ("" if LETTER_DEADLINE_PHRASE.rstrip(":") in said_flat else "the phrase in capitals") or \
-                  ("" if new_due.isoformat() in said_flat else f"the exact new date ({new_due.isoformat()})")
-            if fields.get(AF["approvalOutcome"]):
-                gap = "answered"
-            if gap:
-                print(json.dumps({"refused": args.task, "why": (
-                    "it is a card Kevin has already answered, and a decided card never changes. Nothing was written."
-                    if gap == "answered" else
-                    "it is waiting at Approval in Kevin's queue, and moving the letter-deadline line would change "
-                    f"the Description of a card he has not answered. His quoted words must themselves carry {gap}, "
-                    f"with the phrase {LETTER_DEADLINE_PHRASE!r}. Nothing was written.")}))
-                return 2
+            # A card waiting in his queue is never changed under him: he would approve words he did not read.
+            print(json.dumps({"refused": args.task, "why": (
+                "it is waiting at Approval in Kevin's queue, and moving the letter-deadline line would change "
+                "the Description of a card he has not answered. Nothing was written.")}))
+            return 2
         if letter_desc is not None:
             # The Description must be exactly what was read: a write computed off an older read would
             # put back whatever someone added in between.
-            now_f = get_task(args.task).get("fields") or {}
-            now_desc = now_f.get(AF["description"])
-            if at_approval and (now_f.get(AF["approvalOutcome"]) or sel(now_f.get(AF["status"])) != "Approval"):
-                # Kevin answered the card between the read and the write: a decided card never changes.
-                print(json.dumps({"refused": args.task, "why": (
-                    "Kevin answered the card between the read and the write, and a decided card never changes. "
-                    "Nothing was written.")}))
-                return 2
+            now_desc = (get_task(args.task).get("fields") or {}).get(AF["description"])
             if str(now_desc or "") != str(fields.get(AF["description"]) or ""):
                 print(json.dumps({"refused": args.task, "why": (
                     "its Description changed between the read and the write, so the letter-deadline line "
@@ -9816,9 +9738,7 @@ def cmd_due(args):
             write[AF["description"]] = letter_desc
             # Before the DUE MOVED line, which stays the last note (see `added` above).
             letter_note = (f"[{stamp} — agent-dispatch] LETTER LINE MOVED: {letter_said} in the Description, "
-                           f"with the due date, on Kevin's approval of {elsewhere}"
-                           + (" (the card stays at Approval: only that line and the date changed)." if at_approval
-                              else "."))
+                           f"with the due date, on Kevin's approval recorded on {elsewhere}.")
             write[AF["notes"]] = cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + added.replace(
                 note, letter_note + "\n\n" + note)).strip(), task_id=args.task)
     patch_task(args.task, write)
@@ -9833,45 +9753,7 @@ def cmd_due(args):
                       **({"leftAtApproval": True} if at_approval else {}),
                       **({"approvedOn": elsewhere} if elsewhere else {}),
                       **({"letterLine": letter_said, "letterLineMoved": letter_desc is not None}
-                         if letter_said else {}),
-                      **({"letterLineWording": letter_wording} if letter_wording else {})}))
-    return 0
-
-
-def cmd_merge_received(args):
-    """Join PDFs exactly as received into one pack, and print the --merged-from flags (finding 1545).
-    A convenience only: the proof runs again at submit, and it is the proof that counts. Writes the
-    output file and nothing else; never inside the inbound folder, where it would pass as received unproved."""
-    import shlex
-    from agent_email_format import INBOUND_ATTACHMENTS, as_received, merged_pack_problem
-    out = os.path.expanduser(args.out)
-    if not out.lower().endswith(".pdf"):
-        sys.exit("ERROR: --out must end .pdf")
-    if as_received(out):
-        sys.exit(f"ERROR: refusing to write the pack under {INBOUND_ATTACHMENTS}: that folder holds only what "
-                 "other people sent. Write it in this task's run folder.")
-    if os.path.exists(out):
-        sys.exit(f"ERROR: {out} already exists; name a new file")
-    sources = [os.path.expanduser(s) for s in args.sources]
-    for src in sources:
-        if not src.lower().endswith(".pdf"):
-            sys.exit(f"ERROR: {os.path.basename(src)} is not a PDF. Only PDF sources can be proved as received: "
-                     "convert nothing by hand, and raise it.")
-        if not as_received(src) or not os.path.isfile(src):
-            sys.exit(f"ERROR: {src} is not a file under {INBOUND_ATTACHMENTS}, so it is not as received")
-    import pypdf
-    writer = pypdf.PdfWriter()
-    for src in sources:
-        for page in pypdf.PdfReader(src).pages:
-            writer.add_page(page)
-    with open(out, "wb") as fh:
-        writer.write(fh)
-    bad = merged_pack_problem(out, sources)
-    if bad:
-        os.remove(out)
-        sys.exit(f"ERROR: the pack did not prove as a merge and was removed: {bad}")
-    flags = " ".join(f"--merged-from {shlex.quote(s)}" for s in sources)
-    print(json.dumps({"pack": out, "sources": len(sources), "flags": flags}))
+                         if letter_said else {})}))
     return 0
 
 
@@ -19134,10 +19016,6 @@ def main():
                    help="attach a file to this approval so Kevin can open it "
                         "before deciding (repeat for several): a prepared "
                         "letter, a filled form, a spreadsheet")
-    s.add_argument("--merged-from", action="append", default=None, metavar="PATH",
-                   help="the card's file is ONE PDF joining documents exactly as received: name each source "
-                        "(under the inbound attachments folder) once, in order. Code proves the pack page for page "
-                        "before the placeholder check lets it past; every other check still runs (finding 1545)")
     s.add_argument("--tier1", action="store_true",
                    help="task touches the private legal/financial matter: "
                         "stamp the tier-1 banner on top of the Agent Output")
@@ -19183,12 +19061,6 @@ def main():
                          "(the gate, an Approved At after it existed, an approved verdict), --quote must be "
                          "his words on it, and those words must name this task's record id or its name. A "
                          "past date is allowed only here, and only when his words name that day.")
-
-    mr = sub.add_parser("merge-received",
-                        help="join PDFs exactly as received into one pack and print the --merged-from flags "
-                             "submit needs (finding 1545); the proof runs again at submit")
-    mr.add_argument("--out", required=True, metavar="PATH", help="the pack to write, in this task's run folder")
-    mr.add_argument("sources", nargs="+", metavar="SOURCE", help="each PDF as received, in order")
 
     hd = sub.add_parser("hard-deadline-off",
                         help="untick a Hard Deadline on Kevin's approval recorded on another task")
@@ -19465,7 +19337,6 @@ def main():
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,
             "hard-deadline-off": cmd_hard_deadline_off, "clear-completion": cmd_clear_completion,
-            "merge-received": cmd_merge_received,
             "delete-rows": cmd_delete_rows, "record-field": cmd_record_field,
             "complete": cmd_complete, "verify": cmd_verify,
             "score": cmd_score, "reconcile": cmd_reconcile,

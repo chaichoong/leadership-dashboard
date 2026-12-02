@@ -326,17 +326,10 @@ print(json.dumps({"after": after, "future": FUTURE}))`);
       + `(moved from 2026-10-21 on Kevin's approval recorded on recRULINGCARD0001)\r\n\r\nEnd.`);
   });
 
-  // Finding 1548 (2 Dec 2026) opened this for a card at Approval ONLY when his quoted words carry the
-  // task's record id themselves: tests/agent-dispatch-letter-line-at-approval.test.js. Here the card
-  // names the id and his quoted words name the task by its title only, so it is still refused.
-  it('refuses, with nothing written, when the task is a card waiting at Approval and his words lack its id', () => {
+  it('refuses, with nothing written, when the task is a card waiting at Approval', () => {
     const r = py(`
 desc = ${DESC}
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc, status={"name": "Approval"})
-q = f"The COUNCIL TAX chase the example account card: the DEADLINE FROM THE LETTER: line and the Due Date both become {FUTURE}"
-ruling(f"For {TARGET}. " + q)
-err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date", quote=q, approved_on=RULING)
-after = fields(TARGET).get(AF["description"])
+${move('{"name": "Approval"}')}
 print(json.dumps({"out": out, "same": after == desc, "patches": len(PATCHES)}))`);
     expect(r.out.refused).toBe('recTARGETTASK0001');
     expect(r.out.why).toMatch(/waiting at Approval/);

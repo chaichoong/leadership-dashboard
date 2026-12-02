@@ -1601,129 +1601,6 @@ def letter_text(document):
                                   AS_RECEIVED_WAY[0].lower() + AS_RECEIVED_WAY[1:]))
 
 
-# A MERGED PACK OF DOCUMENTS AS RECEIVED (finding 20261202-agent-dispatch-1545). An approved reply needs ONE PDF
-# that joins several documents exactly as they arrived, and one of them carries "[approx.]" in its sender's own
-# words, so the pack could never be attached. No declaration is trusted: `submit --merged-from <source>` (once per
-# source, in order) exempts the pack from the placeholder check ONLY when code proves that every source is as
-# received on its own and that the pack's pages are exactly the sources' pages in that order. Every other check runs.
-MERGED_FROM_WAY = ("Build the pack with `python3 scripts/agent-dispatch.py merge-received --out <pack.pdf> <source> "
-                   "<source> ...`, which prints the --merged-from flags to use")
-
-
-def _pack_stream_bytes(obj):
-    """A stream as stored: its RAW bytes and its dictionary (filters, size, colour), never only the decoded
-    bytes, because pypdf decodes a damaged stream to b"" and two different damaged images would then match."""
-    raw = getattr(obj, "_data", None)
-    if not isinstance(raw, (bytes, bytearray)):
-        raise ValueError("a stream's stored bytes could not be read")
-    # Only keys whose values carry no object numbers: a merge renumbers objects, so a reference would differ
-    # on a page that is the same.
-    head = [(k, repr(obj[k].get_object() if hasattr(obj[k], "get_object") else obj[k]))
-            for k in ("/Subtype", "/Filter", "/DecodeParms", "/Width", "/Height", "/BitsPerComponent", "/ImageMask") if k in obj]
-    return (bytes(raw), head)
-
-
-def _pack_page_images(page, depth=0):
-    """Every image a page draws, through Form XObjects, in name order, as stored. Raises when unreadable."""
-    out = []
-    res = page.get("/Resources")
-    res = res.get_object() if res is not None else None
-    xobjects = res.get("/XObject") if res is not None else None
-    xobjects = xobjects.get_object() if xobjects is not None else {}
-    for name in sorted(xobjects.keys()):
-        obj = xobjects[name].get_object()
-        subtype = obj.get("/Subtype")
-        if subtype == "/Image":
-            out.append((name, _pack_stream_bytes(obj)))
-        elif subtype == "/Form":
-            if depth >= 8:
-                raise ValueError("Form XObjects nested more than 8 deep")
-            out.append((name, _pack_stream_bytes(obj)))
-            out.extend(_pack_page_images(obj, depth + 1))
-        else:
-            raise ValueError("an XObject of an unknown kind (%s)" % subtype)
-    return out
-
-
-def _pack_page_stream(page):
-    """What the page draws, as stored: each /Contents stream's raw bytes in order."""
-    contents = page.get("/Contents")
-    if contents is None:
-        return []
-    contents = contents.get_object()
-    streams = list(contents) if isinstance(contents, list) else [contents]
-    return [_pack_stream_bytes(s.get_object()) for s in streams]
-
-
-def _pack_page_size(page):
-    box = page.mediabox
-    return (round(float(box.width), 2), round(float(box.height), 2), int(page.get("/Rotate", 0) or 0) % 360)
-
-
-def merged_pack_problem(pack, sources):
-    """'' when `pack` is proved page for page to be `sources` joined in the given order, every source as
-    received; otherwise why not, naming the page and the reason. Never passes a page it cannot prove."""
-    import os
-    sources = [str(s or "") for s in (sources or [])]
-    if not sources:
-        return "no --merged-from source was given"
-    for src in sources:
-        if not src.lower().endswith(".pdf"):
-            return ("--merged-from %s is not a PDF. Only PDF sources can be proved as received: convert nothing by "
-                    "hand, and raise it (a finding or a note on the task) so a way to prove this kind of file is built"
-                    % os.path.basename(src))
-        if not as_received(src):
-            return ("--merged-from %s is not as received: it is not under %s. %s"
-                    % (os.path.basename(src), INBOUND_ATTACHMENTS, AS_RECEIVED_WAY))
-        if not os.path.isfile(os.path.expanduser(src)):
-            return "--merged-from %s does not exist" % src
-    path = os.path.expanduser(str(pack or ""))
-    if not path.lower().endswith(".pdf") or not os.path.isfile(path):
-        return "the pack %s is not a PDF file here" % os.path.basename(path)
-    try:
-        import pypdf
-        pack_pages = list(pypdf.PdfReader(path).pages)
-        want = []
-        for src in sources:
-            for n, page in enumerate(pypdf.PdfReader(os.path.expanduser(src)).pages, 1):
-                want.append((os.path.basename(src), n, page))
-    except Exception as exc:  # a pack or source nobody could read is never proved
-        return "a PDF could not be read to prove the pack (%s: %s)" % (type(exc).__name__, str(exc)[:120])
-    if len(pack_pages) != len(want):
-        return ("the pack has %d pages and the %d sources have %d between them: an extra or missing page"
-                % (len(pack_pages), len(sources), len(want)))
-    for i, (got, (name, n, src_page)) in enumerate(zip(pack_pages, want), 1):
-        where = "page %d of the pack (page %d of %s)" % (i, n, name)
-        try:
-            if _pack_page_size(got) != _pack_page_size(src_page):
-                return "%s is a different size or turn from the source page" % where
-            src_text = src_page.extract_text() or ""
-            if src_text.strip():
-                if (got.extract_text() or "") != src_text:
-                    return "%s does not carry the same text as the source page (changed, or out of order)" % where
-                continue
-            # A page with no text (a scan) is proved by its bytes: what it draws and every image it draws.
-            if _pack_page_stream(got) != _pack_page_stream(src_page) \
-                    or _pack_page_images(got) != _pack_page_images(src_page) \
-                    or (got.extract_text() or "").strip():
-                return "%s has no text to compare and its drawing or images differ from the source page" % where
-        except Exception as exc:  # cannot prove the page, so it is refused, never passed
-            return "%s could not be proved the same (%s: %s)" % (where, type(exc).__name__, str(exc)[:120])
-    return ""
-
-
-def _merged_pack_exempt(document, merged_from):
-    """True when the document is a pack proved to be a merge of as-received files. Raises with the reason
-    when --merged-from was given and the proof fails. False when no --merged-from was given."""
-    if not merged_from:
-        return False
-    bad = merged_pack_problem(document, merged_from)
-    if bad:
-        raise EmailFormatError("the merged pack is not proved to be the documents as received: %s. %s."
-                               % (bad, MERGED_FROM_WAY))
-    return True
-
-
 def expected_sender(subject, body):
     """Which identity this copy must go out as.
 
@@ -2348,7 +2225,7 @@ def attach_submit_problem(parsed, task_id):
     return ""
 
 
-def validate_submission_any(output, task_name=None, task_id=None, merged_from=None):
+def validate_submission_any(output, task_name=None, task_id=None):
     """The SUBMIT gate for all three shapes. Raises EmailFormatError.
 
     Email keeps its strict extra rules (a FROM identity, no contact details
@@ -2364,35 +2241,27 @@ def validate_submission_any(output, task_name=None, task_id=None, merged_from=No
     of PR 951, F3: the letter of authority that taught the rule passed when
     emailed). A document in the inbound folder is someone else's, as received,
     and is not read (AS_RECEIVED_WAY names that way through every refusal).
-    `merged_from` (finding 1545): the as-received sources of a merged pack. The pack is let past the
-    placeholder check ONLY when merged_pack_problem proves it; every other check still runs.
     """
     kind = detect_kind(output)
-    merged_from = [m for m in (merged_from or []) if str(m or "").strip()]
     if kind == "signkevin":
-        if merged_from:
-            raise EmailFormatError("--merged-from proves the file an email, letter or signature card carries; "
-                                   "this card carries none")
         return parse_sign_as_kevin_output(output)
     if kind == "post":
         parsed = parse_post_output(output)
         text = None if as_received(parsed["document"]) else letter_text(parsed["document"])
-        proved = text is not None and _merged_pack_exempt(parsed["document"], merged_from)
         if text is not None:
-            bad = "" if proved else placeholder_problem(text, "the letter")
+            bad = placeholder_problem(text, "the letter")
             if not bad and not any(mark in text for mark in PACK_FOOTER_MARKS):
                 bad = em_dash_problem(text, "the letter")
             if bad:
                 raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
-        return _with_pack(parsed, parsed["document"], merged_from, proved)
+        return parsed
     if kind == "sign":
         parsed = parse_sign_output(output)
         text = None if as_received(parsed["document"]) else letter_text(parsed["document"])
-        proved = text is not None and _merged_pack_exempt(parsed["document"], merged_from)
-        bad = placeholder_problem(text, "the document") if (text is not None and not proved) else ""
+        bad = placeholder_problem(text, "the document") if text is not None else ""
         if bad:
             raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
-        return _with_pack(parsed, parsed["document"], merged_from, proved)
+        return parsed
     parsed = validate_submission(output, task_name=task_name)
     attach = parsed.get("attach")
     # The type and root checks the SEND path runs, run here too, before Kevin
@@ -2404,26 +2273,9 @@ def validate_submission_any(output, task_name=None, task_id=None, merged_from=No
         if bad:
             raise EmailFormatError(bad)
     text = None if (not attach or as_received(attach)) else letter_text(attach)
-    proved = text is not None and _merged_pack_exempt(attach, merged_from)
-    bad = placeholder_problem(text, "the attached document") if (text is not None and not proved) else ""
+    bad = placeholder_problem(text, "the attached document") if text is not None else ""
     if bad:
         raise EmailFormatError("%s %s." % (bad, AS_RECEIVED_WAY))
-    return _with_pack(parsed, attach, merged_from, proved)
-
-
-def _with_pack(parsed, document, merged_from, proved):
-    """The parsed card, carrying `mergedPack` when a pack was proved. --merged-from on a card whose file was
-    never read as a pack (no file, a file already as received, or not a PDF) is refused: a flag that proves
-    nothing must not read as if it had."""
-    import os
-    if not merged_from:
-        return parsed
-    if not proved:
-        raise EmailFormatError("--merged-from was given but the card's file (%s) was not proved as a pack: it is "
-                               "missing, not a PDF here, or itself already as received. Drop --merged-from, or "
-                               "point the card at the merged pack" % (os.path.basename(str(document or "")) or "none"))
-    parsed = dict(parsed)
-    parsed["mergedPack"] = {"file": os.path.basename(str(document)), "sources": len(merged_from)}
     return parsed
 
 
