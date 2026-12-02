@@ -77,6 +77,55 @@ doc = copy(); doc[0].set_rotation(90); save(doc, "rotated")
 
 # A visible annotation on the body.
 doc = copy(); doc[0].add_freetext_annot(fitz.Rect(30 * MM, 150 * MM, 120 * MM, 160 * MM), "a note"); save(doc, "annotated")
+
+# ── Shapes from the attack on PR 1077: the window PRINTS one address while a
+# reader is shown the declared one. Built here with an embedded font and
+# invented addresses only.
+import re
+ARIAL = "/System/Library/Fonts/Supplemental/Arial.ttf"
+DECL = ${JSON.stringify(ADDRESS)}
+WRONG = ["Someone Else", "99 Other Street", "Elsewhere", "XX1 1XX"]
+
+def page_with(lines, **kw):
+    doc = fitz.open(); p = doc.new_page(width=210 * MM, height=297 * MM)
+    p.insert_font(fontname="AR", fontfile=ARIAL)
+    for i, l in enumerate(lines):
+        p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="AR", fontsize=11, **kw)
+    return doc, p
+
+def body(p):
+    for i in range(6):
+        p.insert_text((25 * MM, (110 + i * 5) * MM), "An ordinary line of body text, number %d." % i,
+                      fontname="AR", fontsize=10)
+
+# M1: each printed (wrong) line carries a hidden /ActualText of the declared one.
+doc, p = page_with(WRONG)
+raw = p.read_contents().decode("latin-1")
+blocks = list(re.finditer(r"BT.*?ET", raw, re.S)); out = []; last = 0
+for i, b in enumerate(blocks):
+    out.append(raw[last:b.start()])
+    out.append("/Span << /ActualText (%s) >> BDC\\n%s\\nEMC" % (DECL[i], b.group(0))); last = b.end()
+out.append(raw[last:])
+xs = p.get_contents(); doc.update_stream(xs[0], "".join(out).encode("latin-1"))
+for x in xs[1:]: doc.update_stream(x, b"")
+body(p); save(doc, "actualtext")
+
+# M2a: the declared address as invisible text (render mode 3), nothing printed over it.
+doc, p = page_with(DECL, render_mode=3); body(p); save(doc, "invisible_mode3")
+# M2b: the declared address fully transparent.
+doc, p = page_with(DECL, fill_opacity=0); body(p); save(doc, "invisible_alpha0")
+# M2c: a correct printed address plus a width-0 (hairline) stroke across the window.
+doc, p = page_with(DECL); body(p)
+# Written by hand: PyMuPDF's draw_line(width=0) leaves the width at 1.
+y = (297 - 84.5) * MM
+xref = doc.get_new_xref(); doc.update_object(xref, "<<>>")
+doc.update_stream(xref, ("q 0 w 0 G %.2f %.2f m %.2f %.2f l S Q" % (25 * MM, y, 100 * MM, y)).encode())
+conts = p.get_contents()
+doc.xref_set_key(p.xref, "Contents", "[" + " ".join("%d 0 R" % c for c in conts) + " %d 0 R]" % xref)
+assert [d["width"] for d in p.get_drawings()] == [0.0], "the hairline fixture must carry a width-0 stroke"
+save(doc, "hairline")
+# Control: the same page with nothing hidden and nothing drawn.
+doc, p = page_with(DECL); body(p); save(doc, "clean_arial")
 `, dir]);
 }
 
@@ -157,6 +206,34 @@ describe('letter_preflight.py measures a PDF against Pingen\'s published rules',
     });
   }
 
+  // ── The attack on PR 1077: what PRINTS in the window must be what is checked.
+  it('control: a clean page with an embedded font passes and reads its address', () => {
+    const r = check('clean_arial');
+    expect(r.code, JSON.stringify(r.out)).toBe(0);
+    expect(r.out.address_lines).toEqual(ADDRESS);
+  });
+
+  it('M1: reads the PRINTED address, not a hidden /ActualText label carrying the declared one', () => {
+    const r = check('actualtext');
+    expect(r.out.address_lines).toEqual(['Someone Else', '99 Other Street', 'Elsewhere', 'XX1 1XX']);
+  });
+
+  it('M2: a width-0 (hairline) stroke in the window counts as printed', () => {
+    const r = check('hairline');
+    expect(r.code).toBe(2);
+    expect(r.out.problems.join('\n')).toMatch(/page 1: a line or shape sits in the postage area/);
+  });
+
+  for (const name of ['invisible_mode3', 'invisible_alpha0']) {
+    it(`M2: invisible text in the postage area is refused, saying why (${name})`, () => {
+      const r = check(name);
+      expect(r.code).toBe(2);
+      expect(r.out.problems.join('\n'))
+        .toMatch(/page 1: invisible text "Accounts Team" sits in the postage area .* does not print/);
+      expect(r.out.address_lines, 'invisible text was read as the address').toEqual([]);
+    });
+  }
+
   it('names a font that is not embedded', () => {
     // The corner fixture's "x" is set in PyMuPDF's built-in Helvetica, which it
     // never embeds: the same fault a hand-made PDF can carry.
@@ -197,6 +274,42 @@ describe('send-letter.py prepare refuses a bad layout before Pingen is called', 
     expect(r.exit).toBe(2);
     expect(r.pingenCalls).toBe(0);
     expect(r.out).toMatch(/FOUND IN THE PDF'S ADDRESS WINDOW/);
+  });
+
+  it('M1: refuses on the address compare when the window prints a different address under /ActualText labels', () => {
+    const r = prepare(join(dir, 'actualtext.pdf'));
+    expect(r.exit, r.out).toBe(2);
+    expect(r.pingenCalls).toBe(0);
+    expect(r.out).toMatch(/does not hold the address the task declared/);
+    expect(r.out).toMatch(/SOMEONE ELSE/);
+  });
+
+  // S3: `letter_preflight.py check --address` and `prepare` use ONE compare.
+  // A trailing full stop is folded away by send-letter's normalise_address, so
+  // prepare passes it; a second, stricter compare in the CLI said "mismatch".
+  function cliAddress(file, address) {
+    const r = spawnSync('python3', [PREFLIGHT, 'check', join(dir, file), '--address', address.join('|')],
+      { encoding: 'utf8' });
+    return { code: r.status, out: JSON.parse(r.stdout), err: r.stderr };
+  }
+  it('S3: the CLI and prepare agree on an address that differs only by punctuation', () => {
+    const declared = ['Accounts Team', 'Example Lending Limited.', 'Sampletown', 'ZZ1 1ZZ'];
+    const cli = cliAddress('good.pdf', declared);
+    const prep = prepare(join(dir, 'good.pdf'), declared);
+    expect(prep.exit, prep.out).toBe(0);
+    expect(cli.code, JSON.stringify(cli.out.problems)).toBe(0);
+  });
+  it('S3: the CLI and prepare give the same refusal on a real mismatch', () => {
+    const declared = ['Accounts Team', 'Other Lending Limited', 'Sampletown', 'ZZ1 1ZZ'];
+    const cli = cliAddress('good.pdf', declared);
+    const prep = prepare(join(dir, 'good.pdf'), declared);
+    expect(cli.code).toBe(2);
+    expect(prep.exit).toBe(2);
+    const table = cli.out.problems.join('\n');
+    expect(table).toMatch(/FOUND IN THE PDF'S ADDRESS WINDOW/);
+    for (const row of table.split('\n').filter((l) => l.includes('|'))) {
+      expect(prep.out, `prepare did not print the CLI's row: ${row}`).toContain(row.trim());
+    }
   });
 
   it('refuses, never uploads, when the PDF cannot be measured', () => {

@@ -90,29 +90,70 @@ def _is_blank_fill(colour):
     return colour is None or all(c >= 0.99 for c in colour)
 
 
-def _elements(page):
-    """Every printed thing on a page as (kind, label, (x0, y0, x1, y1) in mm, size_pt)."""
+# MuPDF character flags: the glyph is filled (16) or stroked (32). Text in
+# render mode 3 (invisible) carries neither, and alpha 0.
+_FILLED, _STROKED = 16, 32
+
+
+def _text_flags(fitz):
+    # TEXT_IGNORE_ACTUALTEXT: read the glyphs that PRINT, not a hidden
+    # /ActualText label riding on them (attack on PR 1077, 2 Dec 2026: the page
+    # printed one address and the labels carried the declared one). MuPDF still
+    # appends the label's characters, each with a zero-width box at the end of
+    # the run, so _span_text drops any character with no width.
+    return fitz.TEXTFLAGS_RAWDICT | fitz.TEXT_IGNORE_ACTUALTEXT
+
+
+def _span_text(span):
+    """The printed characters of a rawdict span and their box, or ('', None)."""
+    kept = [c for c in span.get("chars", []) if c["bbox"][2] - c["bbox"][0] > 0.01]
+    if not kept:
+        return "", None
+    box = (min(c["bbox"][0] for c in kept), min(c["bbox"][1] for c in kept),
+           max(c["bbox"][2] for c in kept), max(c["bbox"][3] for c in kept))
+    return "".join(c["c"] for c in kept), box
+
+
+def _invisible(span):
+    if span.get("alpha", 255) == 0:
+        return True
+    flags = span.get("char_flags")
+    return flags is not None and not flags & (_FILLED | _STROKED)
+
+
+def _elements(page, fitz):
+    """Every printed thing on a page as (kind, label, (x0, y0, x1, y1) in mm, size_pt).
+
+    kind is "text", "hidden" (text that does not print: render mode 3 or alpha
+    0), "image" or "drawing"."""
     out = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page.get_text("rawdict", flags=_text_flags(fitz)).get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block.get("lines", []):
-            spans = [s for s in line.get("spans", []) if str(s.get("text", "")).strip()]
-            if not spans:
-                continue
-            x0 = min(s["bbox"][0] for s in spans)
-            y0 = min(s["bbox"][1] for s in spans)
-            x1 = max(s["bbox"][2] for s in spans)
-            y1 = max(s["bbox"][3] for s in spans)
-            text = "".join(s["text"] for s in spans)
-            out.append(("text", text, _mm((x0, y0, x1, y1)),
-                        min(float(s.get("size") or 0) for s in spans)))
+            for kind in ("text", "hidden"):
+                parts = []
+                for s in line.get("spans", []):
+                    if (kind == "hidden") != _invisible(s):
+                        continue
+                    text, box = _span_text(s)
+                    if text.strip():
+                        parts.append((text, box, float(s.get("size") or 0)))
+                if not parts:
+                    continue
+                box = (min(p[1][0] for p in parts), min(p[1][1] for p in parts),
+                       max(p[1][2] for p in parts), max(p[1][3] for p in parts))
+                out.append((kind, "".join(p[0] for p in parts), _mm(box), min(p[2] for p in parts)))
     for info in page.get_image_info():
         out.append(("image", "an image", _mm(info["bbox"]), None))
     for d in page.get_drawings():
-        stroked = d.get("color") is not None and float(d.get("width") or 0) > 0
+        # ANY stroke prints, whatever its width: a width-0 stroke is the
+        # thinnest line the device can draw, not an invisible one (attack on
+        # PR 1077: the visible address drawn as hairline glyph outlines over
+        # an invisible declared address).
+        stroked = d.get("color") is not None and "s" in str(d.get("type") or "")
         if not stroked and _is_blank_fill(d.get("fill")):
-            continue                      # white or invisible: nothing prints
+            continue                      # white or unfilled, and no stroke: nothing prints
         out.append(("drawing", "a line or shape", _mm(d["rect"]), None))
     return out
 
@@ -227,9 +268,11 @@ def check_pdf(path):
                                 "form field(s) that show on the page; Pingen refuses content held "
                                 "as annotations or forms. Flatten the PDF (print it to a new PDF)")
 
-            elements = _elements(page)
+            elements = _elements(page, fitz)
             edge = []
             for kind, label, box, _pt in elements:
+                if kind == "hidden":
+                    continue                  # prints nothing, so it cannot touch an edge
                 where = _edge_faults(box, width, height)
                 if where:
                     what = f'text "{_snippet(label)}"' if kind == "text" else label
@@ -245,6 +288,13 @@ def check_pdf(path):
             in_postage.sort(key=lambda e: (e[2][1], e[2][0]))
             window = []
             for kind, label, box, pt in in_postage:
+                if kind == "hidden":
+                    window.append(f'page 1: invisible text "{_snippet(label)}" sits in the postage '
+                                  f"area ({box[0]:.1f}-{box[2]:.1f}mm across, {box[1]:.1f}-{box[3]:.1f}mm "
+                                  "down). It does not print (render mode 3 or fully transparent), "
+                                  "but a reader can take it for the address, so the address on "
+                                  "the envelope would not be the one checked. Remove it")
+                    continue
                 if kind != "text":
                     window.append(f"page 1: {label} sits in the postage area around the address "
                                   f"window ({box[0]:.1f}-{box[2]:.1f}mm across, {box[1]:.1f}-"
@@ -275,6 +325,16 @@ def check_pdf(path):
     return {"problems": problems, "warnings": warnings, "address_lines": address, "pages": pages}
 
 
+def _send_letter():
+    """send-letter.py as a module (its name has a hyphen, so no plain import)."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location("send_letter", os.path.join(here, "send-letter.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main():
     p = argparse.ArgumentParser(description="Measure a letter PDF against Pingen's layout rules. "
                                             "Never uploads, never posts.")
@@ -289,11 +349,11 @@ def main():
         print(f"NOT CHECKED: {exc}", file=sys.stderr)
         sys.exit(3)
     if args.address:
-        want = [" ".join(x.split()).upper() for x in args.address.split("|") if x.strip()]
-        got = [x.upper() for x in result["address_lines"]]
-        if want != got:
-            result["problems"].append(f"the window holds {result['address_lines']}, "
-                                      f"not the expected {args.address.split('|')}")
+        # The SAME compare `prepare` makes (send-letter.py layout_preflight,
+        # which uses its address_mismatch), so this check and prepare can
+        # never give two answers about one PDF.
+        declared = [x for x in args.address.split("|") if x.strip()]
+        result["problems"] = _send_letter().layout_preflight(args.pdf, declared)
     print(json.dumps(result, indent=2))
     sys.exit(2 if result["problems"] else 0)
 

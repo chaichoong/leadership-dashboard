@@ -194,3 +194,57 @@ describe('make-letter.js refuses what cannot fit, and writes nothing', () => {
     expect(existsSync(out)).toBe(false);
   }, 60000);
 });
+
+// ─── Follow-ups from the attack on PR 1077 ─────────────────────────────────
+function cli(spec, out) {
+  return spawnSync('node', [GEN, '--spec', '-', '--out', out],
+    { input: JSON.stringify(spec), encoding: 'utf8', env: { ...process.env, NODE_PATH: join(ROOT, 'node_modules') } });
+}
+
+describe('make-letter.js address text', () => {
+  // S1: Pingen refuses blank lines in an address. They are dropped before
+  // layout, the caller is told, and the counts apply to what is left.
+  it('drops blank and whitespace-only address lines, says so, and reports the address it laid out', () => {
+    const out = join(tmpdir(), `letter-blank-${process.pid}.pdf`);
+    rmSync(out, { force: true });
+    const r = cli({ to: ['Accounts Team', '', 'Example Lending Limited', '   ', 'Sampletown', 'ZZ1 1ZZ'], body: ['x'] }, out);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/dropped 2 blank address line\(s\)/);
+    expect(JSON.parse(r.stdout).to).toEqual(['Accounts Team', 'Example Lending Limited', 'Sampletown', 'ZZ1 1ZZ']);
+    rmSync(out, { force: true });
+  }, 60000);
+
+  it('counts only real lines: two lines padded with blanks are still refused', () => {
+    const r = spawnSync('node', ['-e', `
+      const m = require(${JSON.stringify(GEN)});
+      try { m.validate({ to: ['Accounts Team', '', ' ', 'ZZ1 1ZZ'], body: ['x'] }); console.log('ACCEPTED'); }
+      catch (e) { console.log(e.message); }
+    `], { encoding: 'utf8' });
+    expect(r.stdout).toMatch(/at least 3 non-empty address lines/);
+  });
+
+  // S2: the builder and the pre-flight agree on characters. A character the
+  // letter's font cannot draw printed as fallback shapes that the pre-flight
+  // refused; the builder now refuses it first, by name, and writes nothing.
+  it('refuses an address line its font cannot draw, naming the line and the character, and leaves no file', () => {
+    const out = join(tmpdir(), `letter-nonlatin-${process.pid}.pdf`);
+    rmSync(out, { force: true });
+    const r = cli({ to: ['Accounts Team', '山田 太郎', 'Sampletown', 'ZZ1 1ZZ'], body: ['x'] }, out);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/address line 2 \(".*"\) holds "山" \(U\+5C71\)/);
+    expect(existsSync(out)).toBe(false);
+  }, 60000);
+
+  it('control: accented Latin (é, ë) builds and passes the pre-flight with the same address', () => {
+    const out = join(tmpdir(), `letter-accents-${process.pid}.pdf`);
+    rmSync(out, { force: true });
+    const to = ['Mme Zoë Brontë', 'Café Street', 'Sampletown', 'ZZ1 1ZZ'];
+    const r = cli({ to, body: ['x'] }, out);
+    expect(r.status, r.stderr).toBe(0);
+    const pf = spawnSync('python3', [resolve(ROOT, 'scripts/letter_preflight.py'), 'check', out,
+      '--address', to.join('|')], { encoding: 'utf8' });
+    expect(pf.status, pf.stdout + pf.stderr).toBe(0);
+    expect(JSON.parse(pf.stdout).address_lines).toEqual(to);
+    rmSync(out, { force: true });
+  }, 60000);
+});

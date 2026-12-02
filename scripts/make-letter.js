@@ -156,8 +156,39 @@ function loadLetterheads() {
 
 // Validation is strict because the output gets printed and posted at about
 // £2.50 a go, and a letter with a two-line address is a letter that comes back.
+// Characters the letter's font (Helvetica, as Chromium embeds it on this Mac)
+// draws itself: Basic Latin, Latin-1 and Latin Extended-A, plus common
+// typographic punctuation. Measured 2 Dec 2026 by printing every character
+// from U+0020 to U+024F through this template and reading the fonts back out
+// of the PDF: all of U+0020-U+017F and the punctuation below printed in
+// Helvetica; parts of U+0180-U+024F fell back to Arial, and CJK fell back to
+// Type3 glyph drawings, which the pre-flight then (rightly) refuses as shapes
+// in the address window. So the builder refuses them first, by name.
+const ADDRESS_PUNCTUATION = '–—‘’‚“”„†‡•…‰‹›€™';
+function undrawable(line) {
+  for (const ch of String(line)) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0x17f)) continue;
+    if (ADDRESS_PUNCTUATION.includes(ch)) continue;
+    return ch;
+  }
+  return null;
+}
+
 function validate(spec) {
   if (!spec || typeof spec !== 'object') die('spec must be an object');
+  // BLANK LINES GO FIRST (attack on PR 1077, 2 Dec 2026). Pingen refuses an
+  // address with a blank line in it, and the declared address on the card is
+  // compared line by line, so a blank or whitespace-only `to` line is dropped
+  // before anything is counted or laid out, and the caller is told.
+  if (Array.isArray(spec.to)) {
+    const kept = spec.to.filter((l) => String(l == null ? '' : l).trim());
+    if (kept.length !== spec.to.length) {
+      console.error(`make-letter: dropped ${spec.to.length - kept.length} blank address line(s) ` +
+                    'from `to`; Pingen refuses blank lines in an address.');
+      spec.to = kept;
+    }
+  }
   const to = spec.to;
   if (!Array.isArray(to) || to.filter((l) => String(l || '').trim()).length < 3) {
     die('`to` needs at least 3 non-empty address lines (name, street or office, postcode). ' +
@@ -184,6 +215,16 @@ function validate(spec) {
           'write the town and the postcode on two lines.');
     }
   }
+  to.forEach((l, i) => {
+    const ch = undrawable(l);
+    if (ch) {
+      const cp = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      die(`address line ${i + 1} ("${String(l).trim()}") holds "${ch}" (U+${cp}), which the ` +
+          "letter's font cannot draw. Chromium would print it in a fallback font or as shapes, " +
+          'and the pre-flight would refuse the letter. Write the address in Latin characters ' +
+          'as Royal Mail expects. Nothing was written.');
+    }
+  });
   const nonEmpty = to.filter((l) => String(l || '').trim()).length;
   if (!addressFit(nonEmpty)) {
     die(`\`to\` has ${nonEmpty} lines, and Pingen's address window is 25.5mm tall: more than six ` +
@@ -394,7 +435,8 @@ async function render(html, outPath, expectedLines) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     // printBackground off: this is a letter, not a web page.
     // preferCSSPageSize: the @page rule carries the margins Pingen needs and
-    // the exact 210 x 297mm sheet. format 'A4' printed 210.2 x 297.3mm.
+    // the 210 x 297mm sheet. Chromium prints it as 209.89 x 297.01mm (whole
+    // points): A4 within tolerance, as format 'A4' (210.2 x 297.3mm) was too.
     const footer = await page.evaluate(() => {
       const el = document.querySelector('.foot');
       return el ? el.innerHTML : '';   // already escaped by buildHtml

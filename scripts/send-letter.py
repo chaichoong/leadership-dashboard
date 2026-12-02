@@ -718,7 +718,7 @@ def layout_preflight(real, declared):
         problems.append("the address window on page 1 does not hold the address the task "
                         "declared, so Pingen would read a different one:\n" + mismatch)
     for w in result["warnings"]:
-        print(f"  layout note: {w}")
+        print(f"  layout note: {w}", file=sys.stderr)
     return problems
 
 
