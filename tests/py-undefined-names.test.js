@@ -51,6 +51,9 @@ const ESTATE_SCRIPTS = [
   'scripts/adobe_sign_link.py',
   'scripts/calendar-write.py',
   'scripts/send-email.py',
+  // 2 Dec 2026: Pingen layout pre-flight, run by send-letter.py prepare before any upload
+  'scripts/letter_preflight.py',
+  'scripts/send-letter.py',
   'scripts/rent_plans.py',
   'scripts/rent_cap.py',
   'scripts/text_check.py',

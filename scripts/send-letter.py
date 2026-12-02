@@ -95,6 +95,7 @@ from datetime import datetime, timezone
 # action could not be carried out.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from approval_evidence import approval_evidence_problem  # noqa: E402
+from letter_preflight import check_pdf, PreflightUnavailable  # noqa: E402
 from adobe_audit import audit_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
     EmailFormatError,
@@ -300,13 +301,13 @@ def normalise_address(value):
     return out
 
 
-def address_mismatch(declared, parsed):
+def address_mismatch(declared, parsed, label="PINGEN READ FROM THE PDF"):
     """Empty string when the two agree, otherwise a printable explanation."""
     a, b = normalise_address(declared), normalise_address(parsed)
     if a == b:
         return ""
     width = max([len(x) for x in a] + [len(x) for x in b] + [8])
-    rows = ["         %-*s | %s" % (width, "DECLARED", "PINGEN READ FROM THE PDF"),
+    rows = ["         %-*s | %s" % (width, "DECLARED", label),
             "         %-*s-+-%s" % (width, "-" * width, "-" * 24)]
     for i in range(max(len(a), len(b))):
         left = a[i] if i < len(a) else ""
@@ -694,9 +695,54 @@ def cmd_preview(args):
     print("\nPreview only. Nothing uploaded, nothing posted.")
 
 
+def layout_preflight(real, declared):
+    """The faults in `real` that Pingen would grade action_required, measured
+    on this machine before anything is uploaded. Empty list = none found.
+
+    WHY (2 Dec 2026, findings 20261106-agent-dispatch-1226 and
+    20261124-agent-dispatch-1438): three approved letters were uploaded,
+    graded action_required and stopped, and the agent then had to guess what
+    to move. Every rule Pingen grades by is published and measurable, so this
+    names the page, the line and the millimetres first. It only ever ADDS a
+    refusal: a letter that passes here still has to read correctly and grade
+    "valid" at Pingen below. A PDF that cannot be measured is refused, never
+    waved through: "could not tell" never uploads."""
+    try:
+        result = check_pdf(real)
+    except PreflightUnavailable as exc:
+        return [f"NOT CHECKED: {exc}"]
+    problems = list(result["problems"])
+    found = result["address_lines"]
+    mismatch = address_mismatch(declared, found, "FOUND IN THE PDF'S ADDRESS WINDOW")
+    if mismatch:
+        problems.append("the address window on page 1 does not hold the address the task "
+                        "declared, so Pingen would read a different one:\n" + mismatch)
+    for w in result["warnings"]:
+        print(f"  layout note: {w}")
+    return problems
+
+
 def cmd_prepare(args):
     letter = load_approved(args.task, require_approval=False)
     real, size = load_document(letter["document"], args.task)
+
+    # Measure the layout BEFORE Pingen is called: a fault found here costs no
+    # upload and says exactly what to move.
+    problems = layout_preflight(real, letter["address"])
+    if problems:
+        print(f"LAYOUT PRE-FLIGHT FAILED for {os.path.basename(real)}. Nothing was uploaded "
+              "and nothing was posted.\n")
+        for p in problems:
+            print("  - " + p.replace("\n", "\n    "))
+        print("\n         Pingen's rules (help.pingen.com, Layout requirements): A4 portrait;\n"
+              "         the address fully inside 22-107.5mm across, 60-85.5mm down on page 1,\n"
+              "         with nothing else in 20-109.5mm across, 40-87.5mm down; nothing within\n"
+              "         5mm of any edge or in the 15mm bottom-left corner of any page; fonts\n"
+              "         embedded. A letter made with scripts/make-letter.js meets all of these.\n"
+              "         Rebuild it, then run prepare again. If the words change, the letter\n"
+              "         goes back to Kevin for approval before it can be sent.")
+        sys.exit(2)
+
     token, org = pingen_token(), org_id()
 
     # Hash the exact bytes uploaded, so send can prove the letter Pingen holds
@@ -752,10 +798,11 @@ def cmd_prepare(args):
     if attrs.get("status") != PINGEN_OK_STATUS:
         print(f"\nPINGEN REJECTED THE LAYOUT — status {attrs.get('status')!r}, "
               f"not {PINGEN_OK_STATUS!r}.")
-        print("         The address text read correctly, so this is placement,\n"
-              "         not wording: the block sits outside the envelope\n"
-              "         window. Move it to 64mm from the top, 25mm from the\n"
-              "         left, then run prepare again.")
+        print("         The address text read correctly and the layout pre-flight\n"
+              "         found none of Pingen's published faults, so Pingen has a\n"
+              "         reason this machine cannot measure. Open the letter in\n"
+              "         Pingen to read it; report it as a finding rather than\n"
+              "         guessing a new position.")
         sys.exit(2)
     print("\nAddress check PASSED. Pingen read exactly the address the task "
           "declared, and grades the letter 'valid'.")
