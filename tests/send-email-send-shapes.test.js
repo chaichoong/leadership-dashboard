@@ -1,0 +1,410 @@
+// Four approved jobs that the send path had no route for (findings 20261129-agent-dispatch-1494,
+// 20261202-agent-dispatch-1530, 20261202-agent-dispatch-1535, 20261008-agent-dispatch-801). Every
+// fixture is shaped from the real card, with every name, address, date and amount invented.
+//
+// The send rules are NOT loosened: approval_evidence, who may send and which mailbox writes to whom
+// are untouched. Each new acceptance below sits beside the refusals it must keep.
+//
+// These drive the REAL functions of scripts/send-email.py (cmd_send, send_each, load_approved,
+// cmd_team_question) with the Gmail worker and Airtable replaced and the ledgers pointed at a temp
+// folder, so what is tested is what sends.
+import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = JSON.stringify(process.env.SEND_EMAIL_UNDER_TEST || path.join(root, 'scripts/send-email.py'));
+
+// One harness for every case: the real module, a fake task, a temp ledger, a fake worker.
+function harness(opts, body) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'send-shapes-'));
+  const ledger = path.join(dir, 'sent-email.jsonl');
+  if (opts.ledgerRows) fs.writeFileSync(ledger, opts.ledgerRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys, argparse, io, contextlib
+sys.argv = ["send-email.py"]
+spec = importlib.util.spec_from_file_location("se", ${SCRIPT})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+a = json.loads(sys.stdin.read())
+m.SENT_LEDGER = a["ledger"]; m.STATE_DIR = a["dir"]; m.MAILOUT_PAUSE_SECONDS = 0
+calls, patches = [], []
+F = {m.AF[k]: v for k, v in a["fields"].items()}
+m.get_task = lambda tid: {"id": tid, "createdTime": a.get("created", "2026-03-01T09:00:00.000Z"), "fields": F}
+m.card_changed_since_approval = lambda tid: a.get("cardChanged", False)
+m.rent_landed_refusal = lambda *x, **y: ""
+m.note_tenancies = lambda *x, **y: ([], "")
+def fake_worker(url, payload=None):
+    calls.append(payload)
+    if payload and payload.get("to") in a.get("failOn", []):
+        sys.exit(a.get("failWith", "ERROR: worker 500: boom"))
+    return {"id": "msg-%d" % len(calls), "threadId": "thr-%d" % len(calls)}
+m.worker_call = fake_worker
+m.api = lambda method, url, payload=None: patches.append(payload) or {}
+res = {"calls": calls, "patches": patches}
+buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(buf):
+${body}
+    res["exit"] = 0
+except SystemExit as e:
+    res["exit"] = e.code if isinstance(e.code, int) else 1
+    res["message"] = str(e)
+res["stdout"] = buf.getvalue()
+rows = []
+try:
+    rows = [json.loads(l) for l in open(a["ledger"]) if l.strip()]
+except FileNotFoundError:
+    pass
+res["ledger"] = rows
+print("RESULT " + json.dumps(res))
+`], { input: JSON.stringify({ ledger, dir, ...opts }), encoding: 'utf8' });
+  const line = out.split('\n').find((l) => l.startsWith('RESULT '));
+  return JSON.parse(line.slice(7));
+}
+
+const send = (opts) => harness(opts,
+  '        m.cmd_send(argparse.Namespace(task="recSHAPE0000000001", dry_run=a.get("dryRun", False), rule=None))');
+
+// ─── 1. A SPEND LINE DIRECTLY ABOVE THE CLOSING LINE (finding 1494) ─────────────────────────────
+// The real card: a tier-1 banner, a TRACK RECORD above the headers, TO, CC, FROM, then the email,
+// the sign-off, a blank line, the SPEND line, a blank line, the closing line. On 29 Nov the agent ran
+// on a checkout taken before PR 987 (the SPEND repair) and was refused; on origin/main this card
+// sends. Pinned so the exact shape cannot regress.
+const TIER1 = ':rotating_light: TIER 1. This touches your private legal and financial matter. An AI agent '
+  + 'prepared it. Nothing has been sent, filed, paid or changed anywhere. Read it before you approve.';
+const SPEND_CARD = [
+  TIER1, '',
+  'TRACK RECORD:',
+  '- 03 Mar 2026 10:00: price asked for.',
+  '',
+  'TO: bookings@example-cover.co.uk',
+  'CC: office@example-cover.co.uk',
+  'FROM: info@agilelets.co.uk',
+  'SUBJECT: Cover for 14 Example Road, Testtown',
+  '---',
+  'Hello,',
+  '',
+  'We would like to go ahead with the cover you quoted for 14 Example Road.',
+  '',
+  'Please send the documents to this address.',
+  '',
+  'Kind regards',
+  'Agile Lets',
+  '',
+  'SPEND: £123.45 (one-off)',
+  '',
+  '**Carrying this out will involve:** the email above goes to the insurer from the Agile Lets inbox.',
+].join('\n');
+const card = (output, extra = {}) => ({
+  name: 'COMPLIANCE: cover for 14 Example Road',
+  approvalOutcome: { name: 'Approved as-is' },
+  taskType: { name: 'Correspondence' },
+  agentOutput: output,
+  sentForApprovalBy: ['recAGENT000000001'],
+  approvedAt: '2026-03-02T09:00:00.000Z',
+  ...extra,
+});
+
+describe('finding 1494: an approved card whose SPEND line sits above the closing line', () => {
+  it('sends, with the SPEND line out of the body and the closing line gone', () => {
+    const r = send({ fields: card(SPEND_CARD) });
+    expect(r.exit).toBe(0);
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].text).not.toMatch(/SPEND|Carrying this out|TIER 1|TRACK RECORD/i);
+    expect(r.calls[0].text).toMatch(/Kind regards\nAgile Lets$/);
+    expect(r.calls[0].cc).toBe('office@example-cover.co.uk');
+    expect(JSON.stringify(r.patches)).toMatch(/SPEND DECLARATION KEPT OUT OF THE EMAIL/);
+  });
+
+  it('keeps its refusals: no approval evidence, still refused', () => {
+    const r = send({ fields: card(SPEND_CARD, { approvedAt: undefined }) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('keeps its refusals: the SPEND line inside a sentence the recipient reads', () => {
+    const inline = SPEND_CARD.replace('Please send the documents to this address.',
+      'SPEND: £123.45 is fine. Please send the documents to this address.');
+    const r = send({ fields: card(inline) });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/a SPEND line sits inside the email/);
+    expect(r.calls).toHaveLength(0);
+  });
+});
+
+// ─── 2. A REMINDER ON A MAIL-OUT (finding 1530) ──────────────────────────────────────────────────
+// The real task: one TO-EACH card went to three firms (the ledger rows straddle a minute, carry no
+// bodyHash and no round), and on a later day Kevin approved a reminder card with a NEW subject and
+// new words on the same task. send_each saw every address as done and refused for ever.
+const FIRMS = ['quotes@firm-one.example', 'office@firm-two.example', 'hello@firm-three.example'];
+const FIRST_SUBJECT = 'Quote request: gas safety certificate, 14 Example Road, Testtown';
+// The real rows straddle a minute: two firms at 18:59, the third at 19:00.
+const TIMES = [['18:59:56', '18:59:57'], ['18:59:58', '18:59:59'], ['19:00:01', '19:00:02']];
+const FIRST_ROUND = FIRMS.flatMap((f, i) => [
+  { task: 'recSHAPE0000000001', ts: `2026-03-01T${TIMES[i][0]}.000Z`, event: 'intent', recipient: f, subject: FIRST_SUBJECT },
+  { task: 'recSHAPE0000000001', ts: `2026-03-01T${TIMES[i][1]}.000Z`, event: 'sent', recipient: f, subject: FIRST_SUBJECT, from: 'info@agilelets.co.uk' },
+]);
+const REMINDER = [
+  'TRACK RECORD:',
+  '- 01 Mar 2026 19:00: price requests sent, one email to each of three firms.',
+  '',
+  'FROM: info@agilelets.co.uk',
+  `TO-EACH: ${FIRMS.join(', ')}`,
+  'SUBJECT: Quote request reminder: gas safety certificate, 14 Example Road, Testtown',
+  '---',
+  'Hello,',
+  '',
+  'We asked on 1 March for a price for a gas safety check at 14 Example Road, Testtown, and have not had a reply.',
+  '',
+  'Please let us know your price and your first available dates.',
+  '',
+  'Thanks',
+  '',
+  'Agile Lets',
+  '',
+  '**Carrying this out will involve:** a short reminder goes to the three firms, each sent on its own.',
+].join('\n');
+const mailCard = (output, extra = {}) => ({
+  name: 'COMPLIANCE: gas safety quote request - three firms - 14 Example Road',
+  approvalOutcome: { name: 'Approved as-is' },
+  taskType: { name: 'Correspondence' },
+  agentOutput: output,
+  sentForApprovalBy: ['recAGENT000000001'],
+  approvedAt: '2026-03-09T08:48:37.767Z',
+  ...extra,
+});
+
+describe('finding 1530: a reminder Kevin approved on a mail-out that already went', () => {
+  it('goes to each firm once, with the approved words, and the ledger records the round', () => {
+    const r = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND });
+    expect(r.exit).toBe(0);
+    expect(r.calls.map((c) => c.to)).toEqual(FIRMS);
+    for (const c of r.calls) {
+      expect(c.subject).toMatch(/^Quote request reminder:/);
+      expect(c.text).toMatch(/have not had a reply/);
+      expect(c.text).not.toMatch(/TRACK RECORD|Carrying this out/);
+      expect(c.from).toBe('info@agilelets.co.uk');
+    }
+    const sent = r.ledger.filter((x) => x.event === 'sent' && x.round === '2026-03-09T08:48:37.767Z');
+    expect(sent).toHaveLength(3);
+    expect(sent.every((x) => /^[0-9a-f]{16}$/.test(x.bodyHash))).toBe(true);
+    expect(JSON.stringify(r.patches)).toMatch(/second email/);
+  });
+
+  it('the dry run names who gets the second email and sends nothing', () => {
+    const r = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND, dryRun: true });
+    expect(r.exit).toBe(0);
+    expect(r.calls).toHaveLength(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.wouldSendTo).toEqual(FIRMS);
+    expect(out.secondEmailTo).toEqual(FIRMS);
+    expect(out.wouldSend).toBe(true);
+  });
+
+  it('never twice: a rerun after the reminder went sends nothing', () => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND });
+    const again = send({ fields: mailCard(REMINDER), ledgerRows: first.ledger });
+    expect(again.exit).not.toBe(0);
+    expect(again.calls).toHaveLength(0);
+  });
+
+  it('a reminder run that stopped half way resumes for the rest only', () => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND,
+      failOn: [FIRMS[1]], failWith: 'ERROR: the worker rejected the key in x' });
+    expect(first.calls.map((c) => c.to)).toEqual([FIRMS[0], FIRMS[1]]);
+    const second = send({ fields: mailCard(REMINDER), ledgerRows: first.ledger });
+    expect(second.exit).toBe(0);
+    expect(second.calls.map((c) => c.to)).toEqual([FIRMS[1], FIRMS[2]]);
+  });
+
+  it('an address cut off mid-send in the reminder round is never sent again', () => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND, failOn: [FIRMS[0]] });
+    expect(first.ledger.find((x) => x.recipient === FIRMS[0] && x.event === 'uncertain')).toBeTruthy();
+    const second = send({ fields: mailCard(REMINDER), ledgerRows: first.ledger });
+    expect(second.calls.map((c) => c.to)).toEqual([FIRMS[1], FIRMS[2]]);
+  });
+
+  it('a re-approval of the same reminder does not send it a third time (the body is recorded)', () => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND });
+    const again = send({ fields: mailCard(REMINDER, { approvedAt: '2099-01-01T00:00:00.000Z' }), ledgerRows: first.ledger });
+    expect(again.exit).not.toBe(0);
+    expect(again.calls).toHaveLength(0);
+    expect(again.message).toMatch(/this exact email already went/);
+  });
+
+  it('keeps the single-send rule: nothing approved since the first round, nothing goes', () => {
+    const r = send({ fields: mailCard(REMINDER, { approvedAt: '2026-03-01T12:00:00.000Z' }), ledgerRows: FIRST_ROUND });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/already went to all 3/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('keeps the single-send rule: the same subject again with no FOLLOW-UP TO line is refused', () => {
+    const same = REMINDER.replace(/SUBJECT: [^\n]+/, `SUBJECT: Re: ${FIRST_SUBJECT}`);
+    const r = send({ fields: mailCard(same), ledgerRows: FIRST_ROUND });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/already went at/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a FOLLOW-UP TO line naming each firm\'s newest send lets the same subject go', () => {
+    // Two firms were sent at 18:59 and one at 19:00: one line cannot name both minutes, so the
+    // single-recipient rule refuses the third firm and the run stops before anyone is emailed.
+    const same = REMINDER.replace(/SUBJECT: [^\n]+/, `SUBJECT: Re: ${FIRST_SUBJECT}`);
+    const declared = 'FOLLOW-UP TO: 2026-03-01T18:59Z\n' + same;
+    const r = send({ fields: mailCard(declared), ledgerRows: FIRST_ROUND });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/newest send on this task to these people went at 2026-03-01T19:00Z/);
+    // Within one minute, the line covers all three.
+    const oneMinute = FIRST_ROUND.map((x) => ({ ...x, ts: x.ts.replace(/T19:00:0\d/, 'T18:59:59') }));
+    const ok = send({ fields: mailCard(declared), ledgerRows: oneMinute });
+    expect(ok.exit).toBe(0);
+    expect(ok.calls.map((c) => c.to)).toEqual(FIRMS);
+  });
+
+  it('a FOLLOW-UP TO line on a card changed after Kevin approved it is refused', () => {
+    const declared = 'FOLLOW-UP TO: 2026-03-01T19:00Z\n' + REMINDER;
+    const r = send({ fields: mailCard(declared), ledgerRows: FIRST_ROUND, cardChanged: true });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a second email on a card whose text changed after approval is refused, even with a new subject', () => {
+    const r = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND, cardChanged: true });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/changed after Kevin approved/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a FOLLOW-UP TO line on a mail-out that never went is refused: it is not a follow-up', () => {
+    const declared = 'FOLLOW-UP TO: 2026-03-01T19:00Z\n' + REMINDER;
+    const r = send({ fields: mailCard(declared) });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/not a follow-up/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('keeps the approval gate: no approval evidence, nothing goes', () => {
+    const r = send({ fields: mailCard(REMINDER, { sentForApprovalBy: undefined }), ledgerRows: FIRST_ROUND });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/never went through the approval gate/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a first mail-out with no earlier send behaves exactly as before', () => {
+    const fresh = REMINDER.replace(/SUBJECT: [^\n]+/, `SUBJECT: ${FIRST_SUBJECT}`);
+    const r = send({ fields: mailCard(fresh) });
+    expect(r.exit).toBe(0);
+    expect(r.calls.map((c) => c.to)).toEqual(FIRMS);
+  });
+});
+
+// ─── 3. ONE QUESTION TO THE HEAD OF PROPERTY (finding 1535) ──────────────────────────────────────
+// The real card is a Research sourcing card Kevin approved. Its body says, on one line, the question
+// the robot emails the head of property, in quotes, and its closing line says the robot emails him.
+// `roy-note` takes only requests he sent through info@ and `send` takes only Correspondence, so the
+// approved question had no route. `team-question` sends that one quoted line, verbatim, to the
+// roster's head-of-property address and nowhere else. The roster here is invented.
+const HEAD = { email: 'sam.head@example.org', name: 'Sam Example' };
+const QUESTION = 'Before we order the four units for 14 Example Road, please tell us for each size whether it is clear or frosted, and the date you need them on site.';
+const SOURCING = [
+  'CHECKED: handled=no; roy=no; machine=no; open-task=no; trigger=money',
+  '',
+  'Cheapest proven: Example Glass cuts all four units for £210.00.',
+  '',
+  'SOURCING: sealed glass unit | 4 | 14 Example Road, Testtown TT1 1AA',
+  'PICK: 4 units clear toughened | new | £210.00 | https://glass.example/units',
+  'SPEND: £210.00 (one-off)',
+  '',
+  `The question the robot emails Sam from the Agile Lets inbox before it orders: "${QUESTION}"`,
+  '',
+  'KEVIN ONLY: purchase: 1. Open the basket the robot fills. 2. Press Pay.',
+  '',
+  '**Carrying this out will involve:** the robot emails Sam one question on glass type and date, then fills the basket for you to pay.',
+].join('\n');
+const qCard = (output, extra = {}) => ({
+  name: 'SOURCING: four glass units for 14 Example Road',
+  approvalOutcome: { name: 'Approved with minor edits' },
+  taskType: { name: 'Research' },
+  agentOutput: output,
+  sentForApprovalBy: ['recAGENT000000002'],
+  approvedAt: '2026-03-09T09:40:09.808Z',
+  description: 'The head of property asks us to source four sealed glass units.',
+  notes: '',
+  ...extra,
+});
+const ask = (opts) => harness({ created: '2026-03-09T09:09:19.000Z', ...opts }, `
+        ad = m.dispatch_module()
+        ad.ROY_EMAIL = ${JSON.stringify(HEAD.email)}
+        ad.HUMANS = {${JSON.stringify(HEAD.email)}: {"rec": "recHEAD0000000001", "name": ${JSON.stringify(HEAD.name)}}}
+        m.cmd_team_question(argparse.Namespace(task="recSHAPE0000000002", dry_run=a.get("dryRun", False)))`);
+
+describe('finding 1535: one approved question to the head of property', () => {
+  it('sends the quoted question verbatim, from info@, to the roster address only, once', () => {
+    const r = ask({ fields: qCard(SOURCING) });
+    expect(r.exit).toBe(0);
+    expect(r.calls).toHaveLength(1);
+    const c = r.calls[0];
+    expect(c.to).toBe(HEAD.email);
+    expect(c.from).toBe('info@agilelets.co.uk');
+    expect(c.cc).toBeUndefined();
+    expect(c.text.startsWith(QUESTION + '\n')).toBe(true);
+    expect(c.text).toMatch(/Ref: recSHAPE0000000002/);
+    expect(c.text).toMatch(/Agile Lets/);
+    expect(c.text).not.toMatch(/SPEND|KEVIN ONLY|£210|Carrying this out|basket/);
+    expect(r.ledger.filter((x) => x.event === 'sent' && x.kind === 'question')).toHaveLength(1);
+    const twice = ask({ fields: qCard(SOURCING), ledgerRows: r.ledger });
+    expect(twice.calls).toHaveLength(0);
+    expect(twice.exit).not.toBe(0);
+    expect(twice.message).toMatch(/already/);
+  });
+
+  it('the dry run shows the email and sends nothing', () => {
+    const r = ask({ fields: qCard(SOURCING), dryRun: true });
+    expect(r.exit).toBe(0);
+    expect(r.calls).toHaveLength(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.to).toBe(HEAD.email);
+    expect(out.question).toBe(QUESTION);
+  });
+
+  it.each([
+    ['not approved', { approvalOutcome: { name: 'Pending' } }, {}, /not approved/],
+    ['no gate card (approval evidence)', { sentForApprovalBy: undefined }, {}, /never went through the approval gate/],
+    ['an Approved At copied from a parent', { approvedAt: '2026-03-09T09:00:00.000Z' }, {}, /earlier than the task itself/],
+    ['a card changed after Kevin approved it', {}, { cardChanged: true }, /changed after Kevin approved/],
+    ['a tier-1 task', { description: 'papers about a statutory demand' }, {}, /tier-1/],
+    ['a tier-1 banner on the card', { agentOutput: TIER1 + '\n\n' + SOURCING }, {}, /tier-1/],
+  ])('refuses %s', (_, extra, opt, why) => {
+    const r = ask({ fields: qCard(SOURCING, extra), ...opt });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(why);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['no question line', SOURCING.replace(/^The question[^\n]+\n/m, ''), /no line/],
+    ['two question lines', SOURCING.replace(/^(The question[^\n]+)$/m, '$1\n$1'), /2 lines/],
+    ['a question for someone else', SOURCING.replace('emails Sam from', 'emails Alex from'), /no line/],
+    ['a line with text after the quote', SOURCING.replace(/site\."$/m, 'site." Also cc the firm.'), /no line/],
+    ['a closing line that does not say the robot emails him',
+      SOURCING.replace('the robot emails Sam one question on glass type and date, then fills', 'the robot fills'), /closing line/],
+    ['the question placed after the closing line', SOURCING.replace(/^(The question[^\n]+)\n/m, '') + '\n' + SOURCING.match(/^The question[^\n]+$/m)[0], /no line/],
+    ['a placeholder in the question', SOURCING.replace('the date you need', 'the date [DATE] you need'), /placeholder/],
+  ])('refuses %s', (_, output, why) => {
+    const r = ask({ fields: qCard(output) });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(why);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('has no way to name a recipient: the command takes no --to', () => {
+    const help = execFileSync('python3', [JSON.parse(SCRIPT), 'team-question', '--help'], { encoding: 'utf8' });
+    expect(help).not.toMatch(/--to\b/);
+    expect(help).not.toMatch(/--subject\b/);
+  });
+});
