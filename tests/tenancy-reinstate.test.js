@@ -35,11 +35,13 @@ const F = { end: 'fldwHhhKAq4f1nY9e', status: 'fldxU3dPUnbK0SCDq', start: 'fld2r
             unitTenanciesCopy: 'fldmpIYp1cN0eQgWt', unitTenants: 'fldQO09UAFRf07V7q',
             taskName: 'fldgFjGBw6bTKJFCD', output: 'fldzswp8fx6PqpLQ5', outcome: 'fldrHBSr6qoUfaKuZ',
             sentFor: 'fld30Yw8SWYVp049g', approvedAt: 'fldr4Mvf2RzKvhZhi', taskTenancies: 'fldmne4RYJU22ICub',
-            txTenancy: 'fldPmAMmxwqs4SdPa', txDate: 'fldoyQ6Rr9cHp3bgQ' };
+            txTenancy: 'fldPmAMmxwqs4SdPa', txDate: 'fldoyQ6Rr9cHp3bgQ', taskStatus: 'fldx4qCw17UfrKpaN',
+            taskNotes: 'fldR7apBzSp3oxFxz', legacyStart: 'fldR2a1ih3MB9cuAc', legacyEnd: 'fldliClwlyIDdoraL' };
 
 const TEN = 'recTENANCY0000001';
 const TASK = 'recTASK0000000001';
 const TENANT = 'recTENANT00000001';
+const TENANT_B = 'recTENANT00000002';
 const STRANGER = 'recTENANT00000099';
 const UNIT = 'recUNIT0000000001';
 const UNIT2 = 'recUNIT0000000002';
@@ -56,7 +58,7 @@ Task cancelled: RENT LATE: ${UNIT_NAME}, rent due 15 Jan (reminder) (${OLDTASK})
 ${UNIT_NAME}: Void.
 A Tenant: Former, unlinked from the unit.
 End date ${END}, payment status cleared (was In Payment).`;
-const VALUE = `unit ${UNIT} (${UNIT_NAME}), In Payment, move-out ${END} undone`;
+const VALUE = `unit ${UNIT} (${UNIT_NAME}), In Payment, move-out ${END} undone, tenants ${TENANT}`;
 const LINE = `RECORD CHANGE: ${TEN} Reinstate = ${VALUE}`;
 const EVIDENCE = 'the tenant answered the door on 20 January and still has the keys';
 
@@ -74,7 +76,7 @@ function fresh(o = {}) {
       [TEN]: { [F.end]: END, [F.start]: '2025-01-15', [F.ref]: 'REF/MINE', [F.customers]: [TENANT], [F.unit]: [UNIT], ...o.tenancy },
       ...(o.others || {}),
     },
-    [T.tasks]: { [TASK]: task },
+    [T.tasks]: { [TASK]: task, ...(o.rentTasks || {}) },
     [T.tenants]: {
       [TENANT]: { [F.tenantName]: 'A Tenant', [F.tenantStatus]: 'Former', [F.tenantTenancies]: [TEN], ...o.tenant },
       ...(o.tenants || {}),
@@ -83,14 +85,14 @@ function fresh(o = {}) {
       [UNIT]: { [F.unitName]: UNIT_NAME, [F.unitStatus]: 'Void', [F.unitTenancies]: [TEN], [F.unitTenanciesCopy]: [],
                 ...o.unit },
     },
-    [T.legacy]: Object.fromEntries((o.legacy || []).map(i => [i, {}])),
+    [T.legacy]: Object.fromEntries((o.legacy || []).map(i => (typeof i === 'string' ? [i, {}] : [i.id, i.fields]))),
     [T.tx]: o.tx || {},
   };
   for (const t of Object.values(tables)) for (const r of Object.values(t)) {
     for (const k of Object.keys(r)) if (r[k] === null || r[k] === undefined) delete r[k];
   }
   return { tables, comments: o.comments || [{ id: 'comMOVE', text: PAGE, createdTime: MOVED_AT }],
-           noRecords: o.noRecords || null, failRead: o.failRead || null, noComments: !!o.noComments,
+           noRecords: o.noRecords || null, nonJson: o.nonJson || null, failRead: o.failRead || null, noComments: !!o.noComments,
            failAt: o.failAt || null, taskCreated: o.taskCreated || '2026-01-20T08:00:00.000Z', errorAt: o.errorAt || null, pageSize: o.pageSize || 100,
            writes: [], posted: [], reads: [] };
 }
@@ -130,6 +132,13 @@ function handle(req, res) {
     world.reads.push({ table, formula });
     if (world.failRead === table) return send(res, 503, { error: 'SERVICE_UNAVAILABLE' });
     if (world.noRecords === table) return send(res, 200, { error: 'a reply with no records key' });
+    if (world.nonJson === table) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html>gateway</html>'); }
+    const find = formula.match(/FIND\('([^']+)'/);
+    if (find) {
+      const hits = Object.entries(rows).filter(([, f]) => String(f[F.taskName] || '').startsWith('RENT LATE: ')
+        && String(f[F.taskNotes] || '').includes(find[1])).map(([id, f]) => ({ id, fields: f }));
+      return send(res, 200, { records: hits });
+    }
     const ids = [...formula.matchAll(/RECORD_ID\(\)='(rec\w+)'/g)].map(m => m[1]);
     const wanted = url.searchParams.getAll('fields[]');
     const all = Object.entries(rows).filter(([id]) => formula.startsWith('IS_AFTER') || ids.includes(id))
@@ -171,8 +180,10 @@ const dry = (o) => door(CMD, o);
 const apply = (o) => door([...CMD, '--apply'], o);
 
 // A refusal exits 2, says why, and has written nothing anywhere: no field, no comment, no ledger line.
+const stubLine = () => `STUB BASE IN USE: http://127.0.0.1:${port}\n`;
 function refused(r, why) {
-  expect(r.stderr).toBe('');
+  expect(r.stderr).toBe(stubLine());
+  expect(r.json.stubBase).toBe(true);
   expect(r.code, r.stdout).toBe(2);
   expect(r.json.refused).toMatch(why);
   expect([...r.writes, ...r.posted, ...r.rows]).toEqual([]);
@@ -190,8 +201,9 @@ function live(r) {
 describe('tenancy-record.py reinstate: the gap (finding 1388)', () => {
   it('puts a moved-out tenancy back as live on an approved card, in reverse order, each write read back', async () => {
     const r = await apply();
-    expect(r.stderr).toBe('');
+    expect(r.stderr).toBe(stubLine());
     expect(r.code, r.stdout).toBe(0);
+    expect(r.json.stubBase).toBe(true);
     expect(r.writes).toEqual([
       { table: T.units, rec: UNIT, fields: { [F.unitStatus]: 'Occupied' } },
       { table: T.tenants, rec: TENANT, fields: { [F.tenantStatus]: 'Active', [F.tenantUnit]: [UNIT] } },
@@ -349,7 +361,8 @@ describe('tenancy-record.py reinstate: a blank read is a STOP', () => {
   it('a failed read refuses, and a record that is not in its own table refuses', async () => {
     refused(await apply({ failRead: T.units }), /the read of rental unit .* failed/);
     refused(await apply({ tenancy: { [F.unit]: [UNIT2] } }), /is not in the Rental Units table/);
-    refused(await apply({ tenancy: { [F.customers]: [STRANGER] } }), /is not in the Tenants table/);
+    refused(await apply({ tenancy: { [F.customers]: [STRANGER] }, task: { [F.output]: LINE.replace(TENANT, STRANGER) } }),
+            /is not in the Tenants table/);
   });
 
   it('comments that come back without a comments list refuse', async () => {
@@ -429,5 +442,150 @@ describe('tenancy-record.py move-out after a reinstatement', () => {
 
   it('the control: with no reinstatement, a second move-out is still refused', async () => {
     refused(await moveOut('2026-01-25T10:00:00.000Z', [ROW]), /was moved out already/);
+  });
+});
+
+describe('review of PR 1072: the card names the people (M1)', () => {
+  // A joint tenancy. B was ALREADY Former before the move-out and only lost the unit, but the page wrote the same
+  // words it writes for a tenant it marked Former. Only the ids on Kevin's card are put back.
+  const joint = (o = {}) => ({
+    tenancy: { [F.customers]: [TENANT, TENANT_B] },
+    tenants: { [TENANT_B]: { [F.tenantName]: 'B Tenant', [F.tenantStatus]: 'Former', [F.tenantTenancies]: [TEN] } },
+    comments: [{ id: 'm', text: PAGE.replace('A Tenant: Former, unlinked from the unit.',
+                 'A Tenant: Former, unlinked from the unit.\nB Tenant: Former, unlinked from the unit.'), createdTime: MOVED_AT }],
+    ...o,
+  });
+
+  it('puts back only the tenant the card names; the other stays Former and off the unit', async () => {
+    const r = await apply(joint());
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.tables[T.tenants][TENANT][F.tenantStatus]).toBe('Active');
+    expect(r.tables[T.tenants][TENANT_B][F.tenantStatus]).toBe('Former');
+    expect(r.tables[T.tenants][TENANT_B][F.tenantUnit]).toBeUndefined();
+    expect(r.writes.filter(w => w.rec === TENANT_B)).toEqual([]);
+  });
+
+  it('a dry run with no names on the card says the card must name them; --apply refuses', async () => {
+    const card = { task: { [F.output]: `RECORD CHANGE: ${TEN} Reinstate = unit ${UNIT} (${UNIT_NAME}), In Payment, move-out ${END} undone` } };
+    const d = await dry(joint(card));
+    expect(d.json.needsNames).toMatch(/card must name only the tenant ids/);
+    expect(d.json.cardLine).toBe(`${LINE.replace(TENANT, `${TENANT} ${TENANT_B}`)}`);
+    // A card with no tenant ids can never match the line, which always names them.
+    refused(await apply(joint(card)), /has no line 'RECORD CHANGE/);
+  });
+
+  it('refuses a card naming a tenant not on the tenancy, or one the move-out did not change', async () => {
+    refused(await apply(joint({ task: { [F.output]: LINE.replace(TENANT, `${TENANT} recTENANT00000077`) } })), /not on tenancy/);
+    const unchanged = joint({ comments: [{ id: 'm', text: PAGE.replace('A Tenant: Former, unlinked from the unit.',
+      'A Tenant: Former, unlinked from the unit.\nB Tenant: no change needed.'), createdTime: MOVED_AT }],
+      task: { [F.output]: LINE.replace(TENANT, `${TENANT} ${TENANT_B}`) } });
+    refused(await apply(unchanged), /did not change them/);
+  });
+
+  it('the card names fewer tenants than the move-out door changed: refused, the people must match', async () => {
+    const row = { kind: 'move-out', tenancy: TEN, end: END, at: '2026-01-18T09:00:00+00:00',
+                  tenants: [{ id: TENANT, status: 'Active', unit: [UNIT] }, { id: TENANT_B, status: 'Active', unit: [UNIT] }],
+                  written: [`tenancy ${TEN} End Date ${END}`, `tenant ${TENANT} (A Tenant) Former and off ${UNIT_NAME}`,
+                            `tenant ${TENANT_B} (B Tenant) Former and off ${UNIT_NAME}`, `unit ${UNIT} (${UNIT_NAME}) Void`] };
+    const text = `18 Jan 2026 09:00: moved out 15 Jan 2026. Tenancy ended and its payment status cleared (was In Payment); the rest.`;
+    const o = { tenancy: { [F.customers]: [TENANT, TENANT_B] }, preLedger: [row],
+                tenants: { [TENANT_B]: { [F.tenantName]: 'B Tenant', [F.tenantStatus]: 'Former', [F.tenantTenancies]: [TEN] } },
+                comments: [{ id: 'm', text, createdTime: '2026-01-18T09:00:00.000Z' }] };
+    refused(await apply(o), /Kevin approves the people/);
+    // The control: the card that names both goes through.
+    expect((await apply({ ...o, task: { [F.output]: LINE.replace(TENANT, `${TENANT} ${TENANT_B}`) } })).code).toBe(0);
+  });
+
+  it('on a single tenancy the card must name the same tenant the door would write', async () => {
+    refused(await apply({ task: { [F.output]: `RECORD CHANGE: ${TEN} Reinstate = unit ${UNIT} (${UNIT_NAME}), In Payment, move-out ${END} undone` } }),
+            /has no line 'RECORD CHANGE/);
+  });
+});
+
+describe('review of PR 1072: an old move-out card over a stopped reinstate (M2)', () => {
+  const START = { kind: 'reinstate-start', tenancy: TEN, at: '2026-01-21T12:00:00+00:00' };
+  const stopped = (approvedAt) => ({
+    unit: { [F.unitStatus]: 'Occupied' }, tenant: { [F.tenantStatus]: 'Active', [F.tenantUnit]: [UNIT] },
+    preLedger: [START], taskCreated: '2026-01-10T08:00:00.000Z',
+    task: { [F.output]: `RECORD CHANGE: ${TEN} Move-out = ${END}`, [F.approvedAt]: approvedAt } });
+  const moveOut = (o) => door(['move-out', TEN, '--end', END, '--task', TASK, '--evidence', 'the keys came back on 15 January'], o);
+
+  it('the approval of the move-out being undone never re-voids the unit', async () => {
+    const r = await moveOut(stopped('2026-01-17T10:00:00.000Z'));
+    refused(r, /before tenancy .* was reinstated/);
+    expect(r.tables[T.units][UNIT][F.unitStatus]).toBe('Occupied');
+  });
+
+  it('the control: a fresh move-out approval dated after the reinstate started still goes through', async () => {
+    const r = await door(['move-out', TEN, '--end', END, '--task', TASK, '--evidence', 'the keys came back on 15 January', '--dry-run'],
+                         stopped('2026-01-25T10:00:00.000Z'));
+    expect(r.code, r.stdout).toBe(0);
+  });
+});
+
+describe('review of PR 1072: a room let again in the gap (S1)', () => {
+  it('refuses a tenancy on the unit that started after the move-out, even one that has ended', async () => {
+    refused(await apply({ unit: { [F.unitTenancies]: [TEN, OTHER] },
+                          others: { [OTHER]: { [F.start]: '2026-01-20', [F.end]: '2026-02-10' } } }), /started after the move-out/);
+    refused(await apply({ unit: { [F.unitTenanciesCopy]: [LEGACY] },
+                          legacy: [{ id: LEGACY, fields: { [F.legacyStart]: '2026-01-20', [F.legacyEnd]: '2026-02-10' } }] }),
+            /started after the move-out/);
+  });
+
+  it('refuses a later tenancy on the tenant, even one that has ended', async () => {
+    refused(await apply({ tenant: { [F.tenantTenancies]: [TEN, OTHER] },
+                          others: { [OTHER]: { [F.start]: '2026-01-20', [F.end]: '2026-02-01' } } }), /started after the move-out/);
+  });
+
+  it('refuses an ended tenancy with no start date that ran past the move-out', async () => {
+    refused(await apply({ unit: { [F.unitTenancies]: [TEN, OTHER] }, others: { [OTHER]: { [F.end]: '2026-02-10' } } }),
+            /no start date that ran past the move-out/);
+  });
+
+  it('the control: an older tenancy that ended before the move-out does not stop it', async () => {
+    expect((await apply({ unit: { [F.unitTenancies]: [TEN, OTHER] },
+                          others: { [OTHER]: { [F.start]: '2024-01-01', [F.end]: '2025-01-10' } } })).code).toBe(0);
+  });
+});
+
+describe('review of PR 1072: smaller points', () => {
+  it('S4: a 200 reply that is not JSON refuses with a plain line', async () => {
+    refused(await apply({ nonJson: T.units }), /not JSON/);
+  });
+
+  it('S5: a move-out record naming a status that is not a known choice refuses', async () => {
+    refused(await apply({ comments: [{ id: 'm', text: PAGE.replace('(was In Payment)', '(was Void)'), createdTime: MOVED_AT }],
+                          task: { [F.output]: LINE.replace('In Payment', 'Void') } }), /does not say what the payment status was/);
+  });
+
+  it('S3: only a local stub root is taken; anything else is ignored and said', async () => {
+    const probe = (base) => new Promise(done => execFile('python3', ['-c',
+      `import importlib.util,json\nspec=importlib.util.spec_from_file_location("rc", ${JSON.stringify(resolve(ROOT, 'scripts/rent-check.py'))})\n`
+      + `m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);print(json.dumps([m.API_ROOT, m.STUB]))`],
+      { encoding: 'utf8', env: { ...process.env, AIRTABLE_API_BASE: base } }, (e, so, se) => done({ out: JSON.parse(so.trim()), se })));
+    for (const bad of ['http://example.com', 'https://127.0.0.1:9', 'http://127.0.0.1.evil.test', 'http://localhost@evil.test']) {
+      const r = await probe(bad);
+      expect(r.out, bad).toEqual(['https://api.airtable.com', false]);
+      expect(r.se).toMatch(/AIRTABLE_API_BASE ignored/);
+    }
+    for (const ok of ['http://127.0.0.1:8123', 'http://localhost:8123', 'http://localhost']) {
+      const r = await probe(ok);
+      expect(r.out).toEqual([ok, true]);
+      expect(r.se).toBe(`STUB BASE IN USE: ${ok}\n`);
+    }
+  });
+
+  it('S7: the dry run says what the rent check raises next, read from the rent-late tasks', async () => {
+    const cancelled = { recRENTLATE000001: { [F.taskName]: 'RENT LATE: somewhere, rent due 15 Feb (reminder)',
+      [F.taskStatus]: 'Cancelled', [F.taskNotes]: `RENT CHECK KEY: ${TEN}:2026-02-15:1` },
+      recRENTLATE000002: { [F.taskName]: 'RENT LATE: somewhere, rent due 15 Dec (reminder)', [F.taskStatus]: 'Completed',
+      [F.taskNotes]: `RENT CHECK KEY: ${TEN}:2025-12-15:3` } };
+    const r = await dry({ rentTasks: cancelled });
+    expect(r.json.rentChaseNext).toBe('If rent due 2026-02-15 is still unpaid, the next rent check raises the follow-up '
+      + '(stage 2), because task recRENTLATE000001 (Cancelled) holds the reminder.');
+    expect(r.json.cardText).toBe(`${LINE}\n${r.json.rentChaseNext}`);
+    const none = await dry();
+    expect(none.json.rentChaseNext).toMatch(/^No rent-late task holds a key for rent due on or after 2026-01-15: .* raises the reminder \(stage 1\)\.$/);
+    expect([...r.writes, ...none.writes]).toEqual([]);
   });
 });
