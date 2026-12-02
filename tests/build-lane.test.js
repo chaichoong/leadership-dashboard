@@ -45,7 +45,8 @@ def _dispatch(args):
     return 0, "{}", ""
 bl.read_task = _read
 bl.dispatch_cli = _dispatch
-bl.github_pr = lambda n: PRS[n]
+# GitHub is never reached: a PR the test did not set reads as open and unmerged.
+bl.github_pr = lambda n: PRS.get(int(n)) or {"merged": False, "mergeCommit": "", "url": "", "state": "open"}
 class A:
     def __init__(self, **kw): self.__dict__.update(kw)
 def run(fn, **kw):
@@ -590,6 +591,99 @@ print(json.dumps({"text": run(bl.cmd_next, json=False)["out"]}))`, waiting);
   });
 });
 
+// THE SLOT IS NEVER HELD FOR EVER (2 Dec 2026, the attack on PR 1068). An ANSWER owed blocks every new
+// build, so a build PR the reviewer refused three times, or one closed on GitHub without merging, must
+// leave the slot: the first through the lane's own hand-back door, the second back into the queue. And
+// the slot builds once a day, whichever text asked it to.
+describe('next: a build PR that cannot pass or was closed frees the slot, and one build a day', () => {
+  const pair = [['A', 'b-A'], ['B', 'b-B']].map(([x, id], n) => line({ op: 'add', id, ts: `2026-11-1${n}T00:00:00Z`,
+    routine: 'build-lane', severity: 'high', title: `Approved build (recBuild${x}aaaaaaaa): ${x}`, where: `task ${x}`,
+    touches_code: true, build_task: `recBuild${x}aaaaaaaa` })).join('');
+  const waiting = pair + line({ op: 'close', id: 'b-A', ts: '2026-11-20T08:00:00Z', outcome: 'pending', pr: '1015' });
+
+  it('refused for rounds: --apply closes it CANNOT BUILD AS APPROVED with what was sent back, and the next build is taken', () => {
+    const r = lane(`
+import os
+json.dump({"records": [{"pr": 1015, "round": 4, "head": "a" * 40, "pass": False, "refusedBy": "rounds", "counted": False,
+   "why": "three rounds used on an approved build", "sendBack": []},
+  ]}, open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w"))
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+before = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+text = run(bl.cmd_next, json=False, apply=True)["out"]
+a = state()["b-A"]
+fin = run(bl.cmd_finish, task="recBuildAaaaaaaaa", changed="")
+print(json.dumps({"answer": before["answer"], "take": before["take"]["finding"], "text": text, "a": a, "fin": fin}))`, waiting);
+    expect(r.answer).toBeNull();
+    expect(r.take).toBe('b-B');
+    expect(r.text).toMatch(/^GIVE UP: PR #1015 \(b-A, task recBuildAaaaaaaaa\) was refused after three review rounds\. Closed rejected/m);
+    expect(r.text).toMatch(/gh pr close 1015 --comment/);
+    expect(r.a.status).toBe('rejected');
+    expect(r.a.close_note).toMatch(/^CANNOT BUILD AS APPROVED: the second reviewer refused PR #1015 after three rounds/);
+    // The existing door: finish now tells the agent to submit ONE revised plan card.
+    expect(r.fin.err).toMatch(/could not build it as approved: CANNOT BUILD AS APPROVED.*Submit ONE revised plan card/);
+  });
+
+  it('a build PR closed on GitHub without merging goes back in the queue, never held as the ANSWER', () => {
+    const r = lane(`
+import os
+json.dump({"records": [{"pr": 1015, "round": 1, "head": "a" * 40, "pass": False, "refusedBy": "reviewer", "counted": True,
+   "sendBack": [{"id": "b-A", "why": "x"}]}]}, open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w"))
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+PRS[1015] = {"merged": False, "mergeCommit": "", "url": "", "state": "closed"}
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+before = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+text = run(bl.cmd_next, json=False, apply=True)["out"]
+print(json.dumps({"answer": before["answer"], "closed": [w["finding"] for w in before["closedPr"]],
+                  "text": text, "a": state()["b-A"]["status"]}))`, waiting);
+    expect(r.answer).toBeNull();
+    expect(r.closed).toEqual(['b-A']);
+    expect(r.text).toMatch(/PR CLOSED: PR #1015 \(b-A, task recBuildAaaaaaaaa\) was closed on GitHub without merging\. Back in the queue/);
+    expect(r.a).toBe('open');
+  });
+
+  it('control: an open build PR the reviewer sent back is still the ANSWER', () => {
+    const r = lane(`
+import os
+json.dump({"records": [{"pr": 1015, "round": 1, "head": "a" * 40, "pass": False, "refusedBy": "reviewer", "counted": True,
+   "sendBack": [{"id": "b-A", "why": "x"}]}]}, open(os.path.join(os.environ["FIXER_REVIEW_DIR"], "reviews.json"), "w"))
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+out = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+print(json.dumps({"answer": out["answer"] and out["answer"]["finding"], "closed": out["closedPr"]}))`, waiting);
+    expect(r.answer).toBe('b-A');
+    expect(r.closed).toEqual([]);
+  });
+
+  it('once a day: a build already taken today, or the slot\'s end mark today, stops --apply before anything moves', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const r = lane(`
+import os
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+open(os.environ["JOB_QUEUE_EVENTS"], "w").write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": ""}) + "\\n")
+started_only = run(bl.cmd_next, json=False, apply=True)["out"]
+with open(os.environ["JOB_QUEUE_EVENTS"], "a") as fh:
+    fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": "end: PR #1 merged"}) + "\\n")
+ended = run(bl.cmd_next, json=False, apply=True)["out"]
+os.remove(os.environ["JOB_QUEUE_EVENTS"])
+bl.findings.append({"op": "claim", "id": "b-A", "ts": ${JSON.stringify(now)}, "by": "queue-fixer"})
+claimed = run(bl.cmd_next, json=False, apply=True)["out"]
+print(json.dumps({"started": started_only, "ended": ended, "claimed": claimed}))`, pair);
+    // The slot's own start mark (step 0 leaves it before asking) is not a reason to stop.
+    expect(r.started).toMatch(/^TAKE: b-A/);
+    expect(r.ended).toMatch(/^ALREADY BUILT TODAY: the build slot already left its end mark today\. Take nothing/);
+    expect(r.claimed).toMatch(/^ALREADY BUILT TODAY: a build was already taken today \(b-A, claimed by queue-fixer\)/);
+  });
+});
+
 // A BUILD THAT NO LONGER STANDS COSTS NO HOUR (2 Dec 2026, fix 4). On 1 Dec the slot spent its morning on
 // a card whose change had shipped seven weeks earlier, and three waiting builds were copies of findings
 // already inside a bundle build. Before the slot takes a build, cheap checks say whether it still stands.
@@ -598,9 +692,9 @@ describe('next: a build that may already be done is checked first, never taken b
     routine: 'build-lane', severity: 'high', title: `Approved build ${x}`, where: `task ${x}`, touches_code: true,
     build_task: `recBuild${x}aaaaaaaa` })).join('');
 
-  it('a build whose finding another waiting build\'s plan carries is skipped, and --apply defers it with the reason', () => {
+  it('a build an OLDER waiting build\'s plan carries is skipped, and --apply defers it with the reason', () => {
     const r = lane(`
-task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
+task("recBuildAaaaaaaaa", approved="2026-11-25T10:00:00.000Z")
 task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z")
 task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
 TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "A bundle: build 20261110-lane-101 and two more as six PRs."
@@ -610,9 +704,8 @@ before = run(bl.cmd_next, json=False)["out"]
 after = run(bl.cmd_next, json=False, apply=True)["out"]
 again = run(bl.cmd_next, json=False)["out"]
 print(json.dumps({"before": before, "after": after, "again": again, "a": state()["20261110-lane-101"]}))`, three);
-    // 20261110-lane-101 is oldest, so it was next; it is inside 20261110-lane-102, so the hour goes to 20261110-lane-102.
     expect(r.before).toMatch(/^TAKE: 20261110-lane-102/);
-    expect(r.before).toMatch(/CHECK FIRST 20261110-lane-101 \(task recBuildAaaaaaaaa\): the approved plan of build 20261110-lane-102 \(task recBuildBaaaaaaaa\) names this build's finding, so it is built there\./);
+    expect(r.before).toMatch(/CHECK FIRST 20261110-lane-101 \(task recBuildAaaaaaaaa\): the approved plan of build 20261110-lane-102 \(task recBuildBaaaaaaaa, approved earlier\) carries this build, so it is built there\./);
     expect(r.after).toMatch(/SETTLED 20261110-lane-101/);
     expect(r.a.status).toBe('deferred');
     expect(r.a.close_note).toMatch(/^INSIDE ANOTHER BUILD: the approved plan of build 20261110-lane-102/);
@@ -620,22 +713,72 @@ print(json.dumps({"before": before, "after": after, "again": again, "a": state()
     expect(r.again).not.toMatch(/20261110-lane-101/);
   });
 
-  it('a build a landed build carried closes with that PR, and finish then closes its task on the merged PR', () => {
+  it('a NEWER plan carrying an older build does not defer it, so a pair or a loop never defers each other', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-11-01T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-02T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-03T10:00:00.000Z")
+TASKS["recBuildAaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also builds 20261110-lane-102."
+TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also builds 20261110-lane-103."
+TASKS["recBuildCaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also builds 20261110-lane-101."
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+out = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+same = dict(TASKS)
+for t in ("recBuildAaaaaaaaa", "recBuildBaaaaaaaa", "recBuildCaaaaaaaa"):
+    TASKS[t]["fields"][AF["approvedAt"]] = "2026-11-05T10:00:00.000Z"
+tie = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+print(json.dumps({"take": out["take"]["finding"], "check": sorted(c["finding"] for c in out["check"]),
+                  "tieTake": tie["take"]["finding"], "tieCheck": sorted(c["finding"] for c in tie["check"])}))`, three);
+    // A carries B, B carries C, C carries A: the oldest (A) is free and taken; B and C wait inside older builds.
+    expect(r.take).toBe('20261110-lane-101');
+    expect(r.check).toEqual(['20261110-lane-102', '20261110-lane-103']);
+    // The same approval time: the lower finding id is the older, so the loop still has one free build.
+    expect(r.tieTake).toBe('20261110-lane-101');
+    expect(r.tieCheck).toEqual(['20261110-lane-102', '20261110-lane-103']);
+  });
+
+  it('a plan that names a build only to leave it out does not carry it; one that names its TASK does', () => {
+    const r = lane(`
+task("recBuildAaaaaaaaa", approved="2026-11-20T10:00:00.000Z")
+task("recBuildBaaaaaaaa", approved="2026-11-25T10:00:00.000Z")
+task("recBuildCaaaaaaaa", approved="2026-11-26T10:00:00.000Z")
+TASKS["recBuildAaaaaaaaa"]["fields"][AF["agentOutput"]] = ("Out of scope: 20261110-lane-102 is NOT part of this build; "
+    "it stays its own card.\\nIt also does the work of task recBuildCaaaaaaaa.")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+out = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+print(json.dumps({"check": {c["finding"]: c["check"]["kind"] for c in out["check"]},
+                  "queue": [x["finding"] for x in out["queue"]]}))`, three);
+    expect(r.check).toEqual({ '20261110-lane-103': 'inside' });
+    expect(r.queue).toEqual(['20261110-lane-101', '20261110-lane-102']);
+  });
+
+  it('a build a landed build carried is a lead only: --apply never closes it; the printed close and finish then work', () => {
     const landed = three + line({ op: 'close', id: '20261110-lane-102', ts: '2026-11-25T08:00:00Z', outcome: 'pending', pr: '1048' })
       + line({ op: 'land', id: '20261110-lane-102', ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), pr: '1048' });
     const r = lane(`
 task("recBuildAaaaaaaaa", approved="2026-10-14T10:00:00.000Z")
-task("recBuildBaaaaaaaa", approved="2026-11-23T10:00:00.000Z", status="Completed")
+task("recBuildBaaaaaaaa", approved="2026-10-01T10:00:00.000Z", status="Completed")
 task("recBuildCaaaaaaaa", approved="2026-11-24T10:00:00.000Z")
 TASKS["recBuildBaaaaaaaa"]["fields"][AF["agentOutput"]] = "Also covers 20261110-lane-101."
 bl.branch_on_origin = lambda b: False
 bl.landed_commits = lambda f, t, since="": []
 PRS[1048] = {"merged": True, "mergeCommit": "d" * 40, "url": "https://example.invalid/pr/1048", "state": "closed"}
 nxt = run(bl.cmd_next, json=False, apply=True)["out"]
+untouched = state()["20261110-lane-101"]["status"]
+out = bl.plan_next(state(), lambda i: bl.view(bl.read_task(i)))
+cmd, safe = bl.check_command(out["check"][0])
+rc, o, e = bl.findings_cli(cmd)
 fin = run(bl.cmd_finish, task="recBuildAaaaaaaaa", changed="")
-print(json.dumps({"next": nxt, "a": state()["20261110-lane-101"], "fin": fin, "calls": CALLS}))`, landed);
-    expect(r.next, r.next).toMatch(/\nSETTLED 20261110-lane-101 .*landed in PR #1048/);
+print(json.dumps({"next": nxt, "untouched": untouched, "safe": safe, "rc": rc, "e": e,
+                  "a": state()["20261110-lane-101"], "fin": fin, "calls": CALLS}))`, landed);
+    expect(r.next).not.toMatch(/SETTLED/);
+    expect(r.next).toMatch(/CHECK FIRST 20261110-lane-101 \(task recBuildAaaaaaaaa\): build 20261110-lane-102, whose approved plan names this build, landed in PR #1048: read that PR before closing this one\./);
     expect(r.next).toMatch(/^TAKE: 20261110-lane-103/);
+    expect(r.untouched).toBe('open');
+    expect(r.safe).toBe(false);
+    expect(r.rc, r.e).toBe(0);
     expect(r.a.status).toBe('fixed');
     expect(r.a.close_note).toMatch(/^ALREADY BUILT: the build of task recBuildBaaaaaaaa, whose approved plan named this build, landed in PR #1048/);
     expect(r.fin.err).toBeNull();
@@ -703,5 +846,17 @@ print(json.dumps({"none": none, "half": half, "unread": unread}))`, q);
     expect(r.none).toMatch(/built f-A \(task recBuildAaaaaaaaa\): PR #1100, waiting to merge/);
     expect(r.unread).toMatch(/^BUILD SLOT: NOT CHECKED whether it ran/);
     expect(r.half).toMatch(/^BUILD SLOT: ran 1 time\(s\) in the last 26 hours, and left no end mark \(stopped part way\)\./);
+  });
+
+  it('a run leaves a start and an end mark and counts once; an end note in any of job-queue\'s words is an end', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const r = lane(`
+import os
+with open(os.environ["JOB_QUEUE_EVENTS"], "w") as fh:
+    for note in ("", "build-slot finished: PR #1100 merged", "", "end"):
+        fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": note}) + "\\n")
+print(json.dumps({"text": run(bl.cmd_report, hours=26)["out"], "marks": bl.slot_marks("2000-01-01T00:00:00Z")}))`);
+    expect(r.marks).toEqual([2, 2]);
+    expect(r.text).toMatch(/^BUILD SLOT: ran 2 time\(s\) in the last 26 hours\./);
   });
 });

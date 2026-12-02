@@ -374,6 +374,21 @@ def _queue_module():
     return mod
 
 
+def counts_as_run(rec):
+    """False for an END mark left by an approved Claude routine (2 Dec 2026). Such a routine leaves a
+    start mark and an end mark for ONE run, so counting both made every run two and hid a missed day.
+    The end-mark rule is job-queue.py's own is_end_mark, never a copy."""
+    if rec.get("state") != "mark" or rec.get("job") not in APPROVED_ROUTINES:
+        return True
+    global _JQ
+    if _JQ is None:
+        _JQ = _queue_module()
+    return not _JQ.is_end_mark(rec.get("job"), rec.get("note"))
+
+
+_JQ = None
+
+
 def expected_firings(cron, window_hours, ref=None, settle_minutes=SETTLE_MINUTES,
                      runs_on_days=None):
     """How many times this cron should have fired inside the window, counting only
@@ -686,6 +701,8 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
     ran, finished = {}, {}
     for rec in rows:
         if rec.get("state") in RAN_STATES:
+            if not counts_as_run(rec):
+                continue
             ran.setdefault(rec.get("job"), []).append(rec.get("ts"))
         elif rec.get("state") == "finished":
             try:
