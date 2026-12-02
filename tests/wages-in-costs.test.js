@@ -85,15 +85,15 @@ describe('the property cushion (plan): income is the same whether wages are budg
   });
 });
 
-// ── js/money.js: the wages float ──
-function moneyJs(costs) {
+// ── js/money.js: the wages float stays whole; the wage in Costs leaves the costs base ──
+function moneyJs(costs, rent = 9000) {
   const F = { accGBP: 'a', tenPayStatus: 'p', tenRent: 'r', costExpected: 'e', costFrequency: 'f', costSubCategory: 's', costName: 'n' };
   const sb = {
     window: {}, document: { getElementById: () => null }, console, Math, Number, String, Array, Object, JSON, Set,
     F, REC: { santander: 'recSan', tntZempler: 'recZem', subOpexLabour: LAB[0], subCOGSLabour: LAB[1] },
     WAGES_TARGET_GBP: WAGES, getField: (r, f) => r?.fields?.[f], getPaymentStatusName: (v) => String(v || ''),
     isTenantStatusActive: () => true, isCostActive: (r) => r.fields.active !== false,
-    allAccounts: [{ id: 'recSan', fields: { a: 20000 } }], allTenancies: [{ id: 't', fields: { p: 'In Payment', r: 9000 } }],
+    allAccounts: [{ id: 'recSan', fields: { a: 20000 } }], allTenancies: [{ id: 't', fields: { p: 'In Payment', r: rent } }],
     allTransactions: [], allCosts: costs,
   };
   vm.createContext(sb);
@@ -102,21 +102,44 @@ function moneyJs(costs) {
   return vm.runInContext('computeSafeToAct()', sb);
 }
 const mc = (o = {}) => ({ id: o.id || 'recWage', fields: { n: 'Weekly wage (test)', e: 650, f: 'Weekly', s: [LAB[0]], ...o } });
+const mIns = { id: 'recIns', fields: { n: 'Insurance (test)', e: 1000, f: 'Monthly', s: ['recOther'] } };
+// "rent covers costs": rent 9000 against 1000 (or 1650) of costs. "rent falls short": rent 500.
+const RENTS = [['rent covers costs', 9000], ['rent falls short', 500]];
 
-describe('the Money tab float: the wages part is held once', () => {
-  it('budget only: float 650, costs 1000. Costs only and both: float 0, costs 1650', () => {
-    const ins = { id: 'recIns', fields: { n: 'Insurance (test)', e: 1000, f: 'Monthly', s: ['recOther'] } };
-    const budgetOnly = moneyJs([ins]);
-    const costsOnly = moneyJs([ins, mc()]);
-    expect(budgetOnly.wagesFloat).toBe(650);
-    expect(costsOnly.wagesFloat).toBe(0);
-    expect(costsOnly.monthlyCosts - budgetOnly.monthlyCosts).toBe(650);
-    expect(budgetOnly.wagesFloat + 0).toBe(costsOnly.wagesFloat + costsOnly.wagesInCosts.monthly);   // one wage either way
+describe('the Money tab: the wage counts once, and the float keeps its full target', () => {
+  for (const [label, rent] of RENTS) {
+    it(`${label}: Safe to act is identical with the wage in the float only and with the wage row also in Costs`, () => {
+      const floatOnly = moneyJs([mIns], rent);
+      const both = moneyJs([mIns, mc()], rent);
+      expect(floatOnly.wagesFloat).toBe(650);
+      expect(both.wagesFloat).toBe(650);
+      expect(both.monthlyCosts - floatOnly.monthlyCosts).toBe(650);   // the row is really there
+      expect(both.costsBase).toBe(floatOnly.costsBase);
+      expect(both.wagesOutOfCosts).toBe(650);
+      expect(both.lagCushion).toBe(floatOnly.lagCushion);
+      expect(both.uncoveredCosts).toBe(floatOnly.uncoveredCosts);
+      expect(both.safeToActToday).toBe(floatOnly.safeToActToday);
+    });
+  }
+
+  it('rent falls short: the uncovered figure is real (not a zero that hides the rule)', () => {
+    expect(moneyJs([mIns], 500).uncoveredCosts).toBeGreaterThan(0);
   });
 
-  it('controls: a non-labour weekly cost and a monthly labour cost leave the float at 650', () => {
-    expect(moneyJs([mc({ s: ['recOther'] })]).wagesFloat).toBe(650);
-    expect(moneyJs([mc({ f: 'Monthly' })]).wagesFloat).toBe(650);
+  it('labour above the target: only the target leaves the base, the rest stays a cost', () => {
+    const big = moneyJs([mIns, mc({ e: 1000 })], 500);
+    expect(big.wagesFloat).toBe(650);
+    expect(big.wagesOutOfCosts).toBe(650);
+    expect(big.costsBase).toBe(1000 + 350);
+  });
+
+  it('controls: a non-labour weekly cost and a monthly labour cost stay in the base in full', () => {
+    for (const row of [mc({ s: ['recOther'] }), mc({ f: 'Monthly' })]) {
+      const r = moneyJs([mIns, row], 500);
+      expect(r.wagesFloat).toBe(650);
+      expect(r.wagesOutOfCosts).toBe(0);
+      expect(r.costsBase).toBe(1650);
+    }
   });
 });
 
@@ -134,16 +157,17 @@ const NAMES = ['WAGES_TARGET_GBP', 'F', 'REC', 'getField', 'getNumVal', 'getPaym
 // eslint-disable-next-line no-new-func
 const W = new Function(`${NAMES.map(pick).join('\n')}\nreturn { ${NAMES.join(', ')} };`)();
 
-function workerRun(costs) {
+function workerRun(costs, rent = 9000) {
   const f = W.F;
   return W.computeSafeToAct({
     accounts: [{ id: W.REC.santander, fields: { [f.accGBP]: 20000 } }, { id: W.REC.tntZempler, fields: { [f.accGBP]: 0 } }],
-    tenancies: [{ id: 't', fields: { [f.tenPayStatus]: 'In Payment', [f.tenRent]: 9000, [f.tenStatus]: 'Active' } }],
+    tenancies: [{ id: 't', fields: { [f.tenPayStatus]: 'In Payment', [f.tenRent]: rent, [f.tenStatus]: 'Active' } }],
     costs, transactions: [],
   });
 }
 const wc = (o = {}) => ({ id: o.id || 'recWage', fields: { [W.F.costExpected]: 650, [W.F.costPayStatus]: 'In Payment',
   [W.F.costFrequency]: 'Weekly', [W.F.costSubCategory]: [LAB[0]], ...o } });
+const wIns = () => ({ id: 'recIns', fields: { [W.F.costExpected]: 1000, [W.F.costPayStatus]: 'In Payment', [W.F.costFrequency]: 'Monthly' } });
 
 describe('the Slack 09:00 brief (Worker port) holds the same rule', () => {
   it('the port reads the same labour ids as js/config.js', () => {
@@ -152,13 +176,24 @@ describe('the Slack 09:00 brief (Worker port) holds the same rule', () => {
     expect(cfg).toContain(`subCOGSLabour:'${W.REC.subCOGSLabour}'`);
   });
 
-  it('budget only: float 650. Costs only / both: float 0 with the 650 in monthly costs', () => {
-    const ins = { id: 'recIns', fields: { [W.F.costExpected]: 1000, [W.F.costPayStatus]: 'In Payment', [W.F.costFrequency]: 'Monthly' } };
-    const a = workerRun([ins]);
-    const b = workerRun([ins, wc()]);
-    expect(a.wagesFloat).toBe(650);
-    expect(b.wagesFloat).toBe(0);
-    expect(b.monthlyCosts - a.monthlyCosts).toBe(650);
+  for (const [label, rent] of RENTS) {
+    it(`${label}: Safe to act is identical float-only and with the wage row in Costs; float stays 650`, () => {
+      const a = workerRun([wIns()], rent);
+      const b = workerRun([wIns(), wc()], rent);
+      expect(a.wagesFloat).toBe(650);
+      expect(b.wagesFloat).toBe(650);
+      expect(b.monthlyCosts - a.monthlyCosts).toBe(650);
+      expect(b.costsBase).toBe(a.costsBase);
+      expect(b.lagCushion).toBe(a.lagCushion);
+      expect(b.uncoveredCosts).toBe(a.uncoveredCosts);
+      expect(b.safeToActToday).toBe(a.safeToActToday);
+    });
+  }
+
+  it('the port and js/money.js give the same Safe to act on the same rows', () => {
+    for (const [, rent] of RENTS) {
+      expect(workerRun([wIns(), wc()], rent).safeToActToday).toBe(moneyJs([mIns, mc()], rent).safeToActToday);
+    }
   });
 
   it('the port agrees with ReKpis on the same rows (drift check)', () => {

@@ -43,9 +43,9 @@ function forecast() {
 }
 const perPayment = forecast();
 
-function door(argv, output) {
+function door(argv, output, costFields = {}) {
   const dir = fs.mkdtempSync(join(os.tmpdir(), 'cost-monthly-'));
-  const cfg = { argv, dir, TASK, NEWID, KNOWN, task: { name: 'PAYMENT: a recurring cost', output, created: '2026-11-18T08:00:00.000Z', ...APPROVED } };
+  const cfg = { argv, dir, TASK, NEWID, KNOWN, costFields, task: { name: 'PAYMENT: a recurring cost', output, created: '2026-11-18T08:00:00.000Z', ...APPROVED } };
   const script = `
 import importlib.util, json, os, io, contextlib
 cfg = json.loads(${JSON.stringify(JSON.stringify(cfg))})
@@ -54,7 +54,7 @@ spec = importlib.util.spec_from_file_location("cr", ${JSON.stringify(DOOR)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.LEDGER = cfg["dir"] + "/ledger.jsonl"
 rc, tr = m.rc, m.tr
-costs = [{"id": "recCOST0000000001", "fields": {m.COST_NAME: "An existing cost"}}]
+costs = [{"id": "recCOST0000000001", "fields": {m.COST_NAME: "An existing cost", **cfg["costFields"]}}]
 t = cfg["task"]; creates, comments = [], []
 def task_row():
     f = {tr.TK["name"]: t["name"], tr.TK["agentOutput"]: t["output"], tr.TK["approvalOutcome"]: t["outcome"],
@@ -68,6 +68,8 @@ def fetch_all(table, params=None):
 def api(method, path, payload=None, params=None):
     if method == "POST" and path == m.T_COSTS:
         creates.append(payload); costs.append({"id": cfg["NEWID"], "fields": dict(payload["fields"])}); return {"id": cfg["NEWID"]}
+    if method == "PATCH" and path.startswith(m.T_COSTS + "/"):
+        row = next(r for r in costs if r["id"] == path.split("/")[1]); row["fields"].update(payload["fields"]); return row
     if method == "POST" and path.endswith("/comments"):
         comments.append(payload["text"]); return {"id": "comX"}
     raise AssertionError("unexpected call " + method + " " + path)
@@ -151,17 +153,75 @@ print(json.dumps(float(m.monthly_equivalent("1200", ${JSON.stringify(freq)}))))`
     }
   });
 
-  it('owed: a row holding the monthly figure answers the per-payment line; so does an older row holding the card figure', () => {
-    const owed = (live) => JSON.parse(execFileSync('python3', ['-c', `
+  // S1 (2 Dec 2026): for a cost that is not Monthly, only the MONTHLY figure answers the line. A row holding the
+  // per-payment figure is the old bug, written: the forecast reads 150 a month (34.62 a week). It is reported
+  // with both figures, never counted as written, even when this task's ledger shows the create.
+  const owedFor = (line, live, ledger = []) => JSON.parse(execFileSync('python3', ['-c', `
 import importlib.util, json, os, sys, tempfile
 os.environ["COST_RECORD_LEDGER"] = os.path.join(tempfile.mkdtemp(), "ledger.jsonl")
 sys.path.insert(0, ${JSON.stringify(resolve(ROOT, 'scripts'))})
 spec = importlib.util.spec_from_file_location("m", ${JSON.stringify(DOOR)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-print(json.dumps(m.owed_new_costs(${JSON.stringify(TASK)}, ${JSON.stringify(lineFor('Weekly', '150', 'Friday'))}, "", ${JSON.stringify(live)}, [])))`],
-    { encoding: 'utf8' }).trim().split('\n').pop());
-    expect(owed([['Example cost - Weekly', 650]])).toEqual([]);
-    expect(owed([['Example cost - Weekly', 150]])).toEqual([]);
-    expect(owed([['Example cost - Weekly', 34.62]])).toHaveLength(1);   // neither figure: still owed
+print(json.dumps(m.owed_new_costs(${JSON.stringify(TASK)}, ${JSON.stringify(line)}, "", ${JSON.stringify(live)}, ${JSON.stringify(ledger)})))`],
+  { encoding: 'utf8' }).trim().split('\n').pop());
+  const WEEKLY = lineFor('Weekly', '150', 'Friday');
+
+  it('owed: a row holding the monthly figure answers the per-payment line', () => {
+    expect(owedFor(WEEKLY, [['Example cost - Weekly', 650]])).toEqual([]);
+  });
+
+  it('owed: a Weekly row holding the per-payment figure is NOT written; it is reported with both figures', () => {
+    const r = owedFor(WEEKLY, [['Example cost - Weekly', 150]]);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatch(/is in the Costs table at £150\.00, which is the figure per payment/);
+    expect(r[0]).toMatch(/must read £650\.00 a month \(£150\.00 a week\)/);
+    expect(r[0]).toMatch(/Expected Cost = 650\.00/);
+  });
+
+  it('owed: the ledger showing the create does not excuse a row at the per-payment figure', () => {
+    const made = [{ kind: 'create', task: TASK, name: 'Example cost - Weekly' }];
+    expect(owedFor(WEEKLY, [['Example cost - Weekly', 150]], made)).toHaveLength(1);
+    expect(owedFor(WEEKLY, [['Some other cost', 5]], made)).toEqual([]);   // renamed since: the ledger still answers
+  });
+
+  it('owed controls: a Monthly row at the card figure is written; a row at neither figure is still owed', () => {
+    expect(owedFor(lineFor('Monthly', '31.27', '9'), [['Example cost - Monthly', 31.27]])).toEqual([]);
+    expect(owedFor(lineFor('Annually', '29.99', '9'), [['Example cost - Annually', 2.5]])).toEqual([]);
+    expect(owedFor(lineFor('Annually', '29.99', '9'), [['Example cost - Annually', 29.99]])[0]).toMatch(/£2\.50 a month \(£29\.99 a year\)/);
+    const neither = owedFor(WEEKLY, [['Example cost - Weekly', 34.62]]);
+    expect(neither).toHaveLength(1);
+    expect(neither[0]).toMatch(/is not in the Costs table/);
+  });
+});
+
+// S2 (2 Dec 2026): `expected` and RECORD CHANGE ... Expected Cost stay MONTHLY. For a cost that is not Monthly the
+// dry run, the result and the comment say what the figure means per payment.
+describe('cost-record.py expected says what a monthly figure means per payment', () => {
+  const CHANGE = 'RECORD CHANGE: recCOST0000000001 Expected Cost = 160';
+  const FREQ_FLD = 'fldvozTHvs5VH3lNi';
+  const args = (extra = []) => ['expected', 'recCOST0000000001', '160', '--task', TASK, '--why', 'Kevin approved the new figure', ...extra];
+
+  it('Weekly: the dry run says "£160.00 a month, which is £36.92 a week on this Weekly cost" and writes nothing', () => {
+    const r = door(args(['--dry-run']), CHANGE, { [EXPECTED_FLD]: 150, [FREQ_FLD]: 'Weekly' });
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ dryRun: true, to: '£160.00', means: '£160.00 a month, which is £36.92 a week on this Weekly cost' });
+  });
+
+  it('Weekly: the result and the comment carry the same words, and the stored value is the monthly 160', () => {
+    const r = door(args(), CHANGE, { [EXPECTED_FLD]: 150, [FREQ_FLD]: 'Weekly' });
+    expect(r.code).toBe(0);
+    expect(r.json.means).toBe('£160.00 a month, which is £36.92 a week on this Weekly cost');
+    expect(r.comments[0]).toMatch(/changed from £150\.00 to £160\.00 a month, which is £36\.92 a week on this Weekly cost/);
+  });
+
+  it('Quarterly and Annually say the lump; Monthly says nothing extra (control)', () => {
+    expect(door(args(['--dry-run']), CHANGE, { [EXPECTED_FLD]: 150, [FREQ_FLD]: 'Quarterly' }).json.means)
+      .toBe('£160.00 a month, which is £480.00 a quarter on this Quarterly cost');
+    expect(door(args(['--dry-run']), CHANGE, { [EXPECTED_FLD]: 150, [FREQ_FLD]: 'Annually' }).json.means)
+      .toBe('£160.00 a month, which is £1920.00 a year on this Annually cost');
+    const monthly = door(args(['--dry-run']), CHANGE, { [EXPECTED_FLD]: 150, [FREQ_FLD]: 'Monthly' });
+    expect(monthly.code).toBe(0);
+    expect(monthly.json.means).toBeUndefined();
+    expect(monthly.json.to).toBe('£160.00');
   });
 });

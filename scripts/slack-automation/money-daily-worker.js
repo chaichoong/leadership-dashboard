@@ -193,7 +193,7 @@ function analysePaymentLag(transactions, incomeTenancies) {
 
 // Port of js/re-kpis.js labourInCosts() + wagesBudgetLeft() (finding 20261201-agent-dispatch-1517):
 // wages that are already a cost (active, above £0, Daily/Weekly/Fortnightly/4-Weekly, linked to a labour
-// sub-category by record id) come off the wages float, never below £0. tests/wages-in-costs.test.js runs
+// sub-category by record id) come out of the costs base, capped at the wages target; the float stays whole. tests/wages-in-costs.test.js runs
 // this port and the browser rule on the same rows and fails if they disagree.
 const LABOUR_SUB_MONTHLY = ['daily', 'weekly', 'fortnightly', '4-weekly'];
 function wagesInCostsMonthly(activeCosts) {
@@ -238,13 +238,17 @@ function computeSafeToAct({ accounts, tenancies, costs, transactions }) {
     const activeCosts = costs.filter(r => isCostActive(r));
     const monthlyCosts = activeCosts.reduce((s, r) => s + (Number(getField(r, F.costExpected)) || 0), 0);
 
-    const uncoveredCosts = Math.max(0, monthlyCosts - netExpectedRent);
+    // The wages float stays whole; wages already a cost come out of the costs base instead (capped at the
+    // target), so the wage is held once whether or not rent covers the costs. Mirrors js/money.js.
     const wagesInCosts = wagesInCostsMonthly(activeCosts);
-    const wagesFloat = wagesFloatLeft(WAGES_TARGET_GBP, wagesInCosts);
+    const wagesFloat = WAGES_TARGET_GBP;
+    const wagesOutOfCosts = WAGES_TARGET_GBP - wagesFloatLeft(WAGES_TARGET_GBP, wagesInCosts);
+    const costsBase = monthlyCosts - wagesOutOfCosts;
+    const uncoveredCosts = Math.max(0, costsBase - netExpectedRent);
 
     const lag = analysePaymentLag(transactions, [...inPaymentTen, ...cfvActionTen]);
     const bufferDays = lag.bufferDays;
-    const lagCushion = Math.round((bufferDays / 31) * monthlyCosts);
+    const lagCushion = Math.round((bufferDays / 31) * costsBase);
 
     const floor = wagesFloat + lagCushion;
     const safeToActToday = Math.max(0, clearedBalance - floor - uncoveredCosts);
@@ -264,7 +268,7 @@ function computeSafeToAct({ accounts, tenancies, costs, transactions }) {
     return {
         santBal, zempBal, clearedBalance,
         grossExpectedRent, nonPaymentRate, rentHaircut, netExpectedRent,
-        monthlyCosts, uncoveredCosts, wagesFloat, wagesInCosts, bufferDays, lagCushion,
+        monthlyCosts, costsBase, wagesOutOfCosts, uncoveredCosts, wagesFloat, wagesInCosts, bufferDays, lagCushion,
         floor, safeToActToday, light, headline,
         counts: { inPayment: inPaymentTen.length, cfvActioned: cfvActionTen.length, cfvOpen: cfvOpenTen.length },
     };

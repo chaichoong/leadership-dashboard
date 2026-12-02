@@ -140,6 +140,10 @@ FREQUENCIES = ("Daily", "Weekly", "Monthly", "4-Weekly", "Fortnightly", "Quarter
 #   Monthly: as it is.
 # (numerator, denominator): monthly = per payment x numerator / denominator. tests/cost-record-monthly-equivalent
 # .test.js reads costPerOccurrence back out of js/cashflow.js and fails if the two stop being inverses.
+# HOW EXACT the round trip is, once the monthly figure is stored to the penny: Daily, Weekly, Fortnightly and
+# 4-Weekly read back exact to the penny. Quarterly and Annually read back within pennies, because a third or a
+# twelfth of the price does not always fit in whole pennies: 100 a quarter is stored as 33.33 and reads back
+# 99.99; 935 a year is stored as 77.92 and reads back 935.04.
 PER_PAYMENT_TO_MONTHLY = {"Monthly": (1, 1), "Weekly": (52, 12), "Fortnightly": (26, 12), "4-Weekly": (13, 12),
                           "Daily": (365, 12), "Quarterly": (1, 3), "Annually": (1, 12)}
 PER_WORDS = {"Monthly": "a month", "Weekly": "a week", "Fortnightly": "a fortnight", "4-Weekly": "every 4 weeks",
@@ -150,6 +154,22 @@ def monthly_equivalent(per_payment, freq):
     """The Expected Cost (monthly) that the forecast turns back into `per_payment` for `freq`, to the penny."""
     num, den = PER_PAYMENT_TO_MONTHLY[freq]
     return (Decimal(str(per_payment)) * num / den).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def per_payment_of(monthly, freq):
+    """The payment the forecast makes from a monthly Expected Cost (the forward direction), to the penny."""
+    num, den = PER_PAYMENT_TO_MONTHLY[freq]
+    return (Decimal(str(monthly)) * den / num).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def monthly_words(monthly, freq):
+    """What a monthly Expected Cost means for a cost paid at `freq`: "£160.00 a month, which is £36.92 a week on
+    this Weekly cost". `expected` and RECORD CHANGE ... Expected Cost stay MONTHLY; this says it per payment, so
+    no one reads a weekly row's 160 as 160 a week. None for a Monthly cost or an unknown frequency."""
+    if freq not in PER_PAYMENT_TO_MONTHLY or freq == "Monthly":
+        return None
+    return (f"{money(monthly)} a month, which is {money(per_payment_of(monthly, freq))} {PER_WORDS[freq]} on this "
+            f"{freq} cost")
 
 
 def stored_words(per_payment, stored, freq):
@@ -545,10 +565,22 @@ def owed_new_costs(task_id, output, notes, live_costs, ledger_rows):
         parts = body.split("|")
         key, price = name_key(parts[0]), amount(parts[1]) if len(parts) > 1 else None
         freq = next((f for f in FREQUENCIES if len(parts) > 2 and f.casefold() == squash(parts[2]).strip("`*_ ").casefold()), None)
-        # The row holds the MONTHLY figure (monthly_equivalent); a row written before 2 Dec 2026 may hold the
-        # per-payment figure as the card said it. Either is this line's cost.
-        prices = {price} | ({monthly_equivalent(price, freq)} if price is not None and freq else set())
-        if key in made or (price is not None and any((key, p) in live for p in prices)):
+        # The row holds the MONTHLY figure (monthly_equivalent), and for a cost that is not Monthly ONLY that
+        # figure answers the line (2 Dec 2026, finding 20261201-agent-dispatch-1517). A Weekly 150 row is not
+        # this line written: the forecast reads it as 34.62 a week. Such a row is reported with both figures,
+        # and is checked BEFORE the ledger, because a create the ledger shows may be the very row that is wrong.
+        monthly = monthly_equivalent(price, freq) if price is not None and freq else None
+        per_payment_only = monthly is not None and monthly != price
+        if price is not None and (key, monthly if per_payment_only else price) in live:
+            continue
+        if per_payment_only and (key, price) in live:
+            owed.append(f"'{squash(parts[0])}' is in the Costs table at {money(price)}, which is the figure per "
+                        f"payment. Expected Cost holds a monthly figure, so this {freq} cost must read "
+                        f"{money(monthly)} a month ({money(price)} {PER_WORDS[freq]}); as it stands the forecast "
+                        f"counts it as {money(price)} a month. Put 'RECORD CHANGE: <its record id> Expected Cost = "
+                        f"{monthly}' on a card for Kevin and write it with cost-record.py expected")
+            continue
+        if key in made:
             continue
         if parse_new_line(body) is None:
             owed.append(f"'RECORD NEW COST: {body}' cannot be written: its amount, frequency, due day, first payment "
@@ -707,6 +739,11 @@ def cmd_expected(a):
     before = (cost.get("fields") or {}).get(COST_EXPECTED)
     out = {"cost": a.cost, "name": (cost.get("fields") or {}).get(COST_NAME), "field": "Expected Cost",
            "from": money(before), "to": money(value), "task": task["id"]}
+    # The value is MONTHLY whatever the frequency; for a cost paid weekly, fortnightly, every 4 weeks, daily,
+    # quarterly or yearly, say what it means per payment (2 Dec 2026, finding 20261201-agent-dispatch-1517).
+    meaning = monthly_words(value, rc.sel((cost.get("fields") or {}).get(COST_FREQUENCY)))
+    if meaning:
+        out["means"] = meaning
     if before not in (None, "") and Decimal(str(before)).quantize(Decimal("0.01")) == value:
         return dict(out, unchanged=True, note=f"Expected Cost already reads {money(value)}; nothing written")
     if a.dry_run:
@@ -718,7 +755,8 @@ def cmd_expected(a):
         ledger(dict(out, kind="unlanded"))
         raise RuntimeError(f"Expected Cost on {a.cost} reads {after!r} after writing {value}: the write did not land")
     ledger(dict(out, kind="write", why=a.why))
-    return comment(a.cost, f"{stamp()}: Expected Cost changed from {money(before)} to {money(value)} by an agent, on "
+    return comment(a.cost, f"{stamp()}: Expected Cost changed from {money(before)} to "
+                           f"{meaning or money(value)} by an agent, on "
                            f"the RECORD CHANGE line of the card Kevin approved, task {task['id']} "
                            f"({tr.task_label(task)}). Why: {why_text(a)}", out)
 
