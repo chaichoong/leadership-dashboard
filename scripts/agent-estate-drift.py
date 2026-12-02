@@ -383,11 +383,24 @@ def line_date(line):
     return "%s-%02d-%02d" % (m.group(6), mon, int(m.group(4))) if mon else ""
 
 
+# The new rule as the live files state it (round 4 of PR 1066, 2 Dec 2026): a line that carries the ruling's own
+# date or card id, or that forbids the old way ("never in Roy's name", "not as Roy"), states the new rule.
+SIGNOFF_RULING_MARK_RE = re.compile(r"\b26 Nov(?:ember)? 2026\b|\b2026-11-26\b|\brecVkxhoYY0BrTSJU\b", re.I)
+SIGNOFF_FORBIDS_RE = re.compile(
+    r"\b(?:never|not|nor|no longer)\b[ \t]+(?:[\w'’-]+[ \t]+){0,3}?(?:in|as|under|with|from|by)[ \t]+(?:the[ \t]+)?"
+    r"Roy\b", re.I)
+ISO_DATE_RE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
+
+
 def signoff_line_exempt(line):
-    """True when a sign-off pattern's hit on this line is history or Adobe's, never a rule stated today."""
+    """True when a sign-off pattern's hit on this line is history, Adobe's, or the new rule, never the old rule."""
+    line = line or ""
     day = line_date(line)
-    return bool((day and day < SIGNOFF_RULING_DAY) or SIGNOFF_HISTORY_RE.search(line or "")
-                or SIGNOFF_ADOBE_RE.search(line or ""))
+    # A date before the ruling anywhere in the line (a past ruling's file name, a log line) makes it history.
+    earlier = any(d < SIGNOFF_RULING_DAY for d in ISO_DATE_RE.findall(line))
+    return bool((day and day < SIGNOFF_RULING_DAY) or earlier or SIGNOFF_HISTORY_RE.search(line)
+                or SIGNOFF_ADOBE_RE.search(line) or SIGNOFF_RULING_MARK_RE.search(line)
+                or SIGNOFF_FORBIDS_RE.search(line))
 
 
 # The patterns signoff_line_exempt applies to: every RETIRED entry dated the day of the ruling.
@@ -638,6 +651,12 @@ SIGNOFF_VARIANTS = (
     "Write in Roy's voice.",
     "Under Roy's name, every letting-agent chase.",
     "   R. Lavin",
+    # Real old-rule lines found live on 2 Dec 2026 (round 4 of PR 1066).
+    'Texts to tenants are signed "Roy, Agile Lets".',
+    'Every chase text ending "Roy, Agile Lets" goes by ClickSend.',
+    "Letting-agent chases go from info@, signed Roy.",
+    "Contractor emails are signed Roy Lavin, each one a card.",
+    "The sign-off is still Roy Lavin then Agile Lets, in his voice.",
 )
 # Lines that name the old sign-off and are NOT stale: each must not fire.
 SIGNOFF_NOT_STALE = (
@@ -655,6 +674,13 @@ SIGNOFF_NOT_STALE = (
     "ASSIGN_ANCHOR falls back to Roy Lavin for the signature box.",
     "Roy's assistant answers from info@.",
     "Thanks to Roy's work, the house is let.",
+    # The new rule as the live files word it, a past ruling's file name, and a dated brain link (round 4).
+    'Property mail is written as "we" and signed "Agile Lets", never in Roy\'s name (26 Nov 2026, card '
+    'recVkxhoYY0BrTSJU), and goes from info@agilelets.co.uk',
+    "signed `Agile Lets`, never in Roy's name (Kevin, 26 Nov 2026, card recVkxhoYY0BrTSJU). The",
+    "Mail to tenants is signed Agile Lets, not as Roy.",
+    "Absorbed today: 2026-10-22 An email sent as Roy is written by Roy, from info@agilelets.co.uk",
+    "Brain: `Decisions/2026-10-22 An email sent as Roy is written by Roy, from info@agilelets.co.uk.md`.",
 )
 
 
