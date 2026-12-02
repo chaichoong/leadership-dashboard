@@ -73,6 +73,21 @@ else
   echo "agent-tools: gh not found on PATH or at its known locations; any gh step this run will fail" >&2
 fi
 
+# THE MAIN CHECKOUT IS BROUGHT CURRENT BEFORE THE RUN STARTS (findings 20261129-agent-dispatch-1492 and -1493).
+# Nothing refreshed it on a clock, so on 29 Nov 2026 two approved jobs met a checkout 3 commits behind and the
+# command each needed was not on disk. Every runner sources this file before claude starts, so the refresh is
+# made here, by refresh-main-checkout.py --at-start: never over uncommitted work, never while another run is
+# working from the checkout, and a refusal is one MAIN CHECKOUT STALE line saying why (AGENT_CHECKOUT_STATE
+# carries it into the run). Only for the main checkout itself: a worktree, or a test's copy, is never moved.
+__AT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "$(dirname "$__AT_DIR")" = "${AGENT_MAIN_CHECKOUT:-/Users/kevinbrittain/Projects/leadership-dashboard}" ] \
+   && [ -z "${AGENT_SKIP_CHECKOUT_REFRESH:-}" ]; then
+  AGENT_CHECKOUT_STATE="$(/usr/bin/python3 "$__AT_DIR/refresh-main-checkout.py" --at-start --repo "$(dirname "$__AT_DIR")" 2>&1 | tail -1)"
+  export AGENT_CHECKOUT_STATE
+  echo "agent-tools: $AGENT_CHECKOUT_STATE" >&2
+fi
+unset __AT_DIR
+
 # LET THE AGENTS FINISH (25 Sep 2026). `claude -p` waits 600 seconds for the
 # agents a run starts in the background, then terminates them: "Background
 # tasks still running after 600s; terminating." Three hand-back runs hit it that
