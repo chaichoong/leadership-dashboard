@@ -284,6 +284,10 @@ function buildHtml(spec) {
      address line on one printed line; a wrap would add a line Pingen reads. */
   .to { position: absolute; top: ${fit.topMm}mm; left: ${ADDRESS_LEFT_MM}mm;
         white-space: pre; line-height: ${fit.lineHeight};
+        /* No ligatures in the address: Chromium prints "fi" as one glyph with
+           a zero-width label behind it, and the pre-flight refuses any
+           zero-width character in the postage area (2 Dec 2026). */
+        font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0;
         font-size: ${fit.fontPt}pt; }
   .sender { position: absolute; top: 20mm; right: 25mm; text-align: right;
             font-size: 10pt; }

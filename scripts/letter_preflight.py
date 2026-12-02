@@ -121,6 +121,138 @@ def _invisible(span):
     return flags is not None and not flags & (_FILLED | _STROKED)
 
 
+# ── THE POSTAGE AREA IS AN ALLOW-LIST (coordinator's ruling, 2 Dec 2026) ────
+# Two rounds of attack on PR 1077 each found a way to print one address while
+# the text layer said another (hidden /ActualText labels, hairline outlines,
+# invisible text, a zero-width font under a faint, white or covered copy of
+# the declared address). Chasing tricks one at a time does not end, so inside
+# the postage area (20-109.5mm across, 40-87.5mm down on page 1) the pre-flight
+# accepts ONLY text that meets every rule below, and refuses anything else by
+# name. Outside the postage area the ordinary checks apply.
+#   1. plain fill (render mode 0), fully opaque;
+#   2. a dark colour: every RGB channel at or below DARK_MAX (0.35). The
+#      builder writes the address in black (#000);
+#   3. every character has a positive advance width. A zero-width character
+#      is a refusal, never a drop. This also refuses /ActualText on an address
+#      line: MuPDF appends the label as zero-width characters. The builder
+#      turns ligatures off in the address, the one place Chromium used them;
+#   4. an embedded font that is not Type 3;
+#   5. size: below MIN_ADDRESS_PT (9pt) is a warning, as before; below
+#      MIN_LEGIBLE_PT (6pt) is a refusal.
+# And NOTHING else may be drawn there: any path (filled or stroked, any
+# colour, white included), image, shading or clip that cuts into the area.
+# The builder draws nothing in the postage area but the address text
+# (measured: MuPDF's draw log for a builder letter shows only filled text
+# there; its one path, the footer rule, prints at 278mm).
+DARK_MAX = 0.35
+MIN_LEGIBLE_PT = 6.0
+ZERO_WIDTH_PT = 0.01
+
+
+def _font_key(name):
+    """Comparable font name: no subset prefix, no style or foundry suffix."""
+    s = str(name or "").split("+")[-1].lower()
+    for suffix in ("regular", "psmt", "mt"):
+        s = s.replace(suffix, "")
+    return "".join(ch for ch in s if ch.isalpha())
+
+
+def _postage_allow_list(page, fitz):
+    problems = []
+    fonts = page.get_fonts()
+    type3 = [f for f in fonts if f[2] == "Type3"]
+    allowed_fonts = {_font_key(f[3]) for f in fonts if f[2] != "Type3" and f[1] != "n/a"}
+    allowed_fonts.discard("")
+
+    def where(box):
+        page_mm = _mm(page.rect)
+        box = (max(box[0], 0), max(box[1], 0), min(box[2], page_mm[2]), min(box[3], page_mm[3]))
+        return f"{box[0]:.1f}-{box[2]:.1f}mm across, {box[1]:.1f}-{box[3]:.1f}mm down"
+
+    # Everything MuPDF draws, from its own draw log. Only filled text may be
+    # here; the text itself is judged character by character below.
+    drawn = []
+    for kind, rect in page.get_bboxlog():
+        box = _mm(rect)
+        if not _overlaps(box, POSTAGE_AREA) or kind in ("fill-text", "ignore-text"):
+            continue                    # ignore-text is reported as invisible text
+        if kind.startswith("clip") and box[0] <= POSTAGE_AREA[0] and box[1] <= POSTAGE_AREA[1] \
+                and box[2] >= POSTAGE_AREA[2] and box[3] >= POSTAGE_AREA[3]:
+            continue                    # a clip round the whole area hides nothing in it
+        label = {"fill-path": "a filled shape", "stroke-path": "a stroked line",
+                 "fill-image": "an image", "fill-imgmask": "an image mask",
+                 "fill-shade": "a shading", "stroke-text": "outlined (stroked) text"}.get(
+                     kind, f"a drawing operation ({kind})")
+        drawn.append(f"page 1: {label} is drawn in the postage area ({where(box)}); only the "
+                     "address text may be there, and a shape of any colour, white included, "
+                     "can hide or fake it")
+    problems.extend(_capped(drawn, "drawings in the postage area"))
+
+    if type3:
+        problems.append("page 1 carries a Type 3 font (glyphs drawn as shapes), so text in the "
+                        "postage area cannot be proved to be an embedded outline font. Use an "
+                        "embedded TrueType or OpenType font on page 1")
+
+    # Render mode, from MuPDF's text trace: 0 = fill only. A stroke (1) or a
+    # fill-and-stroke (it appears as a fill AND a stroke) is not mode 0.
+    trace = []
+    for s in page.get_texttrace():
+        box = _mm(s["bbox"])
+        if not _overlaps(box, POSTAGE_AREA):
+            continue
+        text = "".join(chr(c[0]) for c in s.get("chars", []) if c[0] > 0)
+        if s.get("type") != 0:
+            trace.append(f'page 1: postage-area text "{_snippet(text)}" is not plain filled text '
+                         f"(render type {s.get('type')}); only render mode 0 is accepted")
+        elif float(s.get("opacity", 1)) < 0.999:
+            trace.append(f'page 1: postage-area text "{_snippet(text)}" is {s.get("opacity"):.3f} '
+                         "opaque; only fully opaque text is accepted")
+    problems.extend(_capped(trace, "text runs with the wrong render mode or opacity"))
+
+    spans = []
+    for block in page.get_text("rawdict", flags=_text_flags(fitz)).get("blocks", []):
+        for line in block.get("lines", []):
+            for s in line.get("spans", []):
+                if s.get("chars") and _overlaps(_mm(s["bbox"]), POSTAGE_AREA):
+                    spans.append(s)
+    text_faults = {}               # one list per rule, each capped on its own
+
+    def fault(rule, msg):
+        text_faults.setdefault(rule, []).append(msg)
+
+    for s in spans:
+        chars = s["chars"]
+        printed = "".join(c["c"] for c in chars if c["bbox"][2] - c["bbox"][0] > ZERO_WIDTH_PT)
+        name = f'page 1: postage-area text "{_snippet(printed.strip() or "".join(c["c"] for c in chars))}"'
+        alpha = s.get("alpha", 255)
+        flags = s.get("char_flags")
+        if alpha != 255:
+            fault("opacity", f"{name} is {alpha}/255 opaque; only fully opaque text is accepted")
+        if flags is not None and flags & (_FILLED | _STROKED | 64) != _FILLED:
+            fault("mode", f"{name} is not plain filled text (character flags {flags}); only "
+                               "render mode 0 is accepted")
+        colour = int(s.get("color") or 0)
+        rgb = ((colour >> 16) & 255, (colour >> 8) & 255, colour & 255)
+        if max(rgb) > DARK_MAX * 255:
+            fault("colour", f"{name} is coloured rgb{tuple(round(c / 255, 2) for c in rgb)}; "
+                               f"address text must be dark (every channel at or below {DARK_MAX})")
+        zero = [c["c"] for c in chars if c["bbox"][2] - c["bbox"][0] <= ZERO_WIDTH_PT]
+        if zero:
+            fault("zero", f"{name} has {len(zero)} character(s) with no width "
+                               f"({_snippet(''.join(zero))}); a character that takes no space "
+                               "either prints nowhere or carries a hidden label (/ActualText)")
+        if _font_key(s.get("font")) not in allowed_fonts:
+            fault("font", f"{name} is set in \"{s.get('font')}\", which is not one of the "
+                               "page's embedded, non-Type 3 fonts")
+        size = float(s.get("size") or 0)
+        if size < MIN_LEGIBLE_PT:
+            fault("size", f"{name} is set at {size:.2f}pt, below the {MIN_LEGIBLE_PT:g}pt "
+                               "this check accepts in the postage area")
+    for rule in ("opacity", "mode", "colour", "zero", "font", "size"):
+        problems.extend(_capped(text_faults.get(rule, []), "runs with the same fault"))
+    return problems
+
+
 def _elements(page, fitz):
     """Every printed thing on a page as (kind, label, (x0, y0, x1, y1) in mm, size_pt).
 
@@ -296,10 +428,7 @@ def check_pdf(path):
                                   "the envelope would not be the one checked. Remove it")
                     continue
                 if kind != "text":
-                    window.append(f"page 1: {label} sits in the postage area around the address "
-                                  f"window ({box[0]:.1f}-{box[2]:.1f}mm across, {box[1]:.1f}-"
-                                  f"{box[3]:.1f}mm down); only the address may be there")
-                    continue
+                    continue                  # drawings are judged by _postage_allow_list
                 if _overlaps(box, ADDRESS_AREA):
                     address_items.append((box, label))
                     if pt is not None and pt < MIN_ADDRESS_PT - 0.05:
@@ -311,6 +440,7 @@ def check_pdf(path):
                                   "(22-107.5mm across, 60-85.5mm down) and nothing else may sit "
                                   "within 20-109.5mm across, 40-87.5mm down")
             problems.extend(_capped(window, "items in the postage area"))
+            problems.extend(_postage_allow_list(page, fitz))
             address = _join_lines(address_items)
             if small:
                 warnings.append(f"the address is set at {min(small):.1f}pt; Pingen asks for "

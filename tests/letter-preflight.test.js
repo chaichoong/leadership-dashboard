@@ -25,14 +25,38 @@ const ADDRESS = ['Accounts Team', 'Example Lending Limited', 'Sampletown', 'ZZ1 
 
 let dir;
 
+// The builder's own letters must still pass the allow-list.
+const BUILDER_CONTROLS = {
+  ctl_three: ['Accounts Team', 'Example Lending Limited', 'ZZ1 1ZZ'],
+  ctl_four: ADDRESS,
+  ctl_five: ['Accounts Team', 'Example Lending Limited', 'Unit 4 Fictional Park', 'Sampletown', 'ZZ1 1ZZ'],
+  ctl_six: ['Accounts Team', 'Example Lending Limited', 'Unit 4 Fictional Park', 'Imaginary Road', 'Sampletown', 'ZZ1 1ZZ'],
+  ctl_accents: ['Mme Zoë Brontë', 'Café Street', 'Sampletown', 'ZZ1 1ZZ'],
+  ctl_ligature: ['Mr Griffin Officer', 'Flat 2 Waffle House', 'Griffin Close', 'Sampletown', 'ZZ1 1ZZ'],
+};
+
 // One good letter from the builder, then one broken copy per Pingen rule.
 function makeFixtures() {
   const r = spawnSync('node', ['-e', `
     const m = require(${JSON.stringify(GEN)});
     const s = { to: ${JSON.stringify(ADDRESS)}, body: ['A short fixture letter with invented details.'],
                 signoff: 'Yours faithfully', signatory: 'A Person' };
-    m.__renderForTest(m.buildHtml(s), ${JSON.stringify(join(dir, 'good.pdf'))}, s.to)
-      .then(() => console.log('ok')).catch((e) => { console.error(e.message); process.exit(1); });
+    const out = (n) => ${JSON.stringify(dir)} + '/' + n + '.pdf';
+    const builder = ${JSON.stringify(BUILDER_CONTROLS)};
+    (async () => {
+      await m.__renderForTest(m.buildHtml(s), out('good'), s.to);
+      for (const [name, to] of Object.entries(builder)) {
+        const spec = { to, body: ['A short fixture letter with invented details.'] };
+        m.validate(spec);
+        await m.__renderForTest(m.buildHtml(spec), out(name), spec.to);
+      }
+      // A Type 3 font in the window: Chromium draws characters Helvetica
+      // lacks as Type 3 shapes. validate() now refuses this address, so the
+      // HTML is rendered directly to get the shape.
+      const cjk = ['山田 太郎', 'Example Lending Limited', 'Sampletown', 'ZZ1 1ZZ'];
+      await m.__renderForTest(m.buildHtml({ to: cjk, body: ['x'] }), out('rule_type3'), cjk);
+      console.log('ok');
+    })().catch((e) => { console.error(e.message); process.exit(1); });
   `], { encoding: 'utf8', env: { ...process.env, NODE_PATH: join(ROOT, 'node_modules') } });
   if (r.status !== 0) throw new Error(r.stderr);
   execFileSync('python3', ['-c', `
@@ -90,7 +114,7 @@ def page_with(lines, **kw):
     doc = fitz.open(); p = doc.new_page(width=210 * MM, height=297 * MM)
     p.insert_font(fontname="AR", fontfile=ARIAL)
     for i, l in enumerate(lines):
-        p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="AR", fontsize=11, **kw)
+        p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, **{"fontname": "AR", "fontsize": 11, **kw})
     return doc, p
 
 def body(p):
@@ -126,6 +150,65 @@ assert [d["width"] for d in p.get_drawings()] == [0.0], "the hairline fixture mu
 save(doc, "hairline")
 # Control: the same page with nothing hidden and nothing drawn.
 doc, p = page_with(DECL); body(p); save(doc, "clean_arial")
+
+# ── Round 2 (the postage-area allow-list). Each shape is built here.
+VERDANA = "/System/Library/Fonts/Supplemental/Verdana.ttf"
+
+def zero_widths(doc, page, fontname):
+    """Every character of the named font on the page gets advance width 0."""
+    for f in page.get_fonts():
+        if f[4] == fontname:
+            desc = doc.xref_get_key(f[0], "DescendantFonts")[1]
+            dx = int(re.findall(r"([0-9]+) 0 R", desc)[0])
+            doc.xref_set_key(dx, "W", "[]"); doc.xref_set_key(dx, "DW", "0")
+
+def by_hand(p, lines, fontname="AR", fontfile=ARIAL):
+    """Each letter placed by its own text object, as a zero-width font needs."""
+    font = fitz.Font(fontfile=fontfile)
+    for i, l in enumerate(lines):
+        x = 25 * MM
+        for ch in l:
+            if ch != " ":
+                p.insert_text((x, (68 + i * 4.8) * MM), ch, fontname=fontname, fontsize=11)
+            x += font.text_length(ch, fontsize=11)
+
+def zw2(how):
+    """The wrong address in a zero-width font, the declared one on top in a
+    second font that prints no ink (attack round 2 on PR 1077)."""
+    doc = fitz.open(); p = doc.new_page(width=210 * MM, height=297 * MM)
+    p.insert_font(fontname="AR", fontfile=ARIAL); p.insert_font(fontname="VE", fontfile=VERDANA)
+    by_hand(p, WRONG)
+    if how == "underwhitebox":
+        for i, l in enumerate(DECL):
+            p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="VE", fontsize=11)
+        p.draw_rect(fitz.Rect(24 * MM, 63 * MM, 90 * MM, 84 * MM), color=None, fill=(1, 1, 1))
+    kw = {"alpha1": {"fill_opacity": 1 / 255}, "white": {"color": (1, 1, 1)}}.get(how)
+    if kw is not None:
+        for i, l in enumerate(DECL):
+            p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="VE", fontsize=11, **kw)
+    for i in range(6):
+        p.insert_text((25 * MM, (110 + i * 5) * MM), "An ordinary line of body text, number %d." % i,
+                      fontname="VE", fontsize=10)
+    zero_widths(doc, p, "AR")
+    save(doc, "zw2_" + how)
+
+for how in ("alpha1", "white", "underwhitebox"):
+    zw2(how)
+
+# One rule broken at a time, each on an otherwise clean page.
+doc, p = page_with(DECL, color=(1, 1, 1)); body(p); save(doc, "rule_white_text")
+doc, p = page_with(DECL, fill_opacity=0.5); body(p); save(doc, "rule_half_opaque")
+doc, p = page_with(DECL, render_mode=2); body(p); save(doc, "rule_fill_and_stroke")
+doc, p = page_with(DECL, fontsize=4); body(p); save(doc, "rule_tiny")
+doc, p = page_with(DECL); body(p)
+p.draw_rect(fitz.Rect(30 * MM, 45 * MM, 60 * MM, 55 * MM), color=None, fill=(1, 1, 1)); save(doc, "rule_white_box")
+doc = fitz.open(); p = doc.new_page(width=210 * MM, height=297 * MM)
+p.insert_font(fontname="AR", fontfile=ARIAL); p.insert_font(fontname="VE", fontfile=VERDANA)
+by_hand(p, DECL)
+for i in range(6):
+    p.insert_text((25 * MM, (110 + i * 5) * MM), "An ordinary line of body text, number %d." % i,
+                  fontname="VE", fontsize=10)
+zero_widths(doc, p, "AR"); save(doc, "rule_zero_width")
 `, dir]);
 }
 
@@ -190,7 +273,7 @@ describe('letter_preflight.py measures a PDF against Pingen\'s published rules',
   const CASES = [
     ['postcode_low', /"ZZ1 1ZZ" ends 8\d\.\dmm from the top, \d\.\dmm below the window's bottom edge \(85\.5mm\)/],
     ['ref_in_postage', /"Ref: ABC123" starts 4\d\.\dmm from the top, 1\d\.\dmm above the window's top edge \(60\.0mm\)/],
-    ['image_in_postage', /page 1: an image sits in the postage area/],
+    ['image_in_postage', /page 1: an image is drawn in the postage area/],
     ['page2_top', /page 2: text "continued text at the ve[^"]*" sits -?\d\.\dmm from the top edge/],
     ['corner', /inside the 15mm bottom-left corner/],
     ['landscape', /page 1 is landscape \(297\.0 x 210\.0mm\)/],
@@ -221,7 +304,7 @@ describe('letter_preflight.py measures a PDF against Pingen\'s published rules',
   it('M2: a width-0 (hairline) stroke in the window counts as printed', () => {
     const r = check('hairline');
     expect(r.code).toBe(2);
-    expect(r.out.problems.join('\n')).toMatch(/page 1: a line or shape sits in the postage area/);
+    expect(r.out.problems.join('\n')).toMatch(/page 1: a stroked line is drawn in the postage area/);
   });
 
   for (const name of ['invisible_mode3', 'invisible_alpha0']) {
@@ -231,6 +314,47 @@ describe('letter_preflight.py measures a PDF against Pingen\'s published rules',
       expect(r.out.problems.join('\n'))
         .toMatch(/page 1: invisible text "Accounts Team" sits in the postage area .* does not print/);
       expect(r.out.address_lines, 'invisible text was read as the address').toEqual([]);
+    });
+  }
+
+  // ── Round 2: the postage area is an allow-list.
+  for (const [name, to] of Object.entries(BUILDER_CONTROLS)) {
+    it(`control: the builder's own letter passes the allow-list (${name})`, () => {
+      const r = check(name);
+      expect(r.code, JSON.stringify(r.out.problems)).toBe(0);
+      expect(r.out.address_lines).toEqual(to);
+    });
+  }
+
+  const ZW = /character\(s\) with no width/;
+  for (const [name, own] of [
+    ['zw2_alpha1', /is 0\.004 opaque|is 1\/255 opaque/],
+    ['zw2_white', /is coloured rgb\(1\.0, 1\.0, 1\.0\); address text must be dark \(every channel at or below 0\.35\)/],
+    ['zw2_underwhitebox', /a filled shape is drawn in the postage area/],
+  ]) {
+    it(`round 2: ${name} is refused for the zero-width font AND for its own trick`, () => {
+      const r = check(name);
+      expect(r.code).toBe(2);
+      const text = r.out.problems.join('\n');
+      expect(text).toMatch(ZW);
+      expect(text).toMatch(own);
+    });
+  }
+
+  for (const [name, want] of [
+    ['rule_white_text', /"Accounts Team" is coloured rgb\(1\.0, 1\.0, 1\.0\); address text must be dark/],
+    ['rule_half_opaque', /"Accounts Team" is (128\/255|0\.502) opaque; only fully opaque text is accepted/],
+    ['rule_fill_and_stroke', /"Accounts Team" is not plain filled text \(render type 1\); only render mode 0/],
+    ['rule_tiny', /"Accounts Team" is set at 4\.00pt, below the 6pt this check accepts/],
+    ['rule_white_box', /page 1: a filled shape is drawn in the postage area \(30\.0-60\.0mm across, 45\.0-55\.0mm down\)/],
+    ['rule_zero_width', /"[^"]*" has \d+ character\(s\) with no width/],
+    ['rule_type3', /page 1 carries a Type 3 font/],
+    ['rule_type3', /is set in "Unnamed-T3", which is not one of the page's embedded, non-Type 3 fonts/],
+  ]) {
+    it(`allow-list: ${name} is refused with its own message`, () => {
+      const r = check(name);
+      expect(r.code).toBe(2);
+      expect(r.out.problems.join('\n')).toMatch(want);
     });
   }
 
