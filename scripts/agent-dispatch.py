@@ -106,6 +106,7 @@ from agent_email_format import (  # noqa: E402
     strip_track_record,
     validate_submission as validate_email_submission,
     validate_submission_any as validate_any_submission,
+    parse_post_output,
     PERSONAL_SENDER,
     REDIRECT_BODY,
     RULE_STAMP,
@@ -7869,6 +7870,229 @@ def gmail_property_problem(parsed, name, description="", notes="", tier1=False, 
             "for his own matters away from those tasks: HMRC, solicitors, banks, his insurers and lenders")
 
 
+# 13. THE SAME MATTER, ALREADY APPROVED OR DONE (Kevin, 1 Dec 2026). From 17 Nov to 1 Dec 2026 he rejected 17
+# cards with "This has already been dealt with elsewhere". A card is refused at submit while ANOTHER task on the
+# same matter was approved by him, or completed, in the last SAME_MATTER_DAYS, or waits on him now, unless the
+# agent names that task and says in one sentence why this card is not the same thing (--differs-from); the
+# card then goes to him with a code-written SAME MATTER FOUND line the page shows at the top. "The same matter"
+# comes from structure only, the create gate's own readers, never a word match:
+#   A. ONE EMAIL, ONE DATE: both tasks were raised from the same email (an id in common in the Inbound URL
+#      field) and both names carry the same date (the gate's diary_date).
+#   B. ONE REFERENCE, ONE SUBJECT: both names carry the same strong reference (the gate's _reference_ids: six
+#      digits or more, or digits inside a token such as "INV-13974", never a house number) AND the gate's
+#      subject key (dupe_task_key) is the same.
+# A parent and its child (CHILD OF), two siblings held together and the task itself never count. Measured read-
+# only on the 563 verdicts of 17 Nov to 1 Dec 2026 before choosing: the same email alone refused 10 cards Kevin
+# approved as-is (two padel dates in one booking email, two of Roy's asks on one thread, a weekly invoice
+# thread), the gate's fold verdict 18, the tenancy link 4 (all rent lane), a shared reference alone 1 plus 19
+# tier-1 banners (an account number spans many letters); A and B together refuse 1 approved-as-is card and catch
+# 2 of the 17. Kinds with a check of their own (tier 1, a bill, a rent chase, certificate work) and anything that
+# acts on nothing are never refused by this: they gain the line as information only. A check that cannot run
+# lets the card through as before with a NOT CHECKED stamp.
+SAME_MATTER_DAYS = 30
+SAME_MATTER_MAX = 3
+SAME_MATTER_MARK = "SAME MATTER FOUND"
+SAME_MATTER_LEAD = "A related card ("
+SAME_MATTER_MIN_WHY = 20
+SAME_MATTER_INFO = "Code found it and does not stop this kind of card for it, so check it is not the same thing."
+_EMAIL_ID_RE = re.compile(r"#(?:all|inbox)/([0-9a-f]{8,})")
+
+
+def same_matter_mark_problem(*texts):
+    """Why an agent's own words may not be submitted or noted: they carry the line only code writes."""
+    for text in texts:
+        low = str(text or "").lower()
+        for mark in (SAME_MATTER_MARK, SAME_MATTER_LEAD):
+            if mark.lower() in low:
+                return (f"it carries '{mark}', a line only the dispatcher writes (it names a related card it found). "
+                        "Take it out; to say why this card differs, use --differs-from <task id> \"<why>\"")
+    return ""
+
+
+def same_matter_kind_excluded(tf, own, task_type, tier1):
+    """'' when rule 13 may refuse this card, else the kind that keeps its own check (it gains the line only)."""
+    name = str(tf.get(AF["name"]) or "")
+    notes, desc = tf.get(AF["notes"]), tf.get(AF["description"])
+    if tier1:
+        return "tier 1"
+    if payment_card(name, own, task_type) or PAID_CHECK_RE.search(own or ""):
+        return "a bill"
+    if rent_chase_card(name, notes, desc):
+        return "a rent chase"
+    if name.startswith(COMPLIANCE_TASK_PREFIX) and certificate_type(name):
+        return "certificate work"
+    return ""
+
+
+def _email_ids(fields):
+    return set(_EMAIL_ID_RE.findall(str((fields or {}).get(INBOUND_URL_FIELD) or "")))
+
+
+def same_matter_signal(fa, fb):
+    """'A' / 'B' when the two tasks' fields are one matter by structure, else ''."""
+    gate = _gate()
+    na, nb = str(fa.get(AF["name"]) or ""), str(fb.get(AF["name"]) or "")
+    if _email_ids(fa) & _email_ids(fb):
+        da, db = gate.diary_date(na), gate.diary_date(nb)
+        if da and db and da == db:
+            return "A"
+    refs = gate._reference_ids(na) & gate._reference_ids(nb)
+    if refs and gate.dupe_task_key(na) and gate.dupe_task_key(na) == gate.dupe_task_key(nb):
+        return "B"
+    return ""
+
+
+def same_matter_state(fields, now=None):
+    """(state, when) for a related task: ('approved'|'completed'|'waiting', datetime), or None."""
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=SAME_MATTER_DAYS)
+    status, outcome = sel(fields.get(AF["status"])), sel(fields.get(AF["approvalOutcome"]))
+    if status == "Approval" and links(fields.get(AF["sentForApprovalBy"])):
+        return ("waiting", None)
+    at = _utc(fields.get(AF["approvedAt"]))
+    if outcome in APPROVED and at and since <= at <= now:
+        return ("approved", at)
+    done = str(fields.get(AF["completion"]) or "")
+    done_at = _utc(done if "T" in done else (done + "T12:00:00Z" if done else ""))
+    if status == "Completed" and outcome != "Rejected" and done_at and since <= done_at <= now:
+        return ("completed", done_at)
+    return None
+
+
+def same_matter_formula(tf):
+    """The read for the candidates, or '' when the card carries nothing rule 13 can match on."""
+    gate = _gate()
+    name = str(tf.get(AF["name"]) or "")
+    finds = []
+    if gate.diary_date(name):
+        finds += [f"FIND({_airtable_quote(i)}, {{Inbound Note URL Link}}&'')" for i in sorted(_email_ids(tf))]
+    if gate.dupe_task_key(name):
+        finds += [f"FIND({_airtable_quote(sid.split(':', 1)[1])}, {{Task Name}}&'')"
+                  for sid in sorted(gate._reference_ids(name))]
+    if not finds:
+        return ""
+    return (f"AND(OR({','.join(finds)}), OR({{Status}}='Approval', "
+            f"IS_AFTER({{Approved At}}, DATEADD(NOW(), -{SAME_MATTER_DAYS + 1}, 'days')), "
+            f"IS_AFTER({{Completion Date}}, DATEADD(TODAY(), -{SAME_MATTER_DAYS + 1}, 'days'))))")
+
+
+def same_matter_found(task_rec, fetch=None, now=None):
+    """The other tasks on the same matter, newest first, at most SAME_MATTER_MAX:
+    [{"id", "name", "state", "when", "signal"}]. Raises when the read fails (the caller says NOT CHECKED)."""
+    tid = (task_rec or {}).get("id")
+    tf = (task_rec or {}).get("fields") or {}
+    formula = same_matter_formula(tf)
+    if not formula:
+        return []
+    rows = (fetch or (lambda f: query_records(TASKS, f, list(AF.values()) + [INBOUND_URL_FIELD])))(formula)
+    if rows is None:
+        raise RuntimeError("the read returned nothing at all")
+    desc = str(tf.get(AF["description"]) or "")
+    found = []
+    for r in rows:
+        rid, rf = r.get("id"), r.get("fields") or {}
+        if not rid or rid == tid or f"CHILD OF {rid}" in desc \
+                or f"CHILD OF {tid}" in str(rf.get(AF["description"]) or "") \
+                or held_together(tid, tf.get(AF["notes"]), r):
+            continue
+        signal = same_matter_signal(tf, rf)
+        state = same_matter_state(rf, now) if signal else None
+        if not state:
+            continue
+        found.append({"id": rid, "name": " ".join(str(rf.get(AF["name"]) or "").split())[:120],
+                      "state": state[0], "when": state[1], "signal": signal})
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    found.sort(key=lambda x: x["when"] or far, reverse=True)
+    return found[:SAME_MATTER_MAX]
+
+
+def same_matter_said(differs):
+    """{task id: sentence} from the --differs-from pairs, whitespace made one space."""
+    out = {}
+    for pair in differs or []:
+        rid, why = (list(pair) + ["", ""])[:2]
+        out[str(rid or "").strip()] = " ".join(str(why or "").split())[:300]
+    return out
+
+
+def same_matter_when(item):
+    if item["state"] == "waiting":
+        return "is waiting on you now"
+    d = item["when"].astimezone(LONDON)
+    verb = "was approved on" if item["state"] == "approved" else "was done on"
+    return f"{verb} {d.day} {d.strftime('%b %Y')}"
+
+
+def same_matter_banner(item, why=""):
+    """The one line the page shows at the top of the card. Built by code only."""
+    head = f"{SAME_MATTER_LEAD}{item['name']}) {same_matter_when(item)}."
+    return head + (f" The agent says this one is different because: {why}" if why else f" {SAME_MATTER_INFO}")
+
+
+def same_matter_problem(found, said, excluded):
+    """Why the card must not go up as it stands, or ''. A kind with its own check is never refused here."""
+    if excluded:
+        return ""
+    ids = {f["id"] for f in found}
+    stray = sorted(set(said) - ids)
+    if stray:
+        return (f"--differs-from names {', '.join(stray)}, which is not a task this check found on the same matter "
+                f"({', '.join(sorted(ids)) or 'it found none'}). Name only a task the refusal named")
+    short = sorted(r for r, w in said.items() if len(w) < SAME_MATTER_MIN_WHY)
+    if short:
+        return (f"the --differs-from sentence for {', '.join(short)} is too short to tell Kevin anything (at least "
+                f"{SAME_MATTER_MIN_WHY} characters): say what makes this card a different job")
+    marked = same_matter_mark_problem(*said.values())
+    if marked:
+        return marked
+    open_ = [f for f in found if f["id"] not in said]
+    if not open_:
+        return ""
+    lines = "\n".join(f"         {f['id']} \"{f['name']}\" ({same_matter_when(f).replace('you', 'Kevin')})"
+                      for f in open_)
+    flags = " ".join(f"--differs-from {f['id']} \"<why>\"" for f in open_)
+    return ("another task on the same matter has already been approved, done, or is waiting on Kevin (Kevin, 1 Dec "
+            "2026: 17 cards rejected in a fortnight as \"already been dealt with elsewhere\"):\n" + lines + "\n"
+            "       Read it first (python3 scripts/agent-dispatch.py history --task <its id>, or its Agent Output). If it "
+            "covers this, do not send Kevin this card: carry the work on that task, or close this one with CLOSE "
+            "PROPOSAL: duplicate of <its id>. If this card is still needed, submit again with one sentence per task "
+            f"saying why it is not the same thing: {flags}. Kevin then sees that task and your sentence at the top "
+            "of the card")
+
+
+# 14. A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026). Since PR 1053 send-letter.py posts only the PDF on the
+# card whose file name is the DOCUMENT's, the copy Kevin could open before he approved. A POST card without that
+# copy can never be posted and would come back to him a second time, so it is refused here.
+def post_letter_problem(output, attach_paths, notes):
+    """Why a POST card cannot be posted as submitted, or ''."""
+    own = agent_own_text(output)
+    if detect_kind(own) != "post":
+        return ""
+    try:
+        doc = parse_post_output(own).get("document") or ""
+    except EmailFormatError:
+        return ""                     # the Correspondence shape check says what is wrong with it
+    base = os.path.basename(str(doc).strip())
+    if not base:
+        return ""
+    now = {os.path.basename(p): p for p in (attach_paths or [])}
+    if base not in now and base not in files_this_round(notes):
+        return (f"it is a letter to post, and the card does not carry the letter: send-letter.py posts only the PDF "
+                f"on the card named {base!r}, so without it this card could never be posted and would come back to "
+                f"Kevin a second time. Submit again with the same file attached: --attach {doc}")
+    real = os.path.realpath(os.path.expanduser(str(doc)))
+    if base in now and os.path.isfile(real):
+        with open(os.path.realpath(os.path.expanduser(now[base])), "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+        with open(real, "rb") as fh:
+            want = hashlib.sha256(fh.read()).hexdigest()
+        if got != want:
+            return (f"the file attached as {base!r} is not the DOCUMENT the letter names ({doc}): send-letter.py "
+                    "would refuse to post it because it differs from the copy Kevin approved. Attach the DOCUMENT "
+                    f"itself: --attach {doc}")
+    return ""
+
+
 def cmd_submit_group(args):
     """`submit`, with --siblings: a property group submitted once on its lead."""
     siblings = [i.strip() for i in (getattr(args, "siblings", None) or "").split(",") if i.strip()]
@@ -8160,7 +8384,8 @@ def cmd_submit(args):
             "--property <rec> --type <type>")
 
     # YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026; approval_stands). Before anything is written.
-    marked = stands_mark_problem(output, plain_task, plain_approve)
+    marked = (stands_mark_problem(output, plain_task, plain_approve)
+              or same_matter_mark_problem(output, plain_task, plain_approve))
     if marked:
         sys.exit(f"ERROR: refusing to submit {args.task}: {marked}.")
     stands = None
@@ -8231,12 +8456,36 @@ def cmd_submit(args):
     # What a check let through without looking is stamped with the card below (finding 11 of PR 950's review),
     # read once every check has run.
 
+    # THE SAME MATTER, ALREADY APPROVED OR DONE (Kevin, 1 Dec 2026; rule 13 above). Only a card that acts and is
+    # not a close: a kind with its own check gains the line and is never refused, and a read that fails is said.
+    same_matter = []
+    said = same_matter_said(getattr(args, "differs_from", None))
+    if not CLOSE_OR_STATUS_RE.match(own) and (_acts or said):
+        _sm_tier1 = (bool(args.tier1) or TIER1_BANNER in output
+                     or bool(tier_match(TIER1_PATTERNS, _name, tf_early.get(AF["description"]), tf_early.get(AF["notes"]))))
+        excluded = same_matter_kind_excluded(tf_early, own, args.type, _sm_tier1) if _acts else "a card that acts on nothing"
+        try:
+            same_matter = same_matter_found(rec_early)
+        except (Exception, SystemExit) as exc:               # noqa: BLE001 — the card goes to Kevin as before, and said
+            same_matter = None
+            note_not_checked(f"same-matter check: it could not run ({type(exc).__name__}: {str(exc)[:160]}), so code did "
+                             "not look for another task on this matter that Kevin approved or that was done")
+        if same_matter is not None:
+            problem = same_matter_problem(same_matter, said, excluded)
+            if problem:
+                sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
+        same_matter = same_matter or []
+
     # THE FILE GATE (Kevin, 8 Sep 2026): the document the action uses is on
     # the card, from this round, or the submit is refused.
     attach_names = {os.path.basename(p) for p in (getattr(args, "attach", None) or [])}
     problem = document_action_problem(output, args.type, tf_early.get(AF["notes"]), attach_names)
     if problem:
         sys.exit(f"ERROR: refusing to submit {args.task} — {problem}")
+    # A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026; rule 14 above).
+    problem = post_letter_problem(output, getattr(args, "attach", None) or [], tf_early.get(AF["notes"]))
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
 
     # THE PICTURE GATE (Kevin, 9 Sep 2026): an Operations Director post card without an openable picture link is refused.
     odp = od_picture_problem(tf_early.get(AF["name"], "") or "", output)
@@ -8605,6 +8854,14 @@ def cmd_submit(args):
     # approvals page shows it at the top of the card (apvChangedSince in os/agents/index.html).
     if stands and stands["mode"] == "changed":
         stamps.append(note_line("agent-dispatch", f"{CHANGED_MARK} (round {round_no}): {stands['banner']}"))
+    # A RELATED CARD (rule 13): one code-written line per task the same-matter check found, with the agent's
+    # sentence only when it named that very task and the sentence passed. The page shows it at the top.
+    for item in same_matter:
+        why = said.get(item["id"], "")
+        if len(why) < SAME_MATTER_MIN_WHY or same_matter_mark_problem(why):
+            why = ""
+        stamps.append(note_line("agent-dispatch", f"{SAME_MATTER_MARK} (round {round_no}, {item['id']}): "
+                                                  f"{same_matter_banner(item, why)}"))
     tf[AF["notes"]] = append_notes(tf.get(AF["notes"]), *stamps)
     tf["_receiptAdded"] = True
 
@@ -8809,6 +9066,9 @@ def cmd_annotate(args):
     if stands_mark_problem(args.note):
         # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
         sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
+    if same_matter_mark_problem(args.note):
+        # Only submit writes it (1 Dec 2026), and only for a task its same-matter check found.
+        sys.exit(f"ERROR: refusing a note on {args.task}: {same_matter_mark_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
         # status line is the clock a task rests on: a typed one would rest it with nothing filed.
@@ -18292,6 +18552,11 @@ def main():
                    help="when a Compliance card is refused because another card on the same house and "
                         "certificate waits on Kevin and it is another job: '<rec id> is a different job: <why>'. "
                         "Once per waiting card.")
+    s.add_argument("--differs-from", action="append", nargs=2, default=None, metavar=("RECID", "WHY"),
+                   help="when submit refuses a card because another task on the same matter was approved, done or "
+                        "waits on Kevin, and this card is still needed: that task's id and one sentence saying why "
+                        "this is not the same thing. Once per task the refusal named. Kevin sees both at the top "
+                        "of the card (1 Dec 2026).")
     s.add_argument("--on-payment-list", default="", metavar="RECID",
                    help="when the card says a bill will be paid and another task's MARK FOR PAYMENT card lists it: "
                         "that task's rec id (code reads its card for the block). Stamped on Notes.")

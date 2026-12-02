@@ -2849,6 +2849,33 @@ function apvChangedSince(notes){
     return { ok:true, text: head[2].trim() };
 }
 
+// A RELATED CARD ON THE SAME MATTER (1 Dec 2026). Kevin rejected 17 cards in a fortnight as "already been dealt
+// with elsewhere". Submit now looks for another task on the same matter that he approved, that was done, or that
+// waits on him, and when it lets the card through it stamps one Notes line per task it found (never the agent:
+// scripts/agent-dispatch.py same_matter_banner). Only lines under the newest SUBMITTED stamp count. A line that
+// cannot be read is shown as a warning, never dropped.
+const APV_SAME_MATTER_BODY = /^A related card \((.+)\) (?:was approved on \d{1,2} [A-Z][a-z]{2} \d{4}|was done on \d{1,2} [A-Z][a-z]{2} \d{4}|is waiting on you now)\. (?:The agent says this one is different because: \S.*|Code found it and does not stop this kind of card for it, so check it is not the same thing\.)$/;
+function apvSameMatter(notes){
+    const text = String(notes||'').replace(/\r\n?/g,'\n');
+    const subRe = /^\[[^\]\n]* — agent-dispatch\] SUBMITTED \(round (\d+)\)/gm;
+    let m, last = null;
+    while((m = subRe.exec(text))) last = m;
+    if(!last) return [];
+    const after = text.slice(last.index + last[0].length);
+    const lineRe = /^\[[^\]\n]* — agent-dispatch\] SAME MATTER FOUND\b(.*)$/gm;
+    const out = [];
+    while((m = lineRe.exec(after))){
+        const head = /^ \(round (\d+), (rec[A-Za-z0-9]{14})\): (.*)$/.exec(m[1]);
+        const body = head ? head[3].trim() : '';
+        if(!head || head[1] !== last[1] || !APV_SAME_MATTER_BODY.test(body)){
+            out.push({ ok:false, text:'Code found a related card on the same matter, but the line that names it cannot be read. Check this is not already dealt with before you approve.' });
+        } else {
+            out.push({ ok:true, id: head[2], text: body });
+        }
+    }
+    return out;
+}
+
 function apvCardHtml(t){
     const ys = apvYourStep(t);
     if(ys) return apvStepCardHtml(t, ys);
@@ -2856,6 +2883,7 @@ function apvCardHtml(t){
     const then = apvThenStep(t.agentOutput);
     const followUp = apvFollowUp(t.agentOutput);
     const changed = apvChangedSince(t.notes);
+    const related = apvSameMatter(t.notes);
     const askBits = apvAskLine(t);
     const isAction = askBits.isAction;
     const summary = askBits.summary;
@@ -2875,6 +2903,7 @@ function apvCardHtml(t){
     const kindText = t.taskType ? esc(t.taskType) : '<span style="color:var(--danger)">not set</span>';
     return `<div class="apv-card${_apvSelected.has(t.id)?' apv-selected':''}" data-apv-card="${t.id}">
         <div class="apv-plain" data-apv-plain="${plain.written?'written':'fallback'}">
+            ${related.map(r => `<span class="apv-plain-label apv-plain-then">Related</span><span class="apv-plain-text" data-apv-same-matter="${r.ok?'ok':'unreadable'}"${r.ok?'':' style="color:var(--danger)"'}>${esc(r.text)}</span>`).join('')}
             ${changed ? `<span class="apv-plain-label apv-plain-then">Changed</span><span class="apv-plain-text" data-apv-changed="${changed.ok?'ok':'unreadable'}"${changed.ok?'':' style="color:var(--danger)"'}>${esc(changed.text)}</span>` : ''}
             ${followUp ? `<span class="apv-plain-label apv-plain-then">Follow-up</span><span class="apv-plain-text" data-apv-follow-up="${followUp.ok?'ok':'unreadable'}">${esc(followUp.text)}</span>` : ''}
             <span class="apv-plain-label">The task</span><span class="apv-plain-text" data-apv-plain-task>${esc(plain.task)}</span>
