@@ -28,6 +28,8 @@ LFMD_EARLIEST_START = 0.40
 # The words the card shows for a Learnings clip placed at Kevin's note time with no Learnings line heard there
 # (lfmd_position). approval.build_card looks for them to put a CHECK line at the top of the card.
 NOTE_TIME_UNCONFIRMED = "placed by the time on your note, captions did not hear the Learnings line anywhere in the episode"
+# Said after it when the clip has no sign-off to end on, so its end is the length rule's, not his (review of PR 1076, S1)
+NOTE_END_UNCONFIRMED = "no sign-off was heard after it, so its end at %s is not confirmed either"
 
 
 UNREADABLE_TRIES, UNREADABLE_WAIT = 5, 15
@@ -368,6 +370,9 @@ def lfmd_position(ep, podcast_seconds, day):
     # place. It only carries the mark, so the proof line, and the CHECK line approval.build_card puts on top, say so.
     if from_note and note.get("unconfirmed") is True and not note.get("heard"):
         where += ", %s (%s of the full episode)" % (NOTE_TIME_UNCONFIRMED, said)
+        if note.get("end_confirmed") is False:
+            try: where += ", and " + NOTE_END_UNCONFIRMED % mmss(end + float(note["full"]) - float(note["master"]))
+            except (KeyError, TypeError, ValueError): where += ", and no sign-off was heard after it, so its end is not confirmed either"
     if share >= LFMD_EARLIEST_START: return True, True, where
     if isinstance(by_hand, (list, tuple)) and list(by_hand) == list(window): return True, True, where + ", accepted by hand as the diary section"
     if NOTE_TIME_UNCONFIRMED in where:

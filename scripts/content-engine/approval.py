@@ -137,10 +137,15 @@ def build_card(day, full, lfmd=None, short=None, headline="", pans_lines=None, p
     # 2 Dec 2026, fix 4: a Learnings clip cut at the time on his note because the captions heard no Learnings line
     # anywhere in the episode goes up with one line on top, so he watches its start before he approves (qa.lfmd_position).
     import qa
-    if f.get("Reframed Video URL") and any(qa.NOTE_TIME_UNCONFIRMED in p for p in (proof_lines or [])):
-        no_lfmd = ["CHECK BEFORE YOU APPROVE: the Learnings from my diary clip starts at the time you gave, because the captions "
-                   "did not hear the Learnings line anywhere in this episode. Watch its first seconds; if it is the wrong place, "
-                   "send the card back with the right time."]
+    mark = next((p for p in (proof_lines or []) if qa.NOTE_TIME_UNCONFIRMED in p), "")
+    if f.get("Reframed Video URL") and mark:
+        at = re.search(re.escape(qa.NOTE_TIME_UNCONFIRMED) + r" \((\d+:\d\d) of the full episode\)", mark)
+        end = re.search(re.escape(qa.NOTE_END_UNCONFIRMED.split("%s")[0]) + r"(\d+:\d\d)", mark)
+        no_lfmd = [("CHECK BEFORE YOU APPROVE: the Learnings from my diary clip starts at %s, the time on your note, because the captions "
+                    "did not hear the Learnings line anywhere in this episode.%s Watch its first seconds; if it is the wrong place, "
+                    "send the card back with the right time.")
+                   % (at.group(1) if at else "the time you gave",
+                      (" No sign-off was heard after it either, so its end at %s is not confirmed: watch its last seconds too." % end.group(1)) if end else "")]
     out = "\n\n".join([ask] + no_lfmd + ["Watch before you approve:\n" + "\n".join(watch_lines)] + ([pans_block] if pans_block else []) + ["Where it goes if you approve:\n" + "\n".join(where),
                        "The copy, as written (where it shows [ADD YOUTUBE LINK], the engine writes the YouTube link there once the video is up; "
                        "a post still carrying a placeholder is refused, never published):\n\n" + "\n\n".join(copy), checks] + ([proof_block] if proof_block else []) + [rating_block, closing])

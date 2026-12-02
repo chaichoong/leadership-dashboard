@@ -233,7 +233,8 @@ res = out_`).res;
     // finding 20261011-agent-dispatch-826): nothing heard near his time AND no Learnings window anywhere AND no hand
     // window, so without it the card has no clip and is stuck for ever. His time is the cut, marked unconfirmed; the end
     // is the sign-off at 280.9 held to the 180 s ceiling on a caption end (lfmd_window_at). Was: [null, 'detector', null, true, 107, true].
-    expect(r[7]).toEqual([[100, 279.9], 'operator', { full: 107, master: 100, window: [100, 279.9], heard: '', unconfirmed: true }, true, null, true]);
+    // The clip ends on the ceiling, not on the sign-off, so its end is marked not confirmed (review of PR 1076, S1).
+    expect(r[7]).toEqual([[100, 279.9], 'operator', { full: 107, master: 100, window: [100, 279.9], heard: '', unconfirmed: true, end_confirmed: false }, true, null, true]);
   });
 
   it('the Learnings rebuild takes his time off the sent-back card, and its receipt speaks the full episode\'s clock', () => {
