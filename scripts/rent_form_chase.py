@@ -169,7 +169,8 @@ def describe(item, first, place, chases, tid, day):
                 f"Raised by the daily rent check on {day.strftime('%-d %b %Y')}.\n\n"
                 f"{first} was emailed the tenant details form link on {carried} (it works until {expires}) and has "
                 f"not filled it in. Draft reminder {item['step']}: a short, friendly email from info@agilelets.co.uk, "
-                "signed Roy Lavin, Agile Lets, with the TEXT TO and TEXT lines, asking them to fill in the form with the "
+                "signed Agile Lets (Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU), with the TEXT TO and TEXT lines, "
+                "asking them to fill in the form with the "
                 f"link in our earlier email and to reply if they need any help.{lapsed} Never mention arrears, court "
                 "or notice." + ref)
     went = [str(chases.get(f"{tid}:{item['anchor'].isoformat()}:{s}", {}).get("sent") or "?") for s in ("1", "2")]

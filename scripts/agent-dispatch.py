@@ -95,6 +95,7 @@ from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
+    AGILE_LETS_RULING,
     CARRY_OUT_MARKER,
     CARRY_OUT_RE,
     CARRY_OUT_TAIL_MAX,
@@ -3599,7 +3600,8 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
             if not problem:
                 return act("quote request", "send-rule",
                            f"{certificate_type(name)} quote request, coverage checked, from "
-                           "info@ signed Roy Lavin (Kevin, 17 Sep 2026)", rule="quote-request")
+                           "info@ signed Agile Lets (Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU)",
+                           rule="quote-request")
 
     roy_answer, roy_done = ROY_ANSWER_RE.match(body), ROY_DONE_RE.match(body)
     if roy_answer or roy_done:
@@ -7767,8 +7769,9 @@ def preferred_contractor_problem(task_rec, output, mail_subject, declined=None, 
             "AGENT RENT LATE card) to be read as one")
 
 
-# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed Roy Lavin,
-# Agile Lets. Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
+# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed `Agile Lets`
+# since 26 Nov 2026 (task recVkxhoYY0BrTSJU; his 22 Oct `Roy Lavin` then `Agile Lets` still passes). This check
+# is about the SENDER, not the sign-off, which is property_signoff_problem's. Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
 # and tier-1 mail about a property. The stored cards of the 90 days to 18 Nov 2026 showed approved emails from
 # his Gmail to insurers, brokers, a lender and councils on COMPLIANCE tasks: those are his to send from Gmail
 # (an insurer is not on the info@ list), so the lane test below reads only the lanes whose mail is property
@@ -7865,7 +7868,8 @@ def gmail_property_problem(parsed, name, description="", notes="", tier1=False, 
             return ""
     return (f"it goes from {PERSONAL_SENDER}, but {why}. Property mail, every email to a tenant, a contractor or a "
             f"letting agent included, and every email on a rent, repair or certificate task, goes FROM {PROPERTY_SENDER}, "
-            f"signed `Roy Lavin` then `Agile Lets` ({SIX_RULINGS}; GUARDRAILS since 17 Sep 2026). Change the FROM line "
+            f"signed `Agile Lets` ({AGILE_LETS_RULING}, replacing the 22 Oct 2026 rule that signed it `Roy Lavin` "
+            f"then `Agile Lets`, which still passes; {SIX_RULINGS}). Change the FROM line "
             "and the sign-off. Kevin's Gmail stays for creditor and tier-1 mail (mark a tier-1 matter with --tier1) and "
             "for his own matters away from those tasks: HMRC, solicitors, banks, his insurers and lenders")
 

@@ -1169,7 +1169,7 @@ def mailout_cards(data, towns, day):
                               "free for people aged 35+ on Universal Credit." if open_towns else
                               f"Ask {len(chunk)} housing and support contacts near {near} to register people aged 35+ on "
                               "Universal Credit for our next room. No room is free today, so the email gives no number."),
-                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Roy Lavin."})
+                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Agile Lets."})
     return cards
 
 

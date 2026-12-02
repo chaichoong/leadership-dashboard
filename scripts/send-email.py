@@ -1754,7 +1754,14 @@ def cmd_selftest(args):
                   rule_send_problem("quote-request", {**q, "to": ["a@x.com", "b@x.com", "c@x.com", "d@x.com"]}, q_task) != ""))
     cases.append(("rule: quote commits to nothing",
                   rule_send_problem("quote-request", {**q, "body": q["body"] + "\nPlease book it in."}, q_task) != ""))
-    cases.append(("rule: quote signed Roy Lavin",
+    # The sign-off a rule quote must carry is the one the card gate accepts, asked through
+    # property_signoff_problem (finding 20261126-agent-dispatch-1461). Kevin's 22 Oct pair is `q` itself,
+    # above; `Agile Lets` on its own is his 26 Nov 2026 ruling (task recVkxhoYY0BrTSJU); a wrong signer refuses.
+    cases.append(("rule: quote signed Agile Lets qualifies",
+                  rule_send_problem("quote-request",
+                                    {**q, "body": "Hello,\n\nCould you quote for an EICR?"
+                                                  "\n\nKind regards\nAgile Lets"}, q_task) == ""))
+    cases.append(("rule: quote with a wrong signer refused",
                   rule_send_problem("quote-request", {**q, "body": "Could you quote?\nKevin"}, q_task) != ""))
     cases.append(("rule: quote never to our own address",
                   rule_send_problem("quote-request", {**q, "to": ["kevin@runpreneur.org.uk"]}, q_task) != ""))

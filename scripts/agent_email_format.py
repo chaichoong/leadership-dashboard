@@ -772,8 +772,14 @@ def rule_send_problem(rule, mail, task, require_stamp=True):
             return "a quote request belongs to a COMPLIANCE task"
         if sender != PROPERTY_SENDER:
             return "a quote request goes from info@agilelets.co.uk"
-        if "roy lavin" not in body.lower() and not agile_lets_signoff(task.get("name"), mail):
-            return "a quote request is signed Roy Lavin"
+        # THE SAME RULING, THE SAME ANSWER, BOTH SEND DOORS (finding 20261126-agent-dispatch-1461). The
+        # sign-off a Level A quote request must carry is the one property_signoff_problem accepts, and nothing
+        # else: a rule send that demanded `roy lavin` in the body while the card gate accepted `Agile Lets`
+        # refused the very email Kevin approved on 26 Nov 2026 (task recVkxhoYY0BrTSJU), which is what held
+        # five tasks behind a TOOL wall for 5.6 days. Asked through that one function so the two can never
+        # drift again, rather than repeating the sign-off shapes here.
+        if property_signoff_problem(mail, task.get("name")):
+            return "a quote request is signed `Agile Lets` (Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU; his 22 Oct `Roy Lavin` then `Agile Lets` still passes)"
         if "quote" not in (mail.get("subject") or "").lower():
             return "the subject does not say quote"
         if not 1 <= len(to) <= 3:
@@ -1252,11 +1258,14 @@ def mailout_recipients_problem(task_name, parsed):
 
 # ─── KEVIN'S SIX RULINGS, THE SENDER AND QUOTE PARTS (16 Nov 2026, decision card recinoFWz6fQ6JVVB) ───
 #
-# Ruling 1: every email to a letting agent goes FROM info@agilelets.co.uk signed "Roy Lavin" then
-# "Agile Lets", Accounts Receivable's AGENT RENT LATE email and its answer to the agent's reply included. The
-# 5 Oct 2026 rule (from Kevin's Gmail, signed Kevin) is retired. GUARDRAILS has said since 17 Sep 2026
-# that all property mail from info@ is signed Roy Lavin, Agile Lets; the stored cards show the robots
-# still signed it "Kevin Brittain, on behalf of Agile Lets", "Kevin" or "Agile Lets Team".
+# Ruling 1: every email to a letting agent goes FROM info@agilelets.co.uk, Accounts Receivable's AGENT RENT
+# LATE email and its answer to the agent's reply included. The 5 Oct 2026 rule (from Kevin's Gmail, signed
+# Kevin) is retired. The SIGN-OFF that mail carries moved twice after this ruling: 24 Nov 2026 let a Haverhill
+# or Soham contractor email be signed `Agile Lets` alone, and 26 Nov 2026 (task recVkxhoYY0BrTSJU, Roy's own
+# request, approved as-is) made that the sign-off for ALL property mail from info@, which is what
+# property_signoff_problem now accepts. Kevin's 22 Oct pair, `Roy Lavin` then `Agile Lets`, still passes,
+# because it sits on cards he approved before the ruling. The stored cards show the robots had also signed it
+# "Kevin Brittain, on behalf of Agile Lets", "Kevin" or "Agile Lets Team", and a wrong signer still refuses.
 # Ruling 6: a quote request is one email per company, never two firms on one email.
 # Submit only, like the rest of validate_submission: an email Kevin already approved still goes out.
 AGENT_RENT_LATE_PREFIX = "AGENT RENT LATE: "     # kept identical to AGENT_LATE_PREFIX in scripts/rent-check.py
@@ -1286,6 +1295,11 @@ def rent_chase_check_name(name=""):
 
 ROY_NAME_LINE_RE = re.compile(r"^Roy Lavin\b")
 AGILE_LETS_LINE_RE = re.compile(r"^Agile Lets\b")
+# Kevin approved Roy's request as-is on 26 Nov 2026 (task recVkxhoYY0BrTSJU, option 1): property mail from
+# info@ is signed `Agile Lets`, not in Roy's name. He had asked for Roy's name on 22 Oct 2026, so BOTH pass
+# here and neither is guessed at: the old sign-off is still on cards he approved before the ruling. Making
+# Roy's name a refusal, and the "I" voice a "we" voice everywhere, is the build task that card asked for.
+AGILE_LETS_RULING = "Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU"
 # A signer other than Roy on info@: Kevin by name, or the other company's name, on a line of its own. "On
 # behalf of the owner" under Roy's name is not a signer, and neither is "on behalf of Agile Estates".
 WRONG_PROPERTY_SIGNOFF_RE = re.compile(
@@ -1333,8 +1347,13 @@ def agile_lets_signoff(task_name, parsed):
 
 
 def property_signoff_problem(parsed, task_name=None):
-    """Why an email FROM info@ to someone outside is not signed Roy Lavin then Agile Lets, or "". A contractor
-    in and around Haverhill is the one exception: `Agile Lets` alone (Kevin, 24 Nov 2026)."""
+    """Why an email FROM info@ to someone outside carries no sign-off we accept, or "".
+
+    Kevin approved Roy's request as-is on 26 Nov 2026 (task recVkxhoYY0BrTSJU): property mail from info@ goes
+    out as the company, signed `Agile Lets`. That RETIRES the Haverhill-and-Soham-only shape of his 24 Nov
+    ruling by widening it to every property email, so `agile_lets_signoff` is now one route to the same answer
+    rather than the only one. His 22 Oct pair, `Roy Lavin` then `Agile Lets`, still passes, because it is on
+    cards he approved before the ruling and nothing here guesses which he meant."""
     if (parsed.get("from") or "").strip().lower() != PROPERTY_SENDER:
         return ""
     if agile_lets_signoff(task_name, parsed):
@@ -1360,18 +1379,22 @@ def property_signoff_problem(parsed, task_name=None):
     wrong = next((ln for ln in tail if WRONG_PROPERTY_SIGNOFF_RE.match(ln)), None)
     signed_roy = any(ROY_NAME_LINE_RE.match(line) and i + 1 < len(t) and AGILE_LETS_LINE_RE.match(t[i + 1])
                      for t in tails for i, line in enumerate(t))
-    if signed_roy and wrong is None:
+    # `Agile Lets` on a line of its own is the sign-off Kevin approved on 26 Nov 2026, and it is read in the
+    # sender's own words only, exactly as the pair is: a quoted or forwarded earlier sign-off is someone
+    # else's. A wrong signer (Kevin, Agile Estates) still refuses, whatever else the closing block holds.
+    signed_agile_lets = any(AGILE_LETS_LINE_RE.match(line) for t in tails for line in t)
+    if (signed_roy or signed_agile_lets) and wrong is None:
         return ""
     if wrong is not None:
-        return ("this email goes from info@agilelets.co.uk but is signed %r. Mail from info@ is Roy's: sign it "
-                "`Roy Lavin` with `Agile Lets` on the next line (%s; GUARDRAILS since 17 Sep 2026). If it is Kevin's "
+        return ("this email goes from info@agilelets.co.uk but is signed %r. Mail from info@ goes out as the "
+                "company: sign it `Agile Lets` on a line of its own (%s, replacing the 22 Oct 2026 rule that "
+                "signed it `Roy Lavin` with `Agile Lets` on the next line, which still passes). If it is Kevin's "
                 "own matter (a creditor, HMRC, a solicitor, a bank, a tier-1 matter), send it from %s instead"
-                % (wrong, SIX_RULINGS, PERSONAL_SENDER))
-    return ("this email goes from info@agilelets.co.uk, so it ends with the sign-off `Roy Lavin` and `Agile Lets` on "
-            "the next line (%s; GUARDRAILS since 17 Sep 2026). Its last lines read %r. Write it as Roy, in the first "
-            "person, and sign it that way. Only an email to a CONTRACTOR about a Haverhill or Soham house, on a "
-            "COMPLIANCE, MAINTENANCE, PROPERTY, SOURCING or INBOUND task, is signed `Agile Lets` alone (Kevin, 24 Nov 2026): name "
-            "the town in it" % (SIX_RULINGS, " / ".join(tail[-3:]) or "(nothing)"))
+                % (wrong, AGILE_LETS_RULING, PERSONAL_SENDER))
+    return ("this email goes from info@agilelets.co.uk, so it ends with the sign-off `Agile Lets` on a line of its "
+            "own (%s, replacing the 22 Oct 2026 rule that signed it `Roy Lavin` then `Agile Lets`, which still "
+            "passes). Its last lines read %r. Write it as the company, as `we`, and sign it that way"
+            % (AGILE_LETS_RULING, " / ".join(tail[-3:]) or "(nothing)"))
 
 
 def agent_rent_late_sender_problem(task_name, parsed):
@@ -1381,10 +1404,10 @@ def agent_rent_late_sender_problem(task_name, parsed):
     # A note to Roy or Kevin on the task is not the email to the letting agent (review of this PR).
     if (parsed.get("from") or "").strip().lower() == PROPERTY_SENDER or not outside_recipients(parsed):
         return ""
-    return ("an AGENT RENT LATE email goes to the letting agent FROM %s, signed `Roy Lavin` then `Agile Lets` (%s, "
+    return ("an AGENT RENT LATE email goes to the letting agent FROM %s, signed `Agile Lets` (%s; %s, "
             "replacing the 5 Oct 2026 rule that sent it from Kevin's Gmail). Use `FROM: %s`: it is a new email from "
             "info@, because the old threads sit in Kevin's Gmail, so quote their subject in it"
-            % (PROPERTY_SENDER, SIX_RULINGS, PROPERTY_SENDER))
+            % (PROPERTY_SENDER, AGILE_LETS_RULING, SIX_RULINGS, PROPERTY_SENDER))
 
 
 # A quote REFERENCE is a label, not a request ("Quote Ref: 931520229" on an insurer's renewal). Kept the
@@ -1554,8 +1577,9 @@ def validate_submission(output, task_name=None):
     if bad:
         if sender.lower() == PROPERTY_SENDER:
             raise EmailFormatError(
-                "%s Mail from info@ is signed `Roy Lavin` with `Agile Lets` on the next line, and nothing "
-                "under it: no address, no phone number, no contact block." % bad)
+                "%s Mail from info@ is signed `Agile Lets` on a line of its own, and nothing under it: no "
+                "address, no phone number, no contact block (%s, replacing the 22 Oct 2026 rule that signed "
+                "it `Roy Lavin` then `Agile Lets`, which still passes)." % (bad, AGILE_LETS_RULING))
         raise EmailFormatError(
             "%s Sign off as `Kevin Brittain`, or `Kevin Brittain` on its own "
             "line above `on behalf of <company>` when writing for an entity. "

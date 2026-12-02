@@ -8,8 +8,10 @@ const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
 const SCRIPTS = resolve(ROOT, 'scripts');
 
 // KEVIN'S SIX RULINGS BECOME REFUSALS (decision card recinoFWz6fQ6JVVB, approved as-is, option A, 16 Nov 2026).
-//   1  every email to a letting agent goes FROM info@agilelets.co.uk signed "Roy Lavin" then "Agile Lets",
-//      AGENT RENT LATE included; mail from info@ is signed that way; Kevin's Gmail is refused on property mail
+//   1  every email to a letting agent goes FROM info@agilelets.co.uk, AGENT RENT LATE included, and Kevin's
+//      Gmail is refused on property mail. The SIGN-OFF of that mail moved on 26 Nov 2026 (task
+//      recVkxhoYY0BrTSJU): it is `Agile Lets`, and his 22 Oct "Roy Lavin" then "Agile Lets" still passes.
+//      tests/property-signoff-agile-lets.test.js holds that ruling; the cases here keep what did not move
 //   3  a Haverhill certificate goes to the designated engineer first (a private file names them)
 //   6  a quote request is one email per company, never two firms on one
 // (Ruling 5, the 90-day trust bar, is in tests/autonomy-30-days.test.js and tests/agent-accuracy.test.js.)
@@ -46,10 +48,17 @@ ROY_ADDR = sorted(a for a in ef.RULE_OWN_ADDRESSES if a.startswith("roy"))[0]
 `;
 
 // Kevin, 24 Nov 2026 (kept with Remember) and 1 Dec 2026: a contractor in and around Haverhill gets mail signed
-// `Agile Lets`, with Roy named as the person to contact for access. Back-tested 1 Dec 2026: with the exception
-// removed "a Haverhill contractor email" is refused; with the lane check, the town check or the Roy-line check
-// removed, the matching case below passes through and fails.
-describe('a Haverhill contractor email is signed Agile Lets alone', () => {
+// `Agile Lets`, with Roy named as the person to contact for access.
+//
+// THEN HE WIDENED IT (26 Nov 2026, task recVkxhoYY0BrTSJU, approved as-is; finding
+// 20261126-agent-dispatch-1461): Roy asked to stop signing in his name, and Kevin agreed for ALL property mail
+// from info@, not only Haverhill's contractors. So `Agile Lets` on a line of its own is now the right sign-off
+// everywhere and the 24 Nov ruling is a subset of it. Every case below is kept exactly as it was, because the
+// shapes are what the ruling was measured on; what moved is the ANSWER for the eight cases signed `Agile Lets`
+// outside the Haverhill lane, which used to be refused and now pass. Nothing was loosened beyond the sign-off:
+// a wrong signer (Kevin, Agile Estates), Roy named in the third person under his own name, and a contact block
+// below the sign-off are all still refused, and the three cases that pin them are unchanged.
+describe('mail from info@ is signed Agile Lets (Kevin, 26 Nov 2026), and the Haverhill lane is a subset', () => {
   const r = run(EF + `
 BODY = "Hi Sam,\\n\\nPlease book the gas check at 9 Example Road, Haverhill. For access, contact Roy Lavin.\\n\\nThanks\\n\\nAgile Lets"
 CASES = {
@@ -81,23 +90,33 @@ out["ruleElsewhere"] = rule("COMPLIANCE: quotes", Q.replace("Haverhill", "Exampl
 print(json.dumps(out))
 `);
   it.each(['compliance', 'maintenance', 'team', 'postcode', 'soham', 'inbound'])('a Haverhill contractor email goes through (%s)', (k) => expect(r[k]).toBeNull());
-  it.each(['elsewhere', 'noName', 'tenant', 'rent', 'agentRent', 'inboundTenant', 'inboundAgent', 'quotedTown', 'kevin'])('anything else still needs Roy Lavin (%s)', (k) => expect(r[k]).toMatch(/Roy Lavin/));
-  it('the old sign-off with Roy in the third person, and a phone number under it, are still refused', () => {
+  // These eight were refused until 26 Nov 2026 because they sit outside the Haverhill contractor lane. Kevin's
+  // ruling that day is about the SIGN-OFF and nothing else, so each one now passes on `Agile Lets` alone: a
+  // tenant mailout, a rent card, a letting agent, a house in another town, a task with no name.
+  it.each(['elsewhere', 'noName', 'tenant', 'rent', 'agentRent', 'inboundTenant', 'inboundAgent'])('Agile Lets alone is now the sign-off everywhere (%s)', (k) => expect(r[k]).toBeNull());
+  it('a wrong signer, Roy in the third person, and anything under the sign-off are still refused', () => {
+    expect(r.kevin).toMatch(/signed 'Kevin Brittain'/);
     expect(r.royThird).toMatch(/signed Roy Lavin but names Roy/);
     expect(r.phone).toMatch(/phone number/);
+    // Still refused, and no longer for its sign-off: the quoted reply header under `Agile Lets` reads as a
+    // contact block, which is its own rule ("nothing under it"). Sign above the quoted message instead.
+    expect(r.quotedTown).toMatch(/carries an email address/);
   });
-  it('a quote request that goes out by rule may be signed Agile Lets for Haverhill only', () => {
+  // The rule send door asks property_signoff_problem the same question now, so a Level A quote request can no
+  // longer be refused for a sign-off the card gate accepts. That disagreement is the whole of finding 1461.
+  it('a quote request that goes out by rule takes the same sign-off, Haverhill or not', () => {
     expect(r.ruleHaverhill).toBe('');
-    expect(r.ruleElsewhere).toMatch(/signed Roy Lavin/);
+    expect(r.ruleElsewhere).toBe('');
   });
 });
 
-describe('ruling 1: mail from info@ is signed Roy Lavin, then Agile Lets', () => {
+describe('ruling 1: property mail goes from info@, and a wrong signer is refused', () => {
   it('refuses the old and wrong sign-offs to someone outside, and lets every right one through', () => {
     const r = run(EF + `
 out = {
   "kevinOnBehalf": refused(mail("Please send your earliest date.\\n\\nKind regards\\nKevin Brittain\\non behalf of Agile Lets")),
   "kevinAlone": refused(mail("Thanks for the invoice.\\n\\nBest regards,\\nKevin")),
+  # Kevin, 26 Nov 2026 (task recVkxhoYY0BrTSJU): the company sign-off on its own is now the right one.
   "teamOnly": refused(mail("Thank you both.\\n\\nKind regards\\nAgile Lets")),
   "agileEstates": refused(mail("Noted.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets\\nAgile Estates")),
   "noSignoff": refused(mail("Please send your earliest date.")),
@@ -117,31 +136,32 @@ out = {
   "topPosted": refused(mail("Thanks, noted.\\n\\n" + ROY + "\\n\\nFrom: Kevin Brittain <kb@fixture-old.test>\\nSent: 1 Nov 2026\\n\\nHello\\n\\nKind regards\\nKevin Brittain")),
   "inlineKevin": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\nKind regards\\nKevin Brittain")),
   # Second review: a quoted earlier "Roy Lavin / Agile Lets" under a top-posted reply or a forward is not this email's.
-  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nKind regards\\nAgile Lets Team\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
+  # Its own words carry no sign-off at all, so the quoted one below is the only candidate and counts for nothing.
+  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
                                     "Sent: 1 Nov 2026\\nSubject: Visit\\n\\nHello\\n\\n" + ROY)),
   "forwardRoy": refused(mail("Please see below.\\n\\n---------- Forwarded message ---------\\nFrom: Sam <sam@fixture-trade.test>\\n"
                               "Subject: Visit\\n\\nHello\\n\\n" + ROY)),
 }
 print(json.dumps(out))`);
     expect(r.kevinOnBehalf).toMatch(/goes from info@agilelets.co.uk but is signed 'Kevin Brittain'/);
-    expect(r.kevinOnBehalf).toMatch(/`Roy Lavin` with `Agile Lets` on the next line/);
+    expect(r.kevinOnBehalf).toMatch(/sign it `Agile Lets` on a line of its own/);
     expect(r.kevinOnBehalf).toMatch(/send it from kevinbrittain@gmail.com instead/);
     expect(r.kevinAlone).toMatch(/is signed 'Kevin'/);
-    expect(r.teamOnly).toMatch(/ends with the sign-off `Roy Lavin` and `Agile Lets`/);
     expect(r.agileEstates).toMatch(/is signed 'Agile Estates'/);
-    expect(r.noSignoff).toMatch(/ends with the sign-off `Roy Lavin`/);
-    for (const k of ['roy', 'royOwner', 'royLtd', 'toRoy', 'text', 'gmail', 'quotedBelow', 'inline', 'topPosted']) {
+    expect(r.noSignoff).toMatch(/ends with the sign-off `Agile Lets`/);
+    for (const k of ['roy', 'royOwner', 'royLtd', 'toRoy', 'text', 'gmail', 'quotedBelow', 'inline', 'topPosted',
+                     'teamOnly']) {
       expect(r[k], k).toBeNull();
     }
-    expect(r.inlineKevin).toMatch(/ends with the sign-off `Roy Lavin`/);
-    expect(r.outlookQuotedRoy).toMatch(/ends with the sign-off `Roy Lavin`/);
+    expect(r.inlineKevin).toMatch(/ends with the sign-off `Agile Lets`/);
+    expect(r.outlookQuotedRoy).toMatch(/ends with the sign-off `Agile Lets`/);
     // Signed below an Outlook header block with no ">" quoting: it cannot be told from a forwarded old sign-off, so it
     // is refused (the safe side); sign above the quoted message instead.
-    expect(r.headerBlock).toMatch(/ends with the sign-off `Roy Lavin`/);
-    expect(r.forwardRoy).toMatch(/ends with the sign-off `Roy Lavin`/);
+    expect(r.headerBlock).toMatch(/ends with the sign-off `Agile Lets`/);
+    expect(r.forwardRoy).toMatch(/ends with the sign-off `Agile Lets`/);
   });
 
-  it('an AGENT RENT LATE email goes from info@, signed Roy, never from Kevin\'s Gmail (the 5 Oct rule is retired)', () => {
+  it('an AGENT RENT LATE email goes from info@, never from Kevin\'s Gmail (the 5 Oct rule is retired)', () => {
     const r = run(EF + `
 name = "AGENT RENT LATE: Fixture Lettings, rent due 10 Nov (2 units)"
 out = {
@@ -350,7 +370,7 @@ out["agent"] = one("INBOUND: the letting agent asks about Apartment 7", "manager
 out["contractor"] = one("INBOUND: the gas engineer asks for a date", "fixturegascare@gmail.com")
 print(json.dumps(out))`);
     expect(r.rent).toMatch(/goes from kevinbrittain@gmail.com, but it is a rent-lane email to a tenant or a letting agent/);
-    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Roy Lavin` then `Agile Lets`/);
+    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Agile Lets`/);
     expect(r.agentLate).toMatch(/AGENT RENT LATE email goes to the letting agent FROM info@agilelets.co.uk|rent-lane email/);
     expect(r.maintenance).toMatch(/it is a MAINTENANCE email \(a repair\)/);
     expect(r.cert).toMatch(/it is certificate work \(EICR\)/);

@@ -1056,11 +1056,13 @@ def agent_late_plan(res, tenancies, existing, day, tenants=()):
             return " and ".join(d.strftime("%-d %b") for d in sorted({u[which]["sent"] for u in units}))
         if step == "1":
             name = f"{title} ({count})"
-            # Kevin, 16 Nov 2026 (decision card recinoFWz6fQ6JVVB): letting-agent mail goes from info@ signed Roy.
-            # The submit gate refuses any other sender on an AGENT RENT LATE card (agent_email_format.py).
+            # Kevin, 16 Nov 2026 (decision card recinoFWz6fQ6JVVB): letting-agent mail goes from info@. The submit
+            # gate refuses any other sender on an AGENT RENT LATE card (agent_email_format.py). Its SIGN-OFF moved
+            # on 26 Nov 2026 (task recVkxhoYY0BrTSJU): the company, not Roy's name.
             ask = [f"Draft ONE email to the letting agent covering every unit above, asking what has happened to "
                    f"{'this payment' if n == 1 else 'each payment'} and when it will be paid. It goes from "
-                   "info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line (Kevin, 16 Nov 2026), to "
+                   "info@agilelets.co.uk, signed Agile Lets on a line of its own (Kevin, 26 Nov 2026, task "
+                   "recVkxhoYY0BrTSJU), to "
                    "their accounts contact. Read the last emails about this place first (agent-dispatch.py history) "
                    "and quote their subject: it is a new email from info@, because the old threads sit in Kevin's "
                    "Gmail. Nothing goes to the tenant."]
