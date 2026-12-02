@@ -163,9 +163,12 @@ Can it keep going?
     beside them count as a correction) and the FEEDBACK ANSWERED receipts in Notes, stamped in London
     time. Production reads the fields only; the record comments hold one line per press and gave 73%
     (301 of 410) on the same fortnight, so the field rebuild is within a point. The fields cannot see
-    a bare approval later sent back, or a verdict taken back with Undo. The old figure stays
-    beside it as "final verdict approved" and still sets the colour, the light and the trust gates
-    until Kevin moves them. The new figure keeps its own day history (`firsttimeFirst`), so it is
+    a bare approval later sent back, or a verdict taken back with Undo. The colour is judged
+    on the first-time figure (Kevin, 2 Dec 2026: "Yes, use 73%"): green 85% or more, amber 70% to
+    85%, red under 70%, and the "It can keep going" light follows it. The old figure stays beside it
+    as "final verdict approved" and sets the colour only on a day the first-time figure cannot be
+    worked out (the line says which). The trust bar, the 90-day hold and the weekly trust review
+    still count the stored final verdict until Kevin moves them. The new figure keeps its own day history (`firsttimeFirst`), so it is
     never trended against the old one.
 38a. **Agent hand-back score %** (Kevin, 16 Oct 2026) — T4 over 14 days. Kevin does four things
     only: approve, correct wrong work, pay and give access (a legal signature is an approval, after

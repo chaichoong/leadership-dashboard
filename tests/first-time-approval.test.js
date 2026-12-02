@@ -217,7 +217,7 @@ print(json.dumps(F.first_time(F.events_from_fields(f), START, END)))`);
 });
 
 describe('the panel line shows the first-time figure and keeps the final verdict beside it', () => {
-  it('answer, number and colour: colour still on the final verdict until Kevin decides', () => {
+  it('answer, number and colour: the colour is judged on the first-time figure (Kevin, 2 Dec 2026)', () => {
     const out = py(`
 A = load("ath", "ai_team_health.py")
 l = A.judge_firsttime({"asIs": 93, "minor": 2, "changes": 3, "rejected": 2, "total": 100,
@@ -225,14 +225,81 @@ l = A.judge_firsttime({"asIs": 93, "minor": 2, "changes": 3, "rejected": 2, "tot
 print(json.dumps(l))`);
     expect(out.answer).toBe('72% approved first time (final verdict approved 93%)');
     expect(out.number).toBe(72);
-    expect(out.colour).toBe('green');                     // judged on 93%, the figure the light reads today
+    expect(out.colour).toBe('amber');                     // judged on 72%, not on the 93% beside it
+    expect(out.short).toBe('72% approved first time');
     expect(out.historyKey).toBe('firsttimeFirst');        // never trended against the old figure's days
     expect(out.extra).toContainEqual(['Final verdict approved as-is (the old figure, not the score above)', '93% (93 of 100)']);
+    expect(out.extra).toContainEqual(['The colour is judged on', 'your first verdict (Kevin, 2 Dec 2026)']);
     expect(out.extra.map(e => e[0])).not.toContain('Approved first, then sent back later');   // the fields cannot see it
     expect(out.extra.map(e => e[0])).toContain('What the fields cannot see');
   });
 
-  it('a fault in the first-time figure keeps the old colour and figure, says so, and logs it', () => {
+  it('the colour bands sit on the first-time figure: 85 green, 70 amber, under 70 red, whatever the final verdict says', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+def j(first_time, as_is=95):
+    return A.judge_firsttime({"asIs": as_is, "total": 100, "first": {"cards": 100, "firstTime": first_time}})["colour"]
+print(json.dumps([j(85), j(84), j(70), j(69), j(90, as_is=50)]))`);
+    expect(out).toEqual(['green', 'amber', 'amber', 'red', 'green']);
+  });
+
+  it('no card with a first verdict in the window: the colour falls back to the final verdict and the line says so', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+l = A.judge_firsttime({"asIs": 60, "total": 100, "first": {"cards": 0, "firstTime": 0}})
+m = A.judge_firsttime({"asIs": 0, "total": 0, "first": {"cards": 10, "firstTime": 9}})
+n = A.judge_firsttime({"asIs": 0, "total": 0, "first": {"cards": 0, "firstTime": 0}})
+print(json.dumps([l, m, n]))`);
+    expect(out[0].colour).toBe('red');
+    expect(out[0].number).toBeNull();
+    expect(out[0].extra).toContainEqual(['The colour is judged on', 'the final verdict today, because no card had its first verdict in the last 14 days']);
+    expect(out[1].colour).toBe('green');                  // first verdicts but no final verdict yet: still judged
+    expect(out[1].answer).toBe('90% approved first time (no final verdict in the last 14 days)');
+    expect(out[2].colour).toBe('grey');
+  });
+
+  it('a broken first-time figure: the fall-back colour is the final verdict\'s own band, and with no final verdicts the line is grey and names the fault', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+a = A.judge_firsttime({"asIs": 75, "total": 100, "firstError": "tally broke"})
+b = A.judge_firsttime({"asIs": 0, "total": 0, "firstError": "tally broke"})
+print(json.dumps([a, b]))`);
+    expect(out[0].colour).toBe('amber');                  // 75% of final verdicts: amber, not a fixed green
+    expect(out[0].number).toBe(75);
+    expect(out[1].colour).toBe('grey');
+    expect(out[1].answer).toContain('the first-time figure could not be read (tally broke)');
+  });
+
+  it('the week that straddles the change compares the lights the old way, so the new rule alone is not "worse"', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+def lines(first_time, as_is):
+    ls = [A.line(d["key"], "green", "fine", 0, (), [], "s") for d in A.LINES if d["key"] != "firsttime"]
+    ls.append(A.judge_firsttime({"asIs": as_is, "total": 100, "first": {"cards": 100, "firstTime": first_time}}))
+    return sorted(ls, key=lambda l: l["n"])
+def run(first_time, as_is, last_day, prev_keep="green"):
+    ls = lines(first_time, as_is)
+    lights = A.build_lights(ls, A.group_verdicts(ls))
+    keep = [x for x in lights if x["key"] == "keep"][0]
+    old = A.lights_the_old_way(ls, last_day)
+    prev = {x["key"]: "green" for x in lights}; prev["keep"] = prev_keep
+    v = A.team_verdict({"number": 3, "atLeast": False}, {"number": 3}, lights, prev, ls, old)
+    return {"keep": keep["colour"], "old": (old or {}).get("keep"), "worse": v["worseLights"], "turned": v["turnedRed"], "red": v["redLights"]}
+print(json.dumps([
+    run(73, 92, "2026-11-29"),            # amber only because the rule changed: not worse
+    run(73, 92, "2026-12-02"),            # last week already judged the new way: compared as shown
+    run(73, 75, "2026-11-29"),            # amber the old way too: really worse than last week's green
+    run(60, 92, "2026-11-29"),            # red the new way, green the old way: named red, not "went red"
+    run(60, 60, "2026-11-29"),            # red both ways: it did go red
+]))`);
+    expect(out[0]).toEqual({ keep: 'amber', old: 'green', worse: [], turned: [], red: [] });
+    expect(out[1]).toEqual({ keep: 'amber', old: null, worse: ['keep'], turned: [], red: [] });
+    expect(out[2]).toEqual({ keep: 'amber', old: 'amber', worse: ['keep'], turned: [], red: [] });
+    expect(out[3]).toEqual({ keep: 'red', old: 'green', worse: [], turned: [], red: ['keep'] });
+    expect(out[4]).toEqual({ keep: 'red', old: 'red', worse: ['keep'], turned: ['keep'], red: ['keep'] });
+  });
+
+  it('a fault in the first-time figure falls back to the old colour and figure, says so, and logs it', () => {
     const out = execFileSync('/usr/bin/python3', ['-c', `
 import importlib.util, json, os, sys
 from datetime import datetime, timezone
@@ -253,6 +320,7 @@ print(json.dumps({"f": f, "l": A.judge_firsttime(f)}))`], { encoding: 'utf8', st
     expect(r.l.historyKey).toBeUndefined();                // the old figure goes under the old figure's key
     expect(r.l.answer).toBe('Final verdict approved 100% (the first-time figure could not be read)');
     expect(r.l.extra).toContainEqual(['First-time figure could not be read', 'tally broke']);
+    expect(r.l.extra).toContainEqual(['The colour is judged on', 'the final verdict today, because the first-time figure could not be read']);
   });
 
   it('the stderr line names the fault', () => {
