@@ -315,9 +315,13 @@ def run(brain, agents, skills, tasks, today=None, state_path=None):
         before = read_state(state_path)
         if before and len(pages) < SHRINK_FLOOR * before:
             return 2, dict(res, reason="the page list shrank from %d to %d (under %d%% of the "
-                           "last run); a scan that lost pages is not a pass"
-                           % (before, len(pages), SHRINK_FLOOR * 100))
-        write_state(state_path, len(pages), today)
+                           "most ever seen); a scan that lost pages is not a pass. If the pages "
+                           "were removed on purpose, delete %s and run again"
+                           % (before, len(pages), SHRINK_FLOOR * 100,
+                              state_path.replace(HOME, "~")))
+        # The HIGHEST count seen, never a lower one: a list that loses a few pages a
+        # run would otherwise walk down under the floor one small step at a time.
+        write_state(state_path, max(before, len(pages)), today)
     code = 1 if any(r["verdict"] in RED for r in res["pages"]) else 0
     return code, res
 
@@ -378,7 +382,11 @@ def task_fields(res, today):
 
 
 def _gate(fields, flags):
-    """(ok, result) from scripts/create-agent-task.py (the duplicate gate)."""
+    """(ok, result) from scripts/create-agent-task.py (the duplicate gate). Under a test
+    runner it refuses: a test must never reach the real Tasks table (a test once would have)."""
+    if under_test():
+        return False, {"action": "error",
+                       "why": "refused: the real task gate is never called under a test runner"}
     cmd = [sys.executable, os.path.join(HERE, "create-agent-task.py"), "create",
            "--fields-json", json.dumps(fields), "--owner", QUALITY_CHECKER_FILE] + list(flags)
     try:

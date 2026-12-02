@@ -234,12 +234,23 @@ describe('brain-pages-check remembers its page count', () => {
     expect(r.code).toBe(2);
     expect(r.json.reason).toMatch(/shrank from 20 to 11/);
   });
-  it('a small drop passes and records the new count', () => {
+  it('a small drop passes and keeps the highest count seen, so small steps cannot walk under the floor', () => {
     const v = vault();
-    writeFileSync(stateIn(v), JSON.stringify({ pages: 12 }));
+    writeFileSync(stateIn(v), JSON.stringify({ pages: 13 }));
     const r = cli(v, ['--state', stateIn(v)]);
     expect(r.code, r.stdout).toBe(0);
-    expect(JSON.parse(readFileSync(stateIn(v), 'utf8')).pages).toBe(11);
+    expect(JSON.parse(readFileSync(stateIn(v), 'utf8')).pages).toBe(13);
+    // One more small step down (11 to 10 pages) is now under 80% of 13, and is caught.
+    rmSync(join(v.brain, 'page-9.md'));
+    const r2 = cli(v, ['--state', stateIn(v)]);
+    expect(r2.code).toBe(2);
+    expect(r2.json.reason).toMatch(/shrank from 13 to 10/);
+  });
+  it('the shrink refusal names its way out', () => {
+    const v = vault();
+    writeFileSync(stateIn(v), JSON.stringify({ pages: 20 }));
+    const r = cli(v, ['--state', stateIn(v)]);
+    expect(r.json.reason).toMatch(/removed on purpose, delete .*state\.json and run again/);
   });
   it('a first run with no state file passes and records', () => {
     const v = vault();
@@ -308,6 +319,22 @@ print(json.dumps({"code": code, "task": json.loads(buf.getvalue()).get("task")})
     const r = JSON.parse(spawnSync('python3', ['-c', py], { encoding: 'utf8' }).stdout);
     expect(r.task.ok).toBe(false);
     expect(r.code).toBe(1);
+  });
+
+  it('the real task gate refuses under a test runner, so no test can reach the Tasks table', () => {
+    const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('bpc', ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+ran = []
+m.subprocess.run = lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(OSError("must not run"))
+ok, out = m._gate({"x": "y"}, ["--dry-run"])
+print(json.dumps({"ok": ok, "why": out.get("why"), "ran": len(ran)}))
+`;
+    const r = JSON.parse(spawnSync('python3', ['-c', py], { encoding: 'utf8', env: { ...process.env, VITEST: 'true' } }).stdout);
+    expect(r.ok).toBe(false);
+    expect(r.why).toMatch(/never called under a test runner/);
+    expect(r.ran).toBe(0);
   });
 
   it('raises nothing when no page is due', () => {
