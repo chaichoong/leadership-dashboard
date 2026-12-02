@@ -40,11 +40,13 @@ describe('a Spotify retry held on an unreadable list raises one task after 48 ho
     expect(r.after_read).toEqual({ held_since: false, held_card: false, uploads: 1 });   // the read ends the hold AND its task link
     // MUST FIX (review of 3b3b57be): held_card counts only while THAT task is open
     expect(r.control_still_open).toEqual({ cards: 2, held_card: 'recFAKEHOLD2' });  // still open: no second task
-    expect(r.closed_still_held).toEqual({ cards: 3, held_card: 'recFAKEHOLD3' });   // A: closed while held: a new task
+    expect(r.closed_still_held).toEqual({ cards: 3, held_card: 'recFAKEHOLD3', names_closed: 'recFAKEHOLD2' });   // A: a new task naming the closed one
+    // closed every hour for 10 hours: ONE new task, naming the closed one; the episode stays on record; 25 h on, the next
+    expect(r.closed_hourly).toEqual({ cards: 1, names_closed: 'recCLOSED0', on_record: true, after_24h: 2, next_names: 'recFAKEHOLD4' });
     expect(r.read_clears).toEqual({ held_since: false, held_card: false });
-    expect(r.held_again).toEqual({ cards: 4, held_card: 'recFAKEHOLD4' });          // B: read, failed upload, held again
+    expect(r.held_again).toEqual({ cards: 6, held_card: 'recFAKEHOLD6' });          // B: read, failed upload, held again
     // S3: the open-task read fails 8 hours running: ONE ERROR line, at the 6th; the next good read resets the count
-    expect(r.read_alarm).toEqual({ alarms: [0, 0, 0, 0, 0, 1, 0, 0], count: 8, reset: true, cards: 4, held_card: 'recFAKEHOLD4' });
+    expect(r.read_alarm).toEqual({ alarms: [0, 0, 0, 0, 0, 1, 0, 0], count: 8, reset: true, cards: 6, held_card: 'recFAKEHOLD6' });
     expect(r.gate_down).toEqual({ held_card: null, status: 'failed' });                          // retried next hour
   });
 
@@ -60,13 +62,15 @@ why = "the episodes list was not readable: the title search showed neither the t
 first = publish.raise_spotify_hold_card([2300, 2301], "2026-12-01T10:00:00Z", why)
 cmd = calls[0]
 fields = json.loads(cmd[cmd.index("--fields-json") + 1])
+replaced = publish.raise_spotify_hold_card([2300], "2026-12-01T10:00:00Z", why, earlier="recCLOSEDHOLD")
+redesc = json.loads(calls[-1][calls[-1].index("--fields-json") + 1])[approval.TF["desc"]]
 publish.subprocess = types.SimpleNamespace(run=lambda *a, **k: R(1, "refused"))
 try: publish.raise_spotify_hold_card([2301], "x", why); refused = None
 except SystemExit as ex: refused = str(ex)
 res = {"first": first, "gate": os.path.basename(cmd[1]), "verb": cmd[2], "force": "--force" in cmd,
        "owner": cmd[cmd.index("--owner") + 1] if "--owner" in cmd else None,
        "name": fields[approval.TF["name"]], "team": fields.get(approval.TF["team"]), "status": fields[approval.TF["status"]],
-       "desc": fields[approval.TF["desc"]], "refused": refused}`);
+       "desc": fields[approval.TF["desc"]], "refused": refused, "redesc": redesc}`);
     expect(r.first).toBe('recNEWHOLD');
     expect([r.gate, r.verb, r.force]).toEqual(['create-agent-task.py', 'create', true]);
     expect(r.owner).toBe('task-manager');              // S5: the Operations Manager places stuck tasks
@@ -80,6 +84,8 @@ res = {"first": first, "gate": os.path.basename(cmd[1]), "verb": cmd[2], "force"
     expect(r.desc).toContain('More episodes may follow');
     expect(r.desc).toContain('not an approval');
     expect(r.refused).toContain('task gate failed');
+    expect(r.desc).not.toContain('earlier task');
+    expect(r.redesc).toContain('An earlier task for this, recCLOSEDHOLD, was closed while the episodes were still held');
   });
 
   it('the open-task read: closed tasks do not count, and a broken read raises nothing', () => {

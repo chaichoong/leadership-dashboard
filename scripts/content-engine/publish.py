@@ -647,6 +647,8 @@ def open_spotify_hold_task():
 # close_cards), and a good read resets the count.
 SPOTIFY_HOLD_READS = "_open_task_reads"
 SPOTIFY_HOLD_READ_ALARM = 6
+SPOTIFY_HOLD_LAST_RAISE = "_last_raise"
+SPOTIFY_HOLD_RERAISE_HOURS = 24
 
 
 def read_open_hold_task(open_task=None, holds_path=None):
@@ -675,7 +677,7 @@ def held_episodes(state=None):
                   and (v.get("podcast") or {}).get("status") == "failed" and (v.get("podcast") or {}).get("error") == SPOTIFY_HELD_ERROR)
 
 
-def spotify_hold_card_text(days, since, why):
+def spotify_hold_card_text(days, since, why, earlier=None):
     names = ", ".join("Episode %d" % d for d in days)
     return ("The Spotify podcast of Runpreneur %s may not have gone out. Every hourly publish run since %s has held it, "
             "because the Spotify episodes list could not be read (%s), so the publisher could not prove the episode is not "
@@ -684,15 +686,16 @@ def spotify_hold_card_text(days, since, why):
             "signed in, when the search results run over one page, so check the list before signing in again. Once the "
             "list reads, the next hourly run uploads each one, or records it if it is already on Spotify. More episodes may "
             "follow: while this task is open, each one is added to its record (publishing data, spotify_hold_cards.json) "
-            "and no second task is raised. This is a task, not an approval: nothing waits on a yes."
-            % (names, since, why or "no reason recorded"))
+            "and no second task is raised. %sThis is a task, not an approval: nothing waits on a yes."
+            % (names, since, why or "no reason recorded",
+               ("An earlier task for this, %s, was closed while the episodes were still held, so this one replaces it. " % earlier) if earlier else ""))
 
 
-def raise_spotify_hold_card(days, since, why):
+def raise_spotify_hold_card(days, since, why, earlier=None):
     """ONE task through the sanctioned gate (create-agent-task.py, as approval.raise_card uses it), owned by the
     Operations Manager. Returns its task id; raises SystemExit when the gate refuses."""
     today = dt.date.today().isoformat()
-    fields = {approval.TF["name"]: SPOTIFY_HOLD_CARD_NAME, approval.TF["desc"]: spotify_hold_card_text(days, since, why),
+    fields = {approval.TF["name"]: SPOTIFY_HOLD_CARD_NAME, approval.TF["desc"]: spotify_hold_card_text(days, since, why, earlier),
               approval.TF["status"]: "Today", approval.TF["priority"]: "Medium", approval.TF["due"]: today,
               approval.TF["business"]: [approval.BUSINESS_PERSONAL],
               approval.TF["notes"]: "Raised by the Content Engine publisher %s (finding 20261119-agent-dispatch-1380). Created with --force: "
@@ -723,10 +726,22 @@ def spotify_hold_check(day, pod, now=None, raise_card=None, open_task=None, held
         save_spotify_holds(holds, holds_path)
         pod["held_card"] = tid
         return None
+    # A task closed while the episode is still held (review of PR 1076): the next one names it, and after a close a new
+    # one is raised at most once in SPOTIFY_HOLD_RERAISE_HOURS, so a task closed every hour does not mint one an hour.
+    # Inside that window the episode stays on the closed task's record and nothing is raised.
+    earlier = pod.get("held_card")
+    last = _parse_utc(holds.get(SPOTIFY_HOLD_LAST_RAISE))
+    if earlier and last and now - last < dt.timedelta(hours=SPOTIFY_HOLD_RERAISE_HOURS):
+        rec = holds.setdefault(earlier, {"days": [], "raised": None})
+        if day not in rec["days"]: rec["days"] = sorted(rec["days"] + [day])
+        save_spotify_holds(holds, holds_path)
+        return None
     days = sorted(set((held if held is not None else held_episodes()) + [day]))
-    tid = (raise_card or raise_spotify_hold_card)(days, pod["held_since"], pod.get("held_why"))
+    if earlier: tid = (raise_card or raise_spotify_hold_card)(days, pod["held_since"], pod.get("held_why"), earlier=earlier)
+    else: tid = (raise_card or raise_spotify_hold_card)(days, pod["held_since"], pod.get("held_why"))
     if not tid: return None
-    holds[tid] = {"days": days, "raised": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    holds[SPOTIFY_HOLD_LAST_RAISE] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    holds[tid] = {"days": days, "raised": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "replaces": earlier}
     save_spotify_holds(holds, holds_path)
     pod["held_card"] = tid
     return tid
@@ -2589,8 +2604,8 @@ def _selftest_spotify_hold_card():
     for d in (2300, 2301, 2302, 2303): open(os.path.join(tmp, "spotify_plan_%d.json" % d), "w").write("{}")   # an earlier attempt left its plan: the retry looks first
     listing = {"seen": ("missing", "the episodes list is not readable (signed out)")}
     cards, uploads, board = [], [], {"open": None}
-    def fake_raise(days, since, why):
-        cards.append({"days": list(days), "why": why}); board["open"] = "recFAKEHOLD%d" % len(cards); return board["open"]
+    def fake_raise(days, since, why, earlier=None):
+        cards.append({"days": list(days), "why": why, "earlier": earlier}); board["open"] = "recFAKEHOLD%d" % len(cards); return board["open"]
     sp = _types.SimpleNamespace(PODCAST_FORMAT="video", verify_published=lambda title, tries=1: listing["seen"],
                                 write_plan=lambda day, up, copy, link, test, d, thumb=None: (os.path.join(d, "spotify_plan_%d.json" % day), "Episode %d - T" % day))
     g.update({"STATE": os.path.join(tmp, "publishing.json"), "SPOTIFY_HOLDS": os.path.join(tmp, "spotify_hold_cards.json"),
@@ -2640,8 +2655,20 @@ def _selftest_spotify_hold_card():
         hold_run(e5, 2302)
         seen["control_still_open"] = {"cards": len(cards), "held_card": e5["podcast"]["held_card"]}      # recFAKEHOLD2 open: nothing new
         board["open"] = None
+        hp = g["SPOTIFY_HOLDS"]; h = load_spotify_holds(hp); h[SPOTIFY_HOLD_LAST_RAISE] = ago(25); save_spotify_holds(h, hp)   # the last raise a day ago
         hold_run(e5, 2302)
-        seen["closed_still_held"] = {"cards": len(cards), "held_card": e5["podcast"]["held_card"]}
+        seen["closed_still_held"] = {"cards": len(cards), "held_card": e5["podcast"]["held_card"], "names_closed": cards[-1]["earlier"]}
+        # A task closed EVERY HOUR for 10 hours: one new task, naming the closed one; 25 hours on, the next (review of PR 1076)
+        t0 = dt.datetime.now(dt.timezone.utc); hp2 = os.path.join(tmp, "holds_hourly.json"); before = len(cards)
+        save_spotify_holds({SPOTIFY_HOLD_LAST_RAISE: ago(30)}, hp2)
+        p7 = {"held_since": ago(60), "held_card": "recCLOSED0"}
+        for hr in range(10):
+            board["open"] = None                                      # whatever task it is on was closed this hour
+            spotify_hold_check(2304, p7, t0 + dt.timedelta(hours=hr), fake_raise, lambda: board["open"], [2304], hp2)
+        ten = {"cards": len(cards) - before, "names_closed": cards[-1]["earlier"], "on_record": 2304 in load_spotify_holds(hp2)[p7["held_card"]]["days"]}
+        board["open"] = None
+        spotify_hold_check(2304, p7, t0 + dt.timedelta(hours=25), fake_raise, lambda: board["open"], [2304], hp2)
+        seen["closed_hourly"] = dict(ten, after_24h=len(cards) - before, next_names=cards[-1]["earlier"])
         # MUST FIX case B: the list reads (the upload goes ahead and fails), then reads unreadable again past 48 h
         listing["seen"] = ("missing", "title not in the first page of episodes")
         hold_run(e5, 2302)
@@ -2662,7 +2689,7 @@ def _selftest_spotify_hold_card():
                               "cards": len(cards), "held_card": e6["podcast"].get("held_card")}
         e2 = {"youtube_link": "https://youtu.be/x", "blog": {"url": "u"}, "podcast": {"status": "failed", "upload_attempts": 1, "held_since": ago(60)}}
         board["open"] = None
-        g["raise_spotify_hold_card"] = lambda days, since, why: (_ for _ in ()).throw(SystemExit("gate down"))
+        g["raise_spotify_hold_card"] = lambda days, since, why, earlier=None: (_ for _ in ()).throw(SystemExit("gate down"))
         hold_run(e2)
         seen["gate_down"] = {"held_card": e2["podcast"].get("held_card"), "status": e2["podcast"]["status"]}
     finally:
@@ -2678,10 +2705,12 @@ def _selftest_spotify_hold_card():
     assert seen["after_read"] == {"held_since": False, "held_card": False, "uploads": 1}, "a list that reads ends the hold and its task link: %s" % seen
     assert seen["after_close"] == {"cards": 2, "held_card": "recFAKEHOLD2"}, seen
     assert seen["control_still_open"] == {"cards": 2, "held_card": "recFAKEHOLD2"}, "its task still open: no second task: %s" % seen
-    assert seen["closed_still_held"] == {"cards": 3, "held_card": "recFAKEHOLD3"}, "task closed, still held: a new task: %s" % seen
+    assert seen["closed_still_held"] == {"cards": 3, "held_card": "recFAKEHOLD3", "names_closed": "recFAKEHOLD2"}, "task closed, still held: a new task naming it: %s" % seen
+    assert seen["closed_hourly"] == {"cards": 1, "names_closed": "recCLOSED0", "on_record": True, "after_24h": 2, "next_names": "recFAKEHOLD4"}, \
+        "closed every hour: one new task in 24 hours, then the next: %s" % seen
     assert seen["read_clears"] == {"held_since": False, "held_card": False}, seen
-    assert seen["held_again"] == {"cards": 4, "held_card": "recFAKEHOLD4"}, "held again after a read: its own task: %s" % seen
-    assert seen["read_alarm"] == {"alarms": [0, 0, 0, 0, 0, 1, 0, 0], "count": 8, "reset": True, "cards": 4, "held_card": "recFAKEHOLD4"}, seen
+    assert seen["held_again"] == {"cards": 6, "held_card": "recFAKEHOLD6"}, "held again after a read: its own task: %s" % seen
+    assert seen["read_alarm"] == {"alarms": [0, 0, 0, 0, 0, 1, 0, 0], "count": 8, "reset": True, "cards": 6, "held_card": "recFAKEHOLD6"}, seen
     assert seen["gate_down"] == {"held_card": None, "status": "failed"}, "a refused gate is retried next hour, never recorded as raised: %s" % seen
     return seen
 
