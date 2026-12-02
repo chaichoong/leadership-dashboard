@@ -261,6 +261,7 @@ def check_vault():
     """
     attempts = max(1, VAULT_PROBE_ATTEMPTS)
     why = 'the probe never ran'
+    refused = ''
     for attempt in range(1, attempts + 1):
         try:
             ok, why = _drive_ready()
@@ -270,14 +271,13 @@ def check_vault():
                     attempt)
         if ok and refused_by_macos(why):
             # The probe says "ok" here only so a JOB is not deferred for ever
-            # (job-queue.py _drive_probe). Nothing was read. For a health check
-            # that is a failed read, and waiting will not change it.
-            return (BROKEN,
-                    f'macOS refused this process access to the local vault ({why}). '
-                    f'Nothing was read, so jobs started the same way cannot read the '
-                    f'vault either: feed-brain, compound-brain, publish-brain, '
-                    f'knowledge-os-sort. Re-grant Full Disk Access to the program '
-                    f'that runs the scheduled jobs.', attempt)
+            # (job-queue.py _drive_probe). Nothing was read, so for a health
+            # check this attempt failed. It takes the same patience as any other
+            # failed read: under launchd the refusal comes and goes (publish-brain
+            # was refused on 1 Dec 2026 and had read the day before), and a single
+            # refused attempt must not put a "give access" step on Kevin.
+            refused = why
+            ok = False
         if ok:
             if attempt == 1:
                 return HEALTHY, 'local vault readable', attempt
@@ -288,6 +288,13 @@ def check_vault():
         if attempt < attempts:
             _sleep(VAULT_PROBE_GAP_SECONDS)
     waited = round(VAULT_PROBE_GAP_SECONDS * (attempts - 1) / 60)
+    if refused and refused_by_macos(why):
+        return BROKEN, (
+            f'macOS refused this process access to the local vault on all {attempts} '
+            f'attempts over ~{waited} minutes ({why}). Nothing was read, so jobs '
+            f'started the same way cannot read the vault either: feed-brain, '
+            f'compound-brain, publish-brain, knowledge-os-sort. The program that '
+            f'runs the scheduled jobs needs Full Disk Access.'), attempts
     return BROKEN, (
         f'the local Drive mount is NOT readable after {attempts} attempts over '
         f'~{waited} minutes ({why}). Every job that reads the '

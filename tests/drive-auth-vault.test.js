@@ -645,6 +645,37 @@ describe('a permission refusal is not a readable vault', () => {
     expect(r.vault_reason).toMatch(/jobs started the same way cannot read the vault/);
   });
 
+  it('a refusal on every attempt says how many attempts it took (it waited, it did not alarm on one)', () => {
+    const dir = join(tmp, 'refused-all');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const r = realProbeVerdict(dir);
+    chmodSync(join(dir, 'note.md'), 0o644);
+    expect(r.vault_verdict).toBe('BROKEN');
+    expect(r.vault_reason).toMatch(/on all \d+ attempts/);
+  });
+
+  it('a read refused once and then allowed is HEALTHY: one refusal never reaches Kevin', () => {
+    const dir = join(tmp, 'refused-once');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const py = `
+import importlib.util, io, json, os, contextlib
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VAULT = ${JSON.stringify(dir)}
+m.VAULT_PROBE_ATTEMPTS = 3
+m._sleep = lambda s: os.chmod(os.path.join(m.VAULT, 'note.md'), 0o644)
+print(json.dumps(list(m.check_vault())))
+`;
+    const [verdict, reason, attempt] = JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+    expect(verdict).toBe('HEALTHY');
+    expect(attempt).toBe(2);
+    expect(reason).toMatch(/only on attempt 2/);
+  });
+
   it('CONTROL: a real read is still HEALTHY, or the back-test proves nothing', () => {
     const dir = join(tmp, 'readable');
     mkdirSync(dir);
