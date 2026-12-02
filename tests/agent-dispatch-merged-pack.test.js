@@ -38,7 +38,7 @@ sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 fspec = importlib.util.spec_from_file_location('agent_email_format', ${JSON.stringify(FORMAT)})
 aef = importlib.util.module_from_spec(fspec); sys.modules['agent_email_format'] = aef; fspec.loader.exec_module(aef)
 from pypdf import PdfWriter, PdfReader
-from pypdf.generic import NameObject, DictionaryObject, DecodedStreamObject, NumberObject, ArrayObject, RectangleObject, TextStringObject
+from pypdf.generic import NameObject, DictionaryObject, DecodedStreamObject, NumberObject, ArrayObject, RectangleObject, TextStringObject, BooleanObject
 
 HOME = os.environ["HOME"]
 assert HOME.startswith(tempfile.gettempdir()) or "/tmp" in HOME or "/T/" in HOME, HOME   # never the real home
@@ -346,6 +346,24 @@ r = build(name="../escape.pdf")`, /--out must be a file name/],
 r = build(name="pack.txt")`, /--out must be a file name/],
     ['a task that is not a record id', `
 r = build(task="../../ours")`, /--task must be a task record id/],
+    ['a name ending in a line break', `
+r = build(name="x.pdf\\n")`, /--out must be a file name/],
+    ['a source with filled form fields a pack would not carry', `
+w = PdfWriter(); page = w.add_blank_page(*A4)
+field = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+                          NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("amount"),
+                          NameObject("/V"): TextStringObject("1,250.00"), NameObject("/Rect"): RectangleObject([60, 500, 300, 520])})
+fref = w._add_object(field)
+page[NameObject("/Annots")] = ArrayObject([fref])
+w._root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): ArrayObject([fref]),
+                                                            NameObject("/NeedAppearances"): BooleanObject(True)})
+form = os.path.join(INB, "filled-form.pdf"); w.write(open(form, "wb"))
+r = build([S1, form])`, /filled-form\.pdf has fillable form fields that a merged pack would not carry.*Attach it as its own file, or raise it/],
+    ['a name a pack already has (a card may name it)', `
+first = built()
+first_sha = aef.file_sha256(first)
+r = build(sources=[S1])
+assert aef.file_sha256(first) == first_sha`, /already exists, and a card may already name it\. Choose a new name/],
   ];
   for (const [label, setup, why] of cases) {
     it(`refuses ${label}`, () => {
@@ -380,6 +398,43 @@ impostor = make_pdf(os.path.join(OURS, "other", "documents-as-received.pdf"), [(
 print(json.dumps(submit(email(pack), [impostor])))`);
     expect(r.code).toBe(1);
     expect(r.err).toMatch(/the file attached as 'documents-as-received\.pdf' is not the file the email's ATTACH line names/);
+    expect(r.status).toBe('Today');
+  });
+
+  // Round 2 of the attack: the email reader accepts the header in other spellings, so the check takes the path
+  // from that reader, never from a pattern of its own.
+  for (const header of ['Attach:', 'attach:', '  ATTACH :']) {
+    it(`the same holds when the header is written ${JSON.stringify(header)}`, () => {
+      const r = py(`
+pack = built()
+os.makedirs(os.path.join(OURS, "other"))
+impostor = make_pdf(os.path.join(OURS, "other", "documents-as-received.pdf"), [("text", "Invented figure [approx.] 999,999 GBP.", A4)])
+out = email(pack).replace("\\nATTACH:", "\\n" + ${JSON.stringify(header)})
+print(json.dumps({"bad": submit(out, [impostor]), "good": submit(out, [pack])}))`);
+      expect(r.bad.code).toBe(1);
+      expect(r.bad.err).toMatch(/is not the file the email's ATTACH line names/);
+      expect(r.good.code).toBe(0);                 // CONTROL: the ATTACH file itself goes on the card
+      expect(r.good.status).toBe('Approval');
+    });
+  }
+
+  it('two different files with one name: the refusal says the way through', () => {
+    const r = py(`
+d1 = make_pdf(os.path.join(INB, "document.pdf"), [("text", "First sender document.", A4)])
+os.makedirs(os.path.join(INBOUND, "18c0ffee00000002"))
+d2 = make_pdf(os.path.join(INBOUND, "18c0ffee00000002", "document.pdf"), [("text", "Second sender document.", A4)])
+print(json.dumps(submit(email(d1), [d1, d2])))`);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/Put only the ATTACH file on the card under that name .*copy it to a different name first/);
+  });
+
+  it('an --attach naming a missing file with the ATTACH name is refused plainly, with nothing written', () => {
+    const r = py(`
+pack = built()
+print(json.dumps(submit(email(pack), [os.path.join(OURS, "gone", "documents-as-received.pdf")])))`);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/names no file here, and it has the name of the email's ATTACH file/);
+    expect(r.err).not.toMatch(/Traceback/);
     expect(r.status).toBe('Today');
   });
 });

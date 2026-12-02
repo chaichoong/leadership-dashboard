@@ -8036,11 +8036,15 @@ def email_attach_copy_problem(output, attach_paths):
     """Why the file put on the card under an email's ATTACH name is not the file the email names, or ''.
     The submit gate reads the ATTACH file and Kevin opens the card's copy, so the two must be the same bytes
     (the attack on PR 1078, 2 Dec 2026: another file of the same name, carrying a placeholder, went on the card
-    while the gate read a clean one). Only a file attached in this submit can be compared, as for a letter."""
-    m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(agent_own_text(output) or ""), re.M)
-    if not m:
+    while the gate read a clean one). The ATTACH path is the email reader's own (round 2 of that attack: a second
+    pattern missed `Attach:` and `ATTACH :`). Only a file attached in this submit can be compared, as for a letter."""
+    try:
+        parsed = parse_email_output(output) if detect_kind(output) == "email" else None
+    except EmailFormatError:
+        return ""                     # the Correspondence shape check says what is wrong with it
+    doc = str((parsed or {}).get("attach") or "").strip()
+    if not doc:
         return ""
-    doc = m.group(1).strip()
     real = os.path.realpath(os.path.expanduser(doc))
     base = os.path.basename(doc)
     if not os.path.isfile(real):
@@ -8049,15 +8053,20 @@ def email_attach_copy_problem(output, attach_paths):
     for p in attach_paths or []:
         if os.path.basename(p) != base:
             continue
-        with open(os.path.realpath(os.path.expanduser(p)), "rb") as fh:
+        mine = os.path.realpath(os.path.expanduser(p))
+        if not os.path.isfile(mine):
+            return (f"--attach {p} names no file here, and it has the name of the email's ATTACH file ({base!r}). "
+                    f"Attach the ATTACH file itself: --attach {doc}")
+        with open(mine, "rb") as fh:
             got = hashlib.sha256(fh.read()).hexdigest()
         if want is None:
             with open(real, "rb") as fh:
                 want = hashlib.sha256(fh.read()).hexdigest()
         if got != want:
             return (f"the file attached as {base!r} is not the file the email's ATTACH line names ({doc}): Kevin "
-                    f"would approve one file and the email would carry another. Attach the ATTACH file itself: "
-                    f"--attach {doc}")
+                    f"would approve one file and the email would carry another. Put only the ATTACH file on the card "
+                    f"under that name (--attach {doc}); if Kevin should also see the other file, copy it to a "
+                    f"different name first and attach that copy")
     return ""
 
 
@@ -9794,8 +9803,8 @@ def cmd_due(args):
 # placeholder in its sender's own words, so no hand-made pack could pass the submit gate. This is the only maker
 # of a pack: it copies the pages of PDFs that are as received, unchanged and in order, into
 # <inbound>/_packs/<task id>/<name>.pdf, with a sidecar of sha256 sums that agent_email_format.as_received checks.
-PACK_NAME_RE = re.compile(r"^[A-Za-z0-9 _-]+\.pdf$")
-TASK_ID_RE = re.compile(r"^rec[A-Za-z0-9]{14}$")
+PACK_NAME_RE = re.compile(r"[A-Za-z0-9 _-]+\.pdf")      # used with fullmatch: no trailing newline
+TASK_ID_RE = re.compile(r"rec[A-Za-z0-9]{14}")         # used with fullmatch
 
 
 def _write_replacing(path, data):
@@ -9816,10 +9825,10 @@ def cmd_merge_received(args):
     import io as _io
     import agent_email_format as aef
     task = str(args.task or "").strip()
-    if not TASK_ID_RE.match(task):
+    if not TASK_ID_RE.fullmatch(task):
         sys.exit(f"ERROR: --task must be a task record id (rec + 14 letters or digits), not {task!r}")
     name = str(args.out or "")
-    if not PACK_NAME_RE.match(name):
+    if not PACK_NAME_RE.fullmatch(name):
         sys.exit(f"ERROR: --out must be a file name of letters, digits, dashes, underscores and spaces ending .pdf, "
                  f"with no folder, not {name!r}")
     root = aef.inbound_root()
@@ -9850,9 +9859,17 @@ def cmd_merge_received(args):
         with open(real, "rb") as fh:
             blob = fh.read()
         try:
-            pages = list(pypdf.PdfReader(_io.BytesIO(blob)).pages)
+            reader = pypdf.PdfReader(_io.BytesIO(blob))
+            pages = list(reader.pages)
+            form = reader.trailer["/Root"].get_object().get("/AcroForm")
+            fields = (form.get_object().get("/Fields") if form is not None else None) or []
+            fields = fields.get_object() if hasattr(fields, "get_object") else fields
         except Exception as exc:  # a PDF nobody can read never goes into a pack
             sys.exit(f"ERROR: {os.path.basename(real)} could not be read as a PDF ({type(exc).__name__}).")
+        if len(fields):
+            # A pack drops the document's form settings, so a filled field can print blank (round 2 of the attack).
+            sys.exit(f"ERROR: {os.path.basename(real)} has fillable form fields that a merged pack would not carry, "
+                     "so what it shows could change. Attach it as its own file, or raise it. Nothing was written.")
         for page in pages:
             writer.add_page(page)
         meta_sources.append({"path": real, "sha256": hashlib.sha256(blob).hexdigest(), "pages": len(pages)})
@@ -9868,8 +9885,10 @@ def cmd_merge_received(args):
     dest = os.path.join(folder, name)
     sidecar = dest + aef.PACK_SIDECAR_SUFFIX
     for target in (dest, sidecar):
-        if os.path.islink(target) or (os.path.exists(target) and not os.path.isfile(target)):
-            sys.exit(f"ERROR: {target} is a link or a folder; nothing was written.")
+        if os.path.lexists(target):
+            # A card waiting on Kevin, or approved, may name this pack: it never changes under him.
+            sys.exit(f"ERROR: {target} already exists, and a card may already name it. Choose a new name with "
+                     "--out; nothing was written.")
     meta = {"task": task, "pack": dest, "sha256": hashlib.sha256(data).hexdigest(),
             "pages": sum(s["pages"] for s in meta_sources), "sources": meta_sources,
             "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
