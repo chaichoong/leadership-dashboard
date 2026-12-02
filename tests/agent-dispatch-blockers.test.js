@@ -6,7 +6,8 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
+// DISPATCH_PY points a back-test at an older copy of the dispatcher (fix 4, 2 Dec 2026).
+const DISPATCH = process.env.DISPATCH_PY ? resolve(process.env.DISPATCH_PY) : resolve(ROOT, 'scripts/agent-dispatch.py');
 
 // THE BLOCKER LOOP (Kevin, 25 Sep 2026). "An AI agent tries to do something,
 // hits a blockage, and then it sits there or gets forgotten." Measured that
@@ -355,6 +356,17 @@ print(json.dumps({"woken": sorted(w["task"] for w in res["woken"]), "still": sor
     expect(r.status2).toBe('Today');
     expect(r.due2).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(r.note1).toMatch(/BLOCKER CLEARED \(SITE www\.topcashback\.co\.uk\): www\.topcashback\.co\.uk is on the robot's list now, with its sign-in page .*Carry on from where you stopped and finish the job/);
+  });
+
+  it('a wake refused because a person holds the task is listed in the sweep output, not only on stderr (fix 4)', () => {
+    const r = py(setup + `
+TASKS["tool_fixed"]["fields"][AF["teamMember"]] = ["recPersonRowAaaaa"]   # a person, not an AI agent
+res = m.blockers_scan(sweep=True, now=NOW)
+print(json.dumps({"woken": sorted(w["task"] for w in res["woken"]), "refused": res.get("refusedWakes"),
+                  "wall": bool(m.task_blocker(TASKS["tool_fixed"]["fields"][AF["notes"]]))}))`);
+    expect(r.woken).toEqual(['site_fixed']);
+    expect(r.refused).toEqual([expect.objectContaining({ task: 'tool_fixed', why: expect.stringMatching(/a person holds it/) })]);
+    expect(r.wall).toBe(true);                    // nothing was written: the wall still stands
   });
 
   it('an "unblocked" ledger event ends the idle rest at once, so the next poll picks the approved task up', () => {

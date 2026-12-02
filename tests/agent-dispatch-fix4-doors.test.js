@@ -153,8 +153,14 @@ print(json.dumps({"err": err, "out": out, "status": m.sel(fields(TARGET).get(AF[
     ['a signature watch row', 'ledger_row("SIGNATURE_WATCH_LEDGER", {"cmd": "register", "task": TARGET})', /a signature watch row/],
     ['an email send row', 'ledger_row("EMAIL_SENT_LEDGER", {"task": TARGET, "event": "sent"})', /an email send row/],
     ['a robot signature row', 'ledger_row("SIGN_FOR_KEVIN_LEDGER", {"cmd": "signed", "task": TARGET, "agreementId": "x"})', /a robot signature row/],
-    ['a SENT stamp in Notes', 'TASKS[TARGET]["fields"][AF["notes"]] += "\\n\\n[17 Nov 2026 09:30 — adobe-send] SENT: \\"x\\" for signature to signer@example.com"', /a SENT stamp/],
+    ['a SENT stamp in Notes', 'TASKS[TARGET]["fields"][AF["notes"]] += "\\n\\n[17 Nov 2026 09:30 — adobe-send] SENT: \\"x\\" for signature to signer@example.com"', /send script's SENT, PARTIAL or POSTING NOT CONFIRMED stamp/],
     ['an unreadable ledger', 'os.remove(LEDGERS["ADOBE_SENT_LEDGER"])', /could not be read/],
+    ['the same agreement sent under another task id', 'ledger_row("ADOBE_SENT_LEDGER", {"task": "recSIBLINGTASK001", "event": "sent", "kind": "adobe-send", "title": "example-authority"})', /under recSIBLINGTASK001/],
+    ['a watch on the same agreement under another task', 'ledger_row("SIGNATURE_WATCH_LEDGER", {"cmd": "register", "task": "recSIBLINGTASK001", "agreement": "Example Authority"})', /a signature watch row for this task or its document/],
+    ['the same agreement sent with no task at all', 'ledger_row("ADOBE_SENT_LEDGER", {"task": None, "event": "sent", "kind": "adobe-send", "title": "example-authority"})', /an Adobe send row/],
+    ['a half-written last line (a send in progress)', 'open(LEDGERS["ADOBE_SENT_LEDGER"], "a").write(\'{"task": "%s", "event": "int\' % TARGET)', /a line that cannot be read \(line 1\)/],
+    ['a letter whose posting is not confirmed', 'TASKS[TARGET]["fields"][AF["notes"]] += "\\n\\n[2 Dec 2026 10:00 — send-letter] POSTING NOT CONFIRMED: letter L1 reads submitted"', /SENT, PARTIAL or POSTING NOT CONFIRMED stamp/],
+    ['an email that went to some addresses', 'TASKS[TARGET]["fields"][AF["notes"]] += "\\n\\n[2 Dec 2026 10:00 — send-email] PARTIAL: mail-out to 1 address(es)"', /PARTIAL/],
   ])('refuses when the record shows it may have gone: %s', (_what, setup, why) => {
     const r = py(`
 sign_task()
@@ -170,10 +176,30 @@ print(json.dumps({"err": err, "status": m.sel(fields(TARGET).get(AF["status"])),
     expect(r.patches).toBe(0);
   });
 
+  it('a tier-1 SIGN task never closes through this door: it goes to Kevin as a card', () => {
+    const r = py(`
+sign_task(agentOutput=m.TIER1_BANNER + "\\n\\n" + SIGN_OUTPUT)
+a, _ = complete(not_sent=WHY, evidence=SAW)
+sign_task(agentOutput="TIER 1: legal matter\\n" + SIGN_OUTPUT)
+b, _ = complete(not_sent=WHY, evidence=SAW)
+print(json.dumps({"a": a, "b": b, "patches": len(PATCHES)}))`);
+    expect(r.a).toMatch(/it is tier 1, so its close goes to Kevin as a card/);
+    expect(r.b).toMatch(/it is tier 1/);
+    expect(r.patches).toBe(0);
+  });
+
+  it('the close line says what it did not read: Adobe itself, and a send run with no task', () => {
+    const r = py(`
+sign_task()
+complete(not_sent=WHY, evidence=SAW)
+print(json.dumps({"notes": notes(TARGET)}))`);
+    expect(r.notes).toMatch(/Adobe itself was not read, and a send run without --task leaves no ledger row/);
+  });
+
   it('a row for ANOTHER task does not count against this one', () => {
     const r = py(`
 sign_task()
-ledger_row("ADOBE_SENT_LEDGER", {"task": "recOTHERTASK00001", "event": "sent"})
+ledger_row("ADOBE_SENT_LEDGER", {"task": "recOTHERTASK00001", "event": "sent", "title": "a-different-lease"})
 err, out = complete(not_sent=WHY, evidence=SAW)
 print(json.dumps({"err": err, "status": m.sel(fields(TARGET).get(AF["status"]))}))`);
     expect(r.err).toBe(null);
@@ -239,6 +265,18 @@ print(json.dumps({"err": err, "out": out, "due": fields(TARGET).get(AF["dueDate"
     expect(r.due).toBe(r.past);
   });
 
+  it('a past date on a card that names the task only by words in its title is refused', () => {
+    const r = py(`
+rec(TARGET, dueDate=FUTURE)
+ruling(f"Move the COUNCIL TAX chase the example account due date back to {PAST}.")
+err, out = run(m.cmd_due, task=TARGET, date=PAST, why="the letter gives this date",
+               quote=f"COUNCIL TAX chase the example account due date back to {PAST}", approved_on=RULING)
+print(json.dumps({"out": out, "due": fields(TARGET).get(AF["dueDate"]), "future": FUTURE, "patches": len(PATCHES)}))`);
+    expect(r.out.why).toMatch(/does not name this task's record id \(recTARGETTASK0001\)/);
+    expect(r.due).toBe(r.future);
+    expect(r.patches).toBe(0);
+  });
+
   it('CONTROL: the same card naming a different day does not move it to a past date', () => {
     const r = py(`
 rec(TARGET, dueDate=FUTURE)
@@ -254,16 +292,19 @@ print(json.dumps({"out": out, "due": fields(TARGET).get(AF["dueDate"]), "future"
 
 describe('finding 20261202-agent-dispatch-1529: the stamped letter line follows an approved move', () => {
   const DESC = 'f"Council tax matter for an example account.\\nDeadline: 2026-10-21\\n\\nDEADLINE FROM THE LETTER: 2026-10-21\\n\\nNEW MESSAGE 2026-10-23: a reply came in."';
-  const CARD = 'f"THE CHANGE, ON THAT ONE CARD ONLY\\n1. Due Date on {TARGET} becomes {FUTURE}.\\n2. In its description, the old line DEADLINE FROM THE LETTER: 2026-10-21 is replaced."';
+  // Kevin's quoted words themselves name this task, the letter-deadline line and the new day.
+  const CARD = 'f"THE CHANGE, ON THAT ONE CARD ONLY\\n1. On {TARGET} the DEADLINE FROM THE LETTER: line and the Due Date both become {FUTURE}."';
+  const QUOTE = 'f"On {TARGET} the DEADLINE FROM THE LETTER: line and the Due Date both become {FUTURE}"';
+  const move = (status = '{"name": "Today"}') => `
+rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc, status=${status})
+ruling(${CARD})
+err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date", quote=${QUOTE}, approved_on=RULING)
+after = fields(TARGET).get(AF["description"])`;
 
   it('rewrites that one line to the new date, in the same write, and keeps every other byte', () => {
     const r = py(`
 desc = ${DESC}
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
-ruling(${CARD})
-err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date",
-               quote=f"Due Date on {TARGET} becomes {FUTURE}", approved_on=RULING)
-after = fields(TARGET).get(AF["description"])
+${move()}
 print(json.dumps({"err": err, "out": out, "after": after, "desc": desc, "future": FUTURE,
                   "writes": [sorted(p[1].keys()) for p in PATCHES if p[0] == TARGET],
                   "last": notes(TARGET).split("\\n\\n")[-1]}))`);
@@ -276,12 +317,54 @@ print(json.dumps({"err": err, "out": out, "after": after, "desc": desc, "future"
     expect(r.last).toMatch(/DUE MOVED/);                           // the DUE MOVED line is still the last note
   });
 
+  it('keeps the words after the date on the stamped line, and a Windows line end', () => {
+    const r = py(`
+desc = "Letter.\\r\\n\\r\\nDEADLINE FROM THE LETTER: 2026-10-21 (reply in writing to the address on page 2)\\r\\n\\r\\nEnd."
+${move()}
+print(json.dumps({"after": after, "future": FUTURE}))`);
+    expect(r.after).toBe(`Letter.\r\n\r\nDEADLINE FROM THE LETTER: ${r.future} (reply in writing to the address on page 2) `
+      + `(moved from 2026-10-21 on Kevin's approval recorded on recRULINGCARD0001)\r\n\r\nEnd.`);
+  });
+
+  it('refuses, with nothing written, when the task is a card waiting at Approval', () => {
+    const r = py(`
+desc = ${DESC}
+${move('{"name": "Approval"}')}
+print(json.dumps({"out": out, "same": after == desc, "patches": len(PATCHES)}))`);
+    expect(r.out.refused).toBe('recTARGETTASK0001');
+    expect(r.out.why).toMatch(/waiting at Approval/);
+    expect(r.same).toBe(true);
+    expect(r.patches).toBe(0);
+  });
+
+  it('the phrase elsewhere on the card, about another task, never rewrites this one', () => {
+    const r = py(`
+desc = ${DESC}
+rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
+ruling(f"1. recOTHERTASK00001: its DEADLINE FROM THE LETTER: line stays as the letter said.\\n2. Move {TARGET} to {FUTURE}, a reminder day.")
+err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="a reminder day before the deadline", quote=f"Move {TARGET} to {FUTURE}, a reminder day", approved_on=RULING)
+print(json.dumps({"err": err, "out": out, "same": fields(TARGET).get(AF["description"]) == desc}))`);
+    expect(r.err).toBe(null);
+    expect(r.out.letterLineMoved).toBe(false);
+    expect(r.out.letterLine).toMatch(/do not name the letter-deadline line and the new date together/);
+    expect(r.same).toBe(true);
+  });
+
+  it('a quote that names the line but not the new day leaves it alone', () => {
+    const r = py(`
+desc = ${DESC}
+rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
+ruling(f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong; move the Due Date to {FUTURE}.")
+err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the hearing date", quote=f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong", approved_on=RULING)
+print(json.dumps({"out": out, "same": fields(TARGET).get(AF["description"]) == desc}))`);
+    expect(r.out.letterLineMoved).toBe(false);
+    expect(r.same).toBe(true);
+  });
+
   it('a blank Description is a STOP: nothing is written to it, and the output says so', () => {
     const r = py(`
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description="")
-ruling(${CARD})
-err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date",
-               quote=f"Due Date on {TARGET} becomes {FUTURE}", approved_on=RULING)
+desc = ""
+${move()}
 wrote_desc = any(AF["description"] in p[1] for p in PATCHES)
 print(json.dumps({"err": err, "out": out, "wroteDesc": wrote_desc}))`);
     expect(r.err).toBe(null);
@@ -290,33 +373,19 @@ print(json.dumps({"err": err, "out": out, "wroteDesc": wrote_desc}))`);
     expect(r.wroteDesc).toBe(false);
   });
 
-  it('two stamped lines, or a card that never spoke of the line, leave the Description alone', () => {
+  it('two stamped lines leave the Description alone', () => {
     const r = py(`
-twice = "DEADLINE FROM THE LETTER: 2026-10-21\\nlater: DEADLINE FROM THE LETTER: 2026-10-30"
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=twice)
-ruling(${CARD})
-_, a = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date",
-           quote=f"Due Date on {TARGET} becomes {FUTURE}", approved_on=RULING)
-a_desc = fields(TARGET).get(AF["description"])
-desc = ${DESC}
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
-ruling(f"Move the Due Date on {TARGET} to {FUTURE}, the reminder day.")
-_, b = run(m.cmd_due, task=TARGET, date=FUTURE, why="a reminder day before the deadline",
-           quote=f"Move the Due Date on {TARGET} to {FUTURE}", approved_on=RULING)
-print(json.dumps({"a": a, "aSame": a_desc == twice, "b": b, "bSame": fields(TARGET).get(AF["description"]) == desc}))`);
-    expect(r.a.letterLineMoved).toBe(false);
-    expect(r.a.letterLine).toMatch(/appears 2 times/);
-    expect(r.aSame).toBe(true);
-    expect(r.b.letterLineMoved).toBe(false);
-    expect(r.b.letterLine).toMatch(/does not speak of the letter-deadline line/);
-    expect(r.bSame).toBe(true);
+desc = "DEADLINE FROM THE LETTER: 2026-10-21\\nlater: DEADLINE FROM THE LETTER: 2026-10-30"
+${move()}
+print(json.dumps({"out": out, "same": after == desc}))`);
+    expect(r.out.letterLineMoved).toBe(false);
+    expect(r.out.letterLine).toMatch(/appears 2 times/);
+    expect(r.same).toBe(true);
   });
 
   it('a Description that changed between the read and the write refuses with nothing written', () => {
     const r = py(`
 desc = ${DESC}
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
-ruling(${CARD})
 seen = {"target": 0}
 def hook(i, n):
     if i == TARGET:
@@ -324,8 +393,7 @@ def hook(i, n):
         if seen["target"] == 2:      # the re-read just before the write
             TASKS[TARGET]["fields"][AF["description"]] = desc + "\\nUPDATE: a reply folded in."
 READS["hook"] = hook
-err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the court hearing is the real date",
-               quote=f"Due Date on {TARGET} becomes {FUTURE}", approved_on=RULING)
+${move()}
 print(json.dumps({"out": out, "patches": len(PATCHES)}))`);
     expect(r.out.refused).toBe('recTARGETTASK0001');
     expect(r.out.why).toMatch(/Description changed between the read and the write/);
@@ -371,6 +439,10 @@ print(json.dumps({"err": err, "out": out, "completion": fields(TARGET).get(AF["c
 
   it.each([
     ['a Completed task', 'rec(TARGET, status={"name": "Completed"}, completion="2026-11-30T13:25:54.000Z"); ruling(' + CARD + ')', /the task is Completed/],
+    ['a Cancelled task', 'rec(TARGET, status={"name": "Cancelled"}, completion="2026-11-30T13:25:54.000Z"); ruling(' + CARD + ')', /Status reads Cancelled/],
+    ['a blank Status', 'rec(TARGET, status=None, completion="2026-11-30T13:25:54.000Z"); ruling(' + CARD + ')', /Status reads blank/],
+    ['a card waiting at Approval', 'rec(TARGET, status={"name": "Approval"}, completion="2026-11-30T13:25:54.000Z"); ruling(' + CARD + ')', /Status reads Approval/],
+    ['Notes that read blank just before the write', 'rec(TARGET, status={"name": "Upcoming"}, completion="2026-11-30T13:25:54.000Z", notes=""); ruling(' + CARD + ')', /Notes read blank just before the write/],
     ['no date to clear', 'rec(TARGET, status={"name": "Upcoming"}); ruling(' + CARD + ')', /already blank/],
     ['a card with no approval', 'rec(TARGET, status={"name": "Upcoming"}, completion="2026-11-30T13:25:54.000Z"); ruling(' + CARD + ', approvalOutcome=None)', /carries no approval/],
     ['words that do not name the field', 'rec(TARGET, status={"name": "Upcoming"}, completion="2026-11-30T13:25:54.000Z"); ruling(f"Leave Status as Upcoming on {TARGET} please."); QUOTE_ = f"Leave Status as Upcoming on {TARGET} please"', /do not name the field/],
@@ -423,6 +495,9 @@ print(json.dumps({"lane": ln, "extra": extra, "verdict": m.decided_carry_out(t),
     ['a card was submitted after the decision', 'notes=' + NOTES + ' + "\\n\\n[20 Nov 2026 10:00 — agent-dispatch] SUBMITTED (round 2) as Analysis"'],
     ['an answer with edits', 'notes=' + NOTES.replace('Approved as-is"', 'Approved with minor edits"'), 'agentOutput=' + OUTPUT.replace('Approved as-is', 'Approved with minor edits — use the other box')],
     ['a mark typed mid-line, not stamped', 'notes="see: [19 Nov 2026 — agent-dispatch] Decision carried out: Approved as-is"'],
+    ['his as-is came with words (wait)', 'notes=' + NOTES.replace('Approved as-is"', 'Approved as-is — no, wait until January, do not file"'), 'agentOutput=' + OUTPUT.replace('Approved as-is', 'Approved as-is — no, wait until January, do not file')],
+    ['words follow the stamped line on the next line', 'notes=' + NOTES + ' + "\\nresubmit this with the figures first"'],
+    ['the archived output carries his words though the mark does not', 'agentOutput=' + OUTPUT.replace('Approved as-is', 'Approved as-is — option B')],
   ])('stays new work when %s', (_what, over, over2) => {
     const r = py(`${lane}
 rec(TARGET, **{**dict(name="DATA PROTECTION: ask the host to remove old example files", agentOutput=${OUTPUT}, notes=${NOTES}),
@@ -432,6 +507,19 @@ ln, extra = lane_of(t)
 print(json.dumps({"lane": ln, "verdict": m.decided_carry_out(t)}))`);
     expect(r.lane).not.toBe('approvedHandbacks');
     expect(r.verdict).toBe('');
+  });
+
+  it('a task with a verdict of its own, or one at Approval, Completed or Cancelled, is never a decided carry-out', () => {
+    const r = py(`
+rec(TARGET, name="DATA PROTECTION: ask the host to remove old example files", agentOutput=${OUTPUT}, notes=${NOTES})
+base = m.task_view(get_task(TARGET))
+out = {"plain": m.decided_carry_out(dict(base))}
+for st in ("Approval", "Completed", "Cancelled"):
+    out[st] = m.decided_carry_out(dict(base, status=st))
+out["ownVerdict"] = m.decided_carry_out(dict(base, outcome="Rejected"))
+print(json.dumps(out))`);
+    expect(r.plain).toBe('Approved as-is');          // the control: the same task, live and with no verdict
+    expect([r.Approval, r.Completed, r.Cancelled, r.ownVerdict]).toEqual(['', '', '', '']);
   });
 
   it('the queue kinds it carry_out (the line that sets the kind reads the verdict)', () => {
@@ -473,6 +561,23 @@ print(json.dumps({"signin": a, "site": site_problem}))`);
     expect(r.signin).toMatch(/--kind SITE/);
     // SITE is no longer refused as "IS on the robot's list".
     expect(String(r.site || '')).not.toMatch(/IS on the robot's list/);
+  });
+
+  it('a SITE wall on a host whose domain has a listed sibling names that host as a hint, never a refusal', () => {
+    const r = py(`
+sites = ${XERO}
+m.load_login_sites = lambda: sites
+rec(TARGET, status={"name": "Today"})
+m.kevin_tried_reason = lambda *a, **k: ""
+m.robot_step_refusal = lambda *a, **k: ""
+print(json.dumps({"refund": m.site_sibling_hint("refund.xero.com", sites), "go": m.site_sibling_hint("go.xero.com", sites),
+                  "other": m.site_sibling_hint("portal.example.org", sites)}))`);
+    expect(r.refund).toMatch(/^HINT: refund\.xero\.com is not on the robot's list, but go\.xero\.com, login\.xero\.com, my\.xero\.com on the same domain is/);
+    expect(r.go).toBe('');          // listed itself: no hint
+    expect(r.other).toBe('');       // nothing on its domain: no hint
+    const src = readFileSync(DISPATCH, 'utf8');
+    const block = src.slice(src.indexOf('def cmd_block(args)'), src.indexOf('def cmd_unblock'));
+    expect(block).toMatch(/site_hint = site_sibling_hint\(host, sites\) if kind == "SITE" else ""\n\s+if site_hint:\n\s+print\(site_hint, file=sys\.stderr\)/);
   });
 
   it('CONTROL: a listed app host and a real sub-domain of a key are still reachable', () => {
@@ -568,6 +673,11 @@ print(json.dumps(m.build_pause_until(f, TYPE, today=${JSON.stringify(today)})))`
     expect(run1('{AF["name"]: "MERGE: PR #9001 — example"}', '2026-12-02')).toBe('');
     // a card already deferred by the pause is still deferred when it is resubmitted
     expect(run1('{AF["status"]: {"name": "Approval"}, AF["deferredUntil"]: "2026-12-16"}', '2026-12-02')).toBe('2026-12-16');
+  });
+
+  it('a later Deferred Until already on the card stands: the pause never brings work forward', () => {
+    expect(run1('{AF["deferredUntil"]: "2027-01-10"}', '2026-12-02')).toBe('2027-01-10');
+    expect(run1('{AF["deferredUntil"]: "2026-12-10"}', '2026-12-02')).toBe('2026-12-16');
   });
 
   it('CONTROL: a card that is not a Build card is never deferred', () => {

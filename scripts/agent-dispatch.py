@@ -8999,6 +8999,8 @@ def build_pause_until(tf, task_type, today=None):
         return ""          # already in his queue: a resubmission keeps its place
     if sel(tf.get(AF["approvalOutcome"])) == "Changes requested":
         return ""          # he sent it back: the redo is his answer coming back
+    if deferred > BUILD_PAUSE_UNTIL:
+        return deferred    # a later deferral already on the card stands: the pause never brings work forward
     return BUILD_PAUSE_UNTIL
 
 
@@ -9615,7 +9617,8 @@ def cmd_restore_park(args):
 # phrase appears nowhere else, only on the --approved-on route, never off a blank read (28 Sep 2026),
 # and the Description must not have moved between the read and the write.
 LETTER_DEADLINE_PHRASE = "DEADLINE FROM THE LETTER:"
-LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b[^\n]*$", re.M)
+# The date, then whatever words followed it on the line (kept), then a Windows line end (kept).
+LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b([^\n\r]*)(\r?)$", re.M)
 
 
 def letter_deadline_rewrite(description, new_iso, ruling_id):
@@ -9634,8 +9637,8 @@ def letter_deadline_rewrite(description, new_iso, ruling_id):
     old = m.group(1)
     if old == new_iso:
         return None, f"the letter-deadline line already reads {new_iso}"
-    new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso} (moved from {old} on Kevin's approval recorded on "
-                f"{ruling_id})")
+    new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso}{m.group(2)} (moved from {old} on Kevin's approval recorded "
+                f"on {ruling_id}){m.group(3)}")
     return text[:m.start()] + new_line + text[m.end():], f"letter-deadline line {old} -> {new_iso}"
 
 
@@ -9659,6 +9662,19 @@ def cmd_due(args):
             print(json.dumps({"refused": args.task, "why": blocked}))
             return 2
     problem = due_move_problem(fields, new_due, today, args.quote, elsewhere=elsewhere)
+    if not problem and elsewhere and new_due < today:
+        # A PAST date on another card's approval (attack on PR 1070): the quote must name the exact day
+        # (due_move_problem) AND the card's own approved words must carry this task's record id, so a
+        # task named only by words in its title is never moved backwards.
+        try:
+            ruling_text = approved_elsewhere_text(get_task(elsewhere).get("fields") or {})
+        except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
+            ruling_text = ""
+            problem = f"{elsewhere} could not be re-read ({str(exc)[:120]})"
+        if not problem and args.task not in ruling_text:
+            problem = (f"{new_due.isoformat()} is in the past, and the card approved on {elsewhere} does not name "
+                       f"this task's record id ({args.task}): a past due date moves only on a card that names "
+                       "the task by its id and the exact day")
     if problem:
         print(json.dumps({"refused": args.task, "why": problem}))
         return 2
@@ -9689,21 +9705,26 @@ def cmd_due(args):
     }
     if not at_approval:
         write[AF["status"]] = status
-    # THE STAMPED LETTER LINE (finding 1529): --approved-on only, and only when the card Kevin approved
-    # itself speaks of the letter-deadline line, so an approval of a reminder date never rewrites what a
-    # letter said. Read and written by field id, like everything else here.
+    # THE STAMPED LETTER LINE (finding 1529): --approved-on only, and only when Kevin's QUOTED words (already
+    # proved to be on the approved card and to name this task) themselves speak of the letter-deadline line
+    # AND name the new date exactly. The phrase anywhere else on the card may be about another task (attack
+    # on PR 1070). Read and written by field id, like everything else here.
     letter_desc, letter_said = None, ""
     if elsewhere:
-        try:
-            ruling_text = approved_elsewhere_text((get_task(elsewhere).get("fields") or {}))
-        except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
-            ruling_text, letter_said = "", f"not touched: {elsewhere} could not be re-read ({str(exc)[:120]})"
-        if LETTER_DEADLINE_PHRASE.lower() in ruling_text.lower():
+        said_q = FEEDBACK_STAMP.sub(" ", str(args.quote or ""))
+        if LETTER_DEADLINE_PHRASE.lower() in " ".join(said_q.split()).lower() \
+                and quote_names_exact_date(said_q, new_due):
             letter_desc, letter_said = letter_deadline_rewrite(fields.get(AF["description"]),
                                                                new_due.isoformat(), elsewhere)
-        elif not letter_said and LETTER_DEADLINE_PHRASE in str(fields.get(AF["description"]) or ""):
-            letter_said = (f"not touched: the card approved on {elsewhere} does not speak of the "
-                           "letter-deadline line")
+        elif LETTER_DEADLINE_PHRASE in str(fields.get(AF["description"]) or ""):
+            letter_said = ("not touched: Kevin's quoted words do not name the letter-deadline line and the new "
+                           "date together")
+        if letter_desc is not None and at_approval:
+            # A card waiting in his queue is never changed under him: he would approve words he did not read.
+            print(json.dumps({"refused": args.task, "why": (
+                "it is waiting at Approval in Kevin's queue, and moving the letter-deadline line would change "
+                "the Description of a card he has not answered. Nothing was written.")}))
+            return 2
         if letter_desc is not None:
             # The Description must be exactly what was read: a write computed off an older read would
             # put back whatever someone added in between.
@@ -9785,6 +9806,9 @@ def cmd_hard_deadline_off(args):
 # names the task (the same --approved-on bar as `due` and `hard-deadline-off`) and whose quoted words
 # name the field. It never writes a date, never touches Status, and re-reads before and after the write.
 COMPLETION_FIELD_WORDS = "completion date"
+# The only statuses a cleared Completion Date may sit under: open work. Completed keeps its date, Cancelled
+# is closed too, Approval is a card in Kevin's queue, and a blank Status cannot be judged (attack on PR 1070).
+COMPLETION_CLEAR_STATUSES = ("Today", "Upcoming", "Overdue", "In Progress")
 
 
 def cmd_clear_completion(args):
@@ -9810,16 +9834,27 @@ def cmd_clear_completion(args):
     if status == "Completed":
         print(json.dumps({"refused": args.task, "why": "the task is Completed: its Completion Date is right"}))
         return 2
+    if status not in COMPLETION_CLEAR_STATUSES:
+        print(json.dumps({"refused": args.task, "why": (
+            f"its Status reads {status or 'blank'!s}, and a Completion Date is cleared only on open work "
+            f"({', '.join(COMPLETION_CLEAR_STATUSES)})")}))
+        return 2
     was = str(fields.get(AF["completion"]) or "")
     if not was.strip():
         print(json.dumps({"refused": args.task, "why": "its Completion Date is already blank; nothing to clear"}))
         return 2
     # Re-read just before the write: a task closed in between keeps the date its close wrote.
     now_f = (get_task(args.task).get("fields") or {})
-    if sel(now_f.get(AF["status"])) == "Completed" or str(now_f.get(AF["completion"]) or "") != was:
+    if sel(now_f.get(AF["status"])) != status or str(now_f.get(AF["completion"]) or "") != was:
         print(json.dumps({"refused": args.task, "why": (
             "its Status or Completion Date changed between the read and the write. Nothing was written; read "
             "it again.")}))
+        return 2
+    if not str(now_f.get(AF["notes"]) or "").strip():
+        # The note is appended to what this read returned: a blank read written back would wipe the trail.
+        print(json.dumps({"refused": args.task, "why": (
+            "its Notes read blank just before the write, and a blank read is a STOP: writing the audit line "
+            "onto it would wipe the trail. Nothing was written.")}))
         return 2
     stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
     note = approved_elsewhere_note(stamp, args.task, elsewhere, args.quote,
@@ -10429,44 +10464,107 @@ EMAIL_SENT_LEDGER = os.environ.get(
     os.path.expanduser("~/knowledge-os/logs/agent-dispatch/sent-email.jsonl"))
 NOT_SENT_MARK = "NOT SENT, CLOSED WITHOUT A SIGNATURE REQUEST:"
 NOT_SENT_MIN = 20
-SEND_STAMP_RE = re.compile(r"^\[[^\]\n]*— (?:adobe-send|send-email|send-letter)\] SENT\b", re.M)
+# A send script's own stamp in Notes. SENT is a send; PARTIAL (send-email: some addresses went) and
+# POSTING NOT CONFIRMED (send-letter: the letter was submitted, its posting not yet read back) are sends
+# too, as far as "it never went" goes (attack on PR 1070).
+SEND_STAMP_RE = re.compile(
+    r"^\[[^\]\n]*— (?:adobe-send|send-email|send-letter)\] (?:SENT|PARTIAL|POSTING NOT CONFIRMED)\b", re.M)
+# The fields that name the agreement on an Adobe send row (adobe-send.js `title`) and a signature-watch row
+# (signature-watch.js `agreement`). A row under ANOTHER task id, or none (an attended adobe-send run with no
+# --task), still names the document, so it is matched by name as well as by task (attack on PR 1070, A, B).
+SIGN_ROW_NAME_KEYS = ("title", "agreement", "agreementName", "name", "document")
+# Below this many characters a name cannot tell one agreement from another, so containment is not used.
+SIGN_NAME_MIN_CONTAIN = 8
+SIGN_DOCUMENT_LINE_RE = re.compile(r"^\s*DOCUMENT:\s*(.+?)\s*$", re.M)
 
 
-def _ledger_rows_for_task(path, task_id):
-    """Every row of a JSONL ledger that names this task, or raises OSError when the file cannot be
-    read. A missing ledger is a refusal too: it proves nothing about what was sent."""
-    rows = []
+def sign_document_name(output):
+    """The agreement name a SIGN carry-out's DOCUMENT line gives, normalised (sign_name_key), or ''."""
+    head = str(output or "").split("---", 1)[0]
+    m = SIGN_DOCUMENT_LINE_RE.search(head)
+    return sign_name_key(m.group(1)) if m else ""
+
+
+def sign_name_key(name):
+    """A file path, a file name or an agreement title, reduced to what they share: the last path part,
+    no extension, lower case, every run of other characters one underscore."""
+    base = re.split(r"[\\/]", str(name or "").strip())[-1]
+    base = re.sub(r"\.(pdf|docx?|txt)$", "", base, flags=re.I)
+    return re.sub(r"[^a-z0-9]+", "_", base.lower()).strip("_")
+
+
+def sign_names_match(a, b):
+    """True when two normalised names are the same agreement: equal, or one holds the other and the
+    shorter is long enough to mean something."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    return len(short) >= SIGN_NAME_MIN_CONTAIN and short in long_
+
+
+def _ledger_rows_for_task(path, task_id, document=""):
+    """(rows naming this task or this document, unparsed line numbers). Raises OSError when the file
+    cannot be read: a missing ledger proves nothing about what was sent. A line that does not parse is
+    returned rather than skipped: a half-written last line is exactly what a send in progress looks like,
+    so the caller refuses on it."""
+    rows, bad = [], []
     with open(path) as fh:
-        for line in fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
             try:
                 row = json.loads(line)
             except ValueError:
+                bad.append(n)
                 continue
-            if isinstance(row, dict) and row.get("task") == task_id:
+            if not isinstance(row, dict):
+                bad.append(n)
+                continue
+            if row.get("task") == task_id or (document and any(
+                    sign_names_match(document, sign_name_key(row.get(k)))
+                    for k in SIGN_ROW_NAME_KEYS if isinstance(row.get(k), str))):
                 rows.append(row)
-    return rows
+    return rows, bad
 
 
-def sign_sent_trace(task_id, notes):
+def sign_sent_trace(task_id, notes, output=""):
     """Why the record says this SIGN task's document may have gone out, as a list ([] when nothing
-    does). Every source the send doors write is read; any row at all for the task counts."""
+    does). Every source the send doors write is read; any row for the task counts, and on the Adobe and
+    watch ledgers any row naming the same document, whatever task it carries."""
     found = []
-    for what, path in (("a signature watch row", SIGNATURE_WATCH_LEDGER),
-                       ("an Adobe send row", ADOBE_SENT_LEDGER),
-                       ("an email send row", EMAIL_SENT_LEDGER),
-                       ("a robot signature row", SIGN_FOR_KEVIN_LEDGER)):
+    document = sign_document_name(output)
+    for what, path, by_name in (("a signature watch row", SIGNATURE_WATCH_LEDGER, True),
+                                ("an Adobe send row", ADOBE_SENT_LEDGER, True),
+                                ("an email send row", EMAIL_SENT_LEDGER, False),
+                                ("a robot signature row", SIGN_FOR_KEVIN_LEDGER, False)):
         try:
-            rows = _ledger_rows_for_task(path, task_id)
+            rows, bad = _ledger_rows_for_task(path, task_id, document if by_name else "")
         except OSError as exc:
             found.append(f"the ledger {path} could not be read ({exc.__class__.__name__}), so it cannot "
                          "show the document never went")
             continue
+        if bad:
+            found.append(f"the ledger {path} has a line that cannot be read (line {', '.join(map(str, bad[:5]))}), "
+                         "which is what a send still being written looks like, so it cannot show the document "
+                         "never went")
         if rows:
             kinds = sorted({str(r.get("cmd") or r.get("event") or "row") for r in rows})
-            found.append(f"{what} for this task in {path} ({', '.join(kinds)})")
+            other = sorted({str(r.get("task")) for r in rows if r.get("task") != task_id})
+            found.append(f"{what} for this task or its document in {path} ({', '.join(kinds)}"
+                         + (f"; under {', '.join(other)}" if other else "") + ")")
     if SEND_STAMP_RE.search(str(notes or "")):
-        found.append("a SENT stamp from a send script in its Notes")
+        found.append("a send script's SENT, PARTIAL or POSTING NOT CONFIRMED stamp in its Notes")
     return found
+
+
+def sign_tier1(t):
+    """True when a SIGN task is tier 1: its output carries the tier-1 banner or opens a line 'TIER 1', or the
+    task itself reads tier 1 (task_tier1). A tier-1 close is Kevin's to see, never the never-sent door's."""
+    out = str(t.get("agentOutput") or "")
+    return (TIER1_BANNER in out or bool(re.search(r"^\s*(?::rotating_light:\s*)?TIER 1\b", out, re.M | re.I))
+            or task_tier1(t.get("name"), t.get("description"), t.get("notes")))
 
 
 # ─── SIGN AS KEVIN: the robot signs once Kevin approves (Kevin, 16 Oct 2026) ───
@@ -12648,6 +12746,11 @@ def decided_card_verdict(t):
 ESCALATED_HOLDER_RE = re.compile(
     r"^\[[^\]\n]*— agent-dispatch\] Escalated to Kevin as a decision card \(holder ([^)]*)\)", re.M)
 DECIDED_PARK_LINE_RE = re.compile(r"^\[[^\]\n]*— agent-dispatch\] Parked until \d{4}-\d{2}-\d{2} on Kevin's answer", re.M)
+# His verdict with NOTHING after it, on both the archived output's first line and the stamped Notes line.
+# decision_carry_out_fields writes "<outcome> — <his words>" whenever he typed anything, and his words are
+# what decide (attack on PR 1070: "Approved as-is — no, wait until January" read as a plain yes).
+DECIDED_PLAIN_OUTPUT_RE = re.compile(r"\s*DECIDED \(Kevin, [^)\n]+\): Approved as-is[ \t]*(?:\n[ \t]*\n|\Z)")
+DECIDED_PLAIN_TAIL_RE = re.compile(r"[ \t]*(?:\n[ \t]*(?:\n|\Z|\[)|\Z)")
 
 
 def decided_carry_out(t):
@@ -12669,9 +12772,15 @@ def decided_carry_out(t):
         return ""
     if decided_card_verdict(t) != "Approved as-is":
         return ""
+    if not DECIDED_PLAIN_OUTPUT_RE.match(str(t.get("agentOutput") or "")):
+        return ""
     notes = str(t.get("notes") or "")
     marks = list(DECIDED_MARK_LINE_RE.finditer(notes))
     if not marks or DECIDED_PARK_LINE_RE.search(notes[marks[-1].end():]):
+        return ""
+    # The stamped line is exactly the verdict: nothing after it on the line, and the next line is blank, the
+    # end, or another stamp. Words of his anywhere there are his to read, so the task stays new work.
+    if not DECIDED_PLAIN_TAIL_RE.match(notes, marks[-1].end()):
         return ""
     holders = ESCALATED_HOLDER_RE.findall(notes[:marks[-1].start()])
     if not holders:
@@ -12770,13 +12879,21 @@ def cmd_complete(args):
             sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent needs why it was never sent and "
                      "--evidence needs what you checked to know it never went (Adobe's lists, the task's "
                      f"trail), each in a sentence of at least {NOT_SENT_MIN} characters.")
-        trace = sign_sent_trace(args.task, t["notes"])
+        if sign_tier1(t):
+            sys.exit(f"ERROR: refusing to complete {args.task} as never sent: it is tier 1, so its close goes "
+                     "to Kevin as a card (submit a CLOSE PROPOSAL saying why it was never sent), never "
+                     "through --not-sent.")
+        trace = sign_sent_trace(args.task, t["notes"], t["agentOutput"])
         if trace:
             sys.exit(f"ERROR: refusing to complete {args.task} as never sent: the record says the document "
                      "may have gone out:\n" + "".join(f"       - {x}\n" for x in trace)
                      + "       A sent agreement closes through the signature watch, not --not-sent.")
+        # What this close did NOT read, said on the line itself: an attended adobe-send run with no --task
+        # writes no ledger row at all, so the ledgers cannot prove nothing went (attack on PR 1070, case C).
         not_sent_note = (f"[{datetime.now(LONDON).strftime('%d %b %Y')} — agent] {NOT_SENT_MARK} "
-                         f"{not_sent[:600]}")
+                         f"{not_sent[:600]} (Checked by code: the send and watch ledgers and this task's Notes. "
+                         "Adobe itself was not read, and a send run without --task leaves no ledger row, so "
+                         "this close is not proof that nothing went.)")
     elif sign_output_needs_watch(t["agentOutput"]) and \
             not signature_watch_registered(args.task):
         sys.exit(
@@ -13481,6 +13598,23 @@ def site_reachable(host, sites):
     return best if v.get("login") and (v.get("loginUrl") or v.get("profiles")) else ""
 
 
+def site_sibling_hint(host, sites):
+    """A one-line HINT, never a refusal, when HOST is not on the robot's list but another host on the
+    same registrable domain is (attack on PR 1070): refund.xero.com is a true SITE wall while
+    login.xero.com is listed, and the agent should know the listed address exists before Kevin is asked
+    to add a new one. '' when HOST itself is reachable or nothing on its domain is listed."""
+    host = str(host or "").strip().lower()
+    if not host or site_reachable(host, sites):
+        return ""
+    dom = signin_domain(host)
+    listed = sorted({d for h, entry in (sites or {}).items() for d in entry_hosts(h, entry)
+                     if d != host and signin_domain(d) == dom})
+    if not listed:
+        return ""
+    return (f"HINT: {host} is not on the robot's list, but {', '.join(listed[:3])} on the same domain is. If the "
+            "work can be done there, use that address; otherwise this SITE wall stands.")
+
+
 def file_tool_finding(task_id, subject, why, agent=""):
     """File (or fold into) a HIGH finding for a TOOL wall; its id, or ''.
     High, because the cap sends anything lower to an overflow log no job
@@ -13953,6 +14087,11 @@ def wake_hold_problem(rec):
     return ""
 
 
+# The wakes wake_hold_problem refused, by task id, so the sweep can list them in its own output
+# (`refusedWakes`) rather than only on stderr, where nobody reads it (attack on PR 1070).
+WAKE_REFUSALS = {}
+
+
 def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     """Clear the wall and hand the task back to its agent, keeping Kevin's
     verdict. The ledger's `unblocked` event ends the idle rest at once, so an
@@ -13962,9 +14101,11 @@ def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     Agent Output back as he approved it. Clearing any wall also takes his
     KEVIN STEP DONE lines out of Approval Feedback, in the same write, so one
     "done" can never clear a later wall."""
+    WAKE_REFUSALS.pop(task_id, None)
     rec = get_task(task_id)
     held = wake_hold_problem(rec)
     if held:
+        WAKE_REFUSALS[task_id] = held
         print(f"NOT WOKEN: {task_id}: {held}.", file=sys.stderr)
         return None
     t = task_view(rec)
@@ -14356,6 +14497,7 @@ def cmd_block(args):
         sys.exit(f"ERROR: {args.task} is Completed. A closed task cannot be blocked; if the job "
                  "was never done, say so in the run report so it is reopened.")
     sites = {}
+    site_hint = ""
     if kind in ("SIGN-IN", "SITE"):
         host = blocker_host(subject)
         if not host:
@@ -14372,6 +14514,9 @@ def cmd_block(args):
             sys.exit(f"ERROR: {host} IS on the robot's list with a sign-in page ({entry}). "
                      "If it is signed out, that is a SIGN-IN wall; check with "
                      f"`node scripts/agent-browser.js session --site {entry}` first.")
+        site_hint = site_sibling_hint(host, sites) if kind == "SITE" else ""
+        if site_hint:
+            print(site_hint, file=sys.stderr)
         subject = signin_door_host(entry, sites) if kind == "SIGN-IN" else (robot_step_host({"subject": host}) or host)
         # The address the wall is SAVED under, which is what the sweep checks (review, 8 Oct 2026):
         # oauth.virginmediao2.co.uk is saved as virginmedia.com, and checking the typed address let a
@@ -14492,6 +14637,7 @@ def cmd_block(args):
     if not back or back["kind"] != kind:
         sys.exit(f"ERROR: wrote the blocker to {args.task} but it does not read back.")
     print(json.dumps({"blocked": args.task, **back, "fix": blocker_fix_text(back),
+                      **({"hint": site_hint} if site_hint else {}),
                       **({"yourStep": True} if surfaced else {})}))
 
 
@@ -14816,6 +14962,7 @@ def blockers_scan(sweep=False, now=None):
         return sel((rows[0].get("fields") or {}).get(AF["status"])) if rows else "missing"
 
     open_walls, woken, stale, surfaced, done_refused, plan_repairs, sent_back = [], [], [], [], [], [], []
+    refused_wakes = []
     settling = []   # his done or can't lines still inside the page's Undo window
     for rec in recs:
         t = task_view(rec)
@@ -14862,6 +15009,9 @@ def blockers_scan(sweep=False, now=None):
             if woke:
                 woken.append(woke)
                 continue
+            held = WAKE_REFUSALS.pop(t["id"], "")
+            if held:
+                refused_wakes.append({"task": t["id"], "name": t["name"][:80], "kind": b["kind"], "why": held})
         if sweep and not settling_now and not done and not cant and has_step_mark(raw_feedback):
             # A done or can't line the sweep cannot take (written before this wall opened, or
             # with no words) comes out, with a note, so the page offers the box again rather than
@@ -14979,6 +15129,7 @@ def blockers_scan(sweep=False, now=None):
             closed_blocked.append({"task": t["id"], "name": t["name"][:90], "kind": b["kind"],
                                    "subject": b["subject"], "why": b["why"][:200]})
     return {"readAt": read_at, "openTasksRead": len(control), "open": open_walls, "woken": woken,
+            "refusedWakes": refused_wakes,
             "stale": stale, "closedWhileBlocked": closed_blocked,
             "surfaced": surfaced, "doneRefused": done_refused, "planRepairs": plan_repairs,
             "sentBack": sent_back,
