@@ -219,9 +219,12 @@ tl = importlib.util.module_from_spec(spec); spec.loader.exec_module(tl)
 from agent_email_format import validate_submission_any, EmailFormatError
 lead = {"id": "recLEADexample0001", "fields": {tl.L["name"]: "Sam Example", tl.L["email"]: "sam@example-mail.test"}}
 card = tl.docs_card({}, lead, "Haverhill", date(2026, 11, 16))
+NL = chr(10)                       # written this way so no escape has to survive the JS template literal
 out = {}
 for label, text in (("asWritten", card["output"]),
-                    ("thirdPerson", card["output"].replace("I will also check your photo ID", "Roy will also check your photo ID"))):
+                    ("thirdPerson", card["output"].replace("We will also check your photo ID", "Roy will also check your photo ID")),
+                    ("signedRoy", card["output"].replace("We will also check your photo ID", "Roy will also check your photo ID")
+                                               .replace(NL + "Agile Lets", NL + "Roy Lavin" + NL + "Agile Lets"))):
     try:
         validate_submission_any(text)
         out[label] = "ok"
@@ -231,8 +234,16 @@ print(json.dumps(out))
 `;
     const r = JSON.parse(execFileSync('python3', ['-c', py, SCRIPTS], { encoding: 'utf8' }).trim());
     expect(r.asWritten).toBe('ok');
-    // The wording it had until 16 Nov 2026 would now be refused, so the card had to change with the check.
-    expect(r.thirdPerson).toMatch(/^refused: this email is signed Roy Lavin/);
+    // THE ROY RULE IS ABOUT A ROY-SIGNED EMAIL, AND THIS ONE IS NO LONGER SIGNED BY HIM (Kevin, 26 Nov 2026,
+    // task recVkxhoYY0BrTSJU; finding 20261126-agent-dispatch-1461). The mailout is signed `Agile Lets`, so
+    // naming Roy in the third person is right rather than refused: it is what Kevin's own 24 Nov note asked
+    // for, that the mail comes from the Agile Lets team and the tenant can contact Roy Lavin for access. The
+    // body itself moved from "I will" to "We will" in the same change, because a company-signed email in the
+    // first person reads as nobody.
+    expect(r.thirdPerson).toBe('ok');
+    // THE CONTROL, so the 22 Oct rule is still proved here: put Roy's name back on the sign-off and the same
+    // third-person sentence is refused again.
+    expect(r.signedRoy).toMatch(/^refused: this email is signed Roy Lavin/);
   });
 });
 
