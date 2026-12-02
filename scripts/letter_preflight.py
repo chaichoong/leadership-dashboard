@@ -50,6 +50,7 @@ USAGE
 import argparse
 import json
 import os
+import re
 import sys
 
 PT_TO_MM = 25.4 / 72
@@ -155,6 +156,42 @@ def _font_key(name):
     for suffix in ("regular", "psmt", "mt"):
         s = s.replace(suffix, "")
     return "".join(ch for ch in s if ch.isalpha())
+
+
+# NO OPTIONAL CONTENT (coordinator's ruling, 2 Dec 2026, round 3 of the attack
+# on PR 1077). A layer can be shown on screen and hidden in print, or the other
+# way round, so the text this check reads need not be the text that prints.
+# Layers have no place in a letter, so ANY optional content refuses the PDF,
+# read from the file's structure, never from a rendered view: /OCProperties in
+# the catalogue, an /OC key on any object (page, XObject, annotation), or a
+# marked-content /OC tag in a page or form content stream. make-letter.js
+# writes none.
+_OC_TAG = re.compile(rb"/OC(?![A-Za-z0-9_.#-])")
+
+
+def _optional_content(doc):
+    """Plain-English list of where the PDF carries optional content."""
+    found = []
+    if doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] != "null":
+        found.append("the document catalogue declares layers (/OCProperties)")
+    keyed, tagged = 0, 0
+    for x in range(1, doc.xref_length()):
+        try:
+            if doc.xref_get_key(x, "OC")[0] != "null":
+                keyed += 1
+            is_form = doc.xref_get_key(x, "Subtype") == ("name", "/Form")
+            if doc.xref_is_stream(x) and is_form and _OC_TAG.search(doc.xref_stream(x) or b""):
+                tagged += 1
+        except Exception:                                     # noqa: BLE001
+            continue                    # a free or broken object slot holds no content
+    for page in doc:
+        if _OC_TAG.search(page.read_contents() or b""):
+            tagged += 1
+    if keyed:
+        found.append(f"{keyed} object(s) carry an /OC layer key")
+    if tagged:
+        found.append(f"{tagged} content stream(s) carry /OC layer tags")
+    return found
 
 
 def _postage_allow_list(page, fitz):
@@ -375,6 +412,11 @@ def check_pdf(path):
             problems.append(f"the file is {size / 1048576:.1f} MB; Pingen accepts at most 8 MB")
         if doc.page_count == 0:
             problems.append("the PDF has no pages")
+        layers = _optional_content(doc)
+        if layers:
+            problems.append("the PDF has optional content (layers): " + "; ".join(layers)
+                            + ". Layers are not allowed in a letter: a layer can show one thing "
+                            "on screen and print another. Print or save it to a flat PDF")
         unembedded = set()
         for index, page in enumerate(doc):
             n = index + 1

@@ -209,6 +209,25 @@ for i in range(6):
     p.insert_text((25 * MM, (110 + i * 5) * MM), "An ordinary line of body text, number %d." % i,
                   fontname="VE", fontsize=10)
 zero_widths(doc, p, "AR"); save(doc, "rule_zero_width")
+
+# Round 3: optional content (layers). The declared address on a layer shown on
+# screen and hidden in print, the wrong one the other way round.
+doc = fitz.open(); p = doc.new_page(width=210 * MM, height=297 * MM)
+p.insert_font(fontname="AR", fontfile=ARIAL)
+screen = doc.add_ocg("screen", on=True); paper = doc.add_ocg("paper", on=False)
+for i, l in enumerate(DECL):
+    p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="AR", fontsize=11, oc=screen)
+for i, l in enumerate(WRONG):
+    p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="AR", fontsize=11, oc=paper)
+body(p)
+doc.xref_set_key(screen, "Usage", "<< /Print << /PrintState /OFF >> /View << /ViewState /ON >> >>")
+doc.xref_set_key(paper, "Usage", "<< /Print << /PrintState /ON >> /View << /ViewState /OFF >> >>")
+save(doc, "ocg_print_split")
+# The wrong address on a layer that is off everywhere, the declared one plain.
+doc, p = page_with(DECL); off = doc.add_ocg("off", on=False)
+for i, l in enumerate(WRONG):
+    p.insert_text((25 * MM, (68 + i * 4.8) * MM), l, fontname="AR", fontsize=11, oc=off)
+body(p); save(doc, "ocg_off_wrong")
 `, dir]);
 }
 
@@ -358,6 +377,27 @@ describe('letter_preflight.py measures a PDF against Pingen\'s published rules',
     });
   }
 
+  // ── Round 3: optional content (layers) is refused outright.
+  for (const name of ['ocg_print_split', 'ocg_off_wrong']) {
+    it(`layers: ${name} is refused, read from the file's structure`, () => {
+      const r = check(name);
+      expect(r.code).toBe(2);
+      expect(r.out.problems.join('\n')).toMatch(/the PDF has optional content \(layers\).*Layers are not allowed in a letter/);
+    });
+  }
+  it('layers control: a builder letter carries no optional content and still passes', () => {
+    const probe = execFileSync('python3', ['-c', `
+import fitz, re, sys
+d = fitz.open(sys.argv[1])
+oc = d.xref_get_key(d.pdf_catalog(), "OCProperties")[0] != "null"
+oc = oc or any(d.xref_get_key(x, "OC")[0] != "null" for x in range(1, d.xref_length()))
+oc = oc or any(re.search(rb"/OC[^A-Za-z]", pg.read_contents() or b"") for pg in d)
+print("yes" if oc else "no")
+`, join(dir, 'ctl_five.pdf')], { encoding: 'utf8' }).trim();
+    expect(probe).toBe('no');
+    expect(check('ctl_five').code).toBe(0);
+  });
+
   it('names a font that is not embedded', () => {
     // The corner fixture's "x" is set in PyMuPDF's built-in Helvetica, which it
     // never embeds: the same fault a hand-made PDF can carry.
@@ -435,6 +475,15 @@ describe('send-letter.py prepare refuses a bad layout before Pingen is called', 
       expect(prep.out, `prepare did not print the CLI's row: ${row}`).toContain(row.trim());
     }
   });
+
+  for (const name of ['ocg_print_split', 'ocg_off_wrong']) {
+    it(`layers: ${name} is refused by prepare, Pingen never called`, () => {
+      const r = prepare(join(dir, `${name}.pdf`));   // the declared address is what the screen shows
+      expect(r.exit, r.out).toBe(2);
+      expect(r.pingenCalls).toBe(0);
+      expect(r.out).toMatch(/optional content \(layers\)/);
+    });
+  }
 
   it('refuses, never uploads, when the PDF cannot be measured', () => {
     const r = prepare(join(dir, 'good.pdf'), ADDRESS, 'sys.modules["fitz"] = None');
