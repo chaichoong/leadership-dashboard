@@ -31,7 +31,7 @@ const FORM = `<!doctype html><html><body><h2>Garden waste subscription</h2>
   <label for="bins">Number of bins</label><select id="bins" name="bins"><option value="1">One</option><option value="2">Two</option></select>
   <input type="checkbox" id="news" name="news" value="yes"><label for="news">Email me reminders</label>
   <button id="next" type="submit">Next</button>
-  <button id="pay" type="button">Pay now</button>
+  <button id="b2" type="button">Pay now</button>
 </form></body></html>`;
 const outer = framePort => `<!doctype html><html><body><h1>Council self service</h1>
 <iframe id="fillform-frame-1" src="http://127.0.0.1:${framePort}/frame"></iframe>
@@ -92,9 +92,9 @@ describe('a plan step that names a frame acts inside it (real Chromium)', () => 
     await p.close();
   });
 
-  it('the guard reads inside the frame: Pay now there is still Kevin\'s', async () => {
+  it('the guard reads inside the frame: Pay now there is still Kevin\'s, read from its own words, not its id', async () => {
     const p = await fresh();
-    const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'click', frame: '#fillform-frame-1', selector: '#pay' }] }, { quiet: true });
+    const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'click', frame: '#fillform-frame-1', selector: '#b2' }] }, { quiet: true });
     expect(r.stuck.error).toMatch(/looks like the final action/);
     await p.close();
   });
