@@ -110,6 +110,10 @@ class FakeWriter(tl.Writer):
     def mark_replies_seen(self, ids): self.seen = set(ids)
     def roy_state(self): return getattr(self, "rs", {"read": {}, "unclear": {}})
     def save_roy_state(self, state): self.rs = state
+    def roy_texted(self): return getattr(self, "tx", {})
+    def text_roy(self, lead, body, task_id, day):
+        self.texts = getattr(self, "texts", []) + [(lead["id"], body, task_id)]
+        self.tx = dict(self.roy_texted(), **{lead["id"]: {"event": "sent"}}); return "sent"
 
 def task(name, status="Approval", created="2026-09-25T08:00:00.000Z", **f):
     fields = {TK["name"]: name, TK["status"]: status}
@@ -1118,6 +1122,87 @@ out["optouts"] = fw5.optouts
     // pH shares pA's address, so pA's STOP covers both rows.
     expect(r.replies).toEqual([['pA', 'Opted out'], ['pG', 'Not looking'], ['pH', 'Opted out']]);
     expect(r.optouts.map(x => x[0])).toEqual(['a@example.com']);
+  });
+});
+
+describe("Roy is texted about each applicant, as well as emailed (Kevin, 2 Dec 2026)", () => {
+  const r = py(`
+import tempfile, os as _os
+w = world()
+w["leads"] = [lead("recA1", stage="Qualified", name="Sam Example", phone="07700 900123", dob="1971-03-24"),
+              lead("recW1", stage="With Roy", name="Pat Waiting", royTask=["recOPEN"]),
+              lead("recW2", stage="With Roy", name="Lee Closed", royTask=["recDONE"]),
+              lead("recW3", stage="With Roy", name="Kim Unsure", royTask=["recOPEN"]),
+              lead("recW4", stage="With Roy", name="Jo Failed", royTask=["recOPEN"])]
+w["leads"][0]["fields"][L["moveBy"]] = "2027-01-11"
+w["tasks"] = [task("TENANT VIEWINGS: Haverhill people to call 2 Oct 2026", status="Today", created="2026-10-02T08:00:00.000Z"),
+              task("TENANT VIEWINGS: Haverhill people to call 1 Oct 2026", status="Completed", created="2026-10-01T08:00:00.000Z")]
+w["tasks"][0]["id"], w["tasks"][1]["id"] = "recOPEN", "recDONE"
+fw = FakeWriter(); fw.tx = {"recW3": {"event": "uncertain"}, "recW4": {"event": "failed"}}
+_, notes, fails = tl.run(w, DAY, fw, only="viewings", replies=lambda: [])
+out["texted"] = sorted(x[0] for x in fw.texts)
+out["body"] = next(b for i, b, _ in fw.texts if i == "recA1")
+out["newTask"] = next(t for i, _, t in fw.texts if i == "recA1")
+out["notes"] = notes; out["fails"] = fails
+for p_ in fw.patches: next(l for l in w["leads"] if l["id"] == p_["id"])["fields"].update(p_["fields"])
+w["tasks"].append(task("TENANT VIEWINGS: Haverhill people to call 25 Sep 2026", status="Today", created="2026-09-25T09:00:00.000Z"))
+w["tasks"][-1]["id"] = out["newTask"]
+before = len(fw.texts); tl.run(w, DAY + timedelta(days=1), fw, only="viewings", replies=lambda: [])
+out["again"] = len(fw.texts) - before
+long = dict(w["leads"][0], fields=dict(w["leads"][0]["fields"], **{L["name"]: "A" * 80, L["phone"]: "0" * 60, L["areas"]: ["B" * 300]}))
+out["longChars"] = len(tl.roy_text_body(long, DAY))
+d = tempfile.mkdtemp()
+tl.ROY_MOBILE_FILE, tl.TEXT_SWITCH, tl.ROY_TEXTED = _os.path.join(d, "m"), _os.path.join(d, "s"), _os.path.join(d, "t.json")
+real = tl.Writer(True)
+out["noFile"] = real.text_roy(w["leads"][0], "x", None, DAY)
+open(tl.ROY_MOBILE_FILE, "w").write("07700 900999\\n")
+out["switchOff"] = real.text_roy(w["leads"][0], "x", None, DAY)
+open(tl.TEXT_SWITCH, "w").write("on")
+out["dry"] = real.text_roy(w["leads"][0], "x", None, DAY)
+out["dryLedger"] = _os.path.exists(tl.ROY_TEXTED)
+class SE:
+    SEND_URL = "u"; NOT_SENT_RE = re.compile("REFUSED")
+    def __init__(s): s.calls = []
+    def worker_call(s, url, payload):
+        s.calls.append((json.load(open(tl.ROY_TEXTED))["recA1"]["event"], payload)); return {"id": "m1"}
+se = SE(); tl._MODS["se"] = se
+live = tl.Writer(False)
+out["live"] = live.text_roy(w["leads"][0], "BODY", None, DAY)
+out["ledgerAtSend"], out["payload"] = se.calls[0]
+out["ledgerAfter"] = json.load(open(tl.ROY_TEXTED))["recA1"]["event"]
+class Boom(SE):
+    def worker_call(s, url, payload): raise SystemExit("worker error: connection reset")
+tl._MODS["se"] = Boom()
+try: live.text_roy(w["leads"][1], "BODY", None, DAY); out["boom"] = "no raise"
+except RuntimeError as e: out["boom"] = str(e)[:60]
+out["boomLedger"] = json.load(open(tl.ROY_TEXTED))["recW1"]["event"]
+`);
+  it('texts a new applicant and anyone already waiting on an open list, once each', () => {
+    expect(r.fails).toEqual([]);
+    expect(r.texted).toEqual(['recA1', 'recW1', 'recW4']);
+    expect(r.again).toBe(0);
+    expect(r.notes.join(' ')).toMatch(/Roy texted about Sam, Pat, Jo/);
+  });
+  it('never texts about a closed list, or again when a send may already have gone', () => {
+    expect(r.texted).not.toContain('recW2');
+    expect(r.texted).not.toContain('recW3');
+  });
+  it('the text says who, how old, the move date and the number, in one text', () => {
+    expect(r.body).toBe('New room applicant for Haverhill: Sam Example, aged 55, on Universal Credit, wants to move by '
+      + '11 Jan 2027. Mobile 07700 900123. Please call to book a viewing. The details are on your viewings email from info@. Agile Lets');
+    expect(r.longChars).toBeLessThanOrEqual(300);
+  });
+  it('sends nothing without his mobile on file or with the text switch off, and nothing on a dry run', () => {
+    expect([r.noFile, r.switchOff, r.dry]).toEqual(['off', 'off', 'dry']);
+    expect(r.dryLedger).toBe(false);
+  });
+  it('a real send writes the ledger before it goes, from info@ to ClickSend, and an unknown outcome is never retried', () => {
+    expect(r.live).toBe('sent');
+    expect(r.ledgerAtSend).toBe('intent');
+    expect(r.payload).toEqual({ to: '447700900999@sms.clicksend.com', from: 'info@agilelets.co.uk', subject: 'Agile Lets', text: 'BODY' });
+    expect(r.ledgerAfter).toBe('sent');
+    expect(r.boom).toMatch(/uncertain/);
+    expect(r.boomLedger).toBe('uncertain');
   });
 });
 

@@ -329,6 +329,16 @@ COMMON_WORD_NAMES = {
     "robin", "angel", "cliff", "clay", "sky", "storm", "river", "brook", "glen", "dale", "rocky",
 }
 ROY_SEEN = os.path.expanduser("~/knowledge-os/logs/tenant-leads/roy-seen.json")
+# Roy is also TEXTED about each applicant handed to him (Kevin, 2 Dec 2026: "text Roy when we've got an
+# applicant ... sometimes he misses emails because he gets so many of them"). His viewing lists went
+# unanswered for up to 62 days. One text per applicant, ever: a ledger written before each send keeps it
+# at most once, and a send whose outcome is unknown is never repeated. His mobile is kept in a private
+# file, never in this public repo; with no file, or with Kevin's text switch off, nothing is texted and the
+# run says so. It goes the way every Agile Lets text goes: ClickSend's email-to-text from info@.
+ROY_MOBILE_FILE = os.path.expanduser("~/.config/od/roy-mobile")
+TEXT_SWITCH = os.path.expanduser("~/.config/od/text-sending-on")
+ROY_TEXTED = os.path.expanduser("~/knowledge-os/logs/tenant-leads/roy-texted.json")
+ROY_TEXT_MAX = 300
 ROY_UNCLEAR_SHOW_DAYS = 7      # an unreadable line of Roy's stays on the monitor this long
 OPEN_TASK_STATES = ("Completed", "Cancelled")
 QUALIFIED_STAGES = ("Qualified", "With Roy")
@@ -890,6 +900,53 @@ def by_lead(data, kind):
         for i in chain_ids(t):
             out.setdefault(i, []).append(t)
     return out
+
+
+def uk_mobile(raw):
+    """A UK mobile in +447 form, or "" when it is not one (the same reading as send-text.py)."""
+    digits = re.sub(r"[^\d+]", "", str(raw or ""))
+    if digits.startswith("00"):
+        digits = "+" + digits[2:]
+    if digits.startswith("07"):
+        digits = "+44" + digits[1:]
+    elif digits.startswith("447"):
+        digits = "+" + digits
+    return digits if re.fullmatch(r"\+447\d{9}", digits) else ""
+
+
+def roy_text_body(lead, day):
+    """The text Roy gets about one applicant: who, how old, what they need, how to reach them. Never more
+    than one text's worth; the email on his viewings list carries the rest."""
+    f = lead["fields"]
+    name = " ".join(str(f.get(L["name"]) or "an applicant").split())[:40]
+    dob, move = parse_day(f.get(L["dob"])), parse_day(f.get(L["moveBy"]))
+    town = next(iter(lead_areas(lead)), "a room")
+    bits = [f"New room applicant for {town}: {name}"]
+    if dob:
+        bits.append(f"aged {age_on(dob, day)}")
+    bits.append("on Universal Credit")
+    bits.append(f"wants to move by {fmt_day(move)}" if move else "no move date given")
+    phone = " ".join(str(f.get(L["phone"]) or "").split())[:20]
+    body = (", ".join(bits) + ". " + (f"Mobile {phone}. " if phone else "No number given, email only. ")
+            + "Please call to book a viewing. The details are on your viewings email from info@. Agile Lets")
+    return body[:ROY_TEXT_MAX]
+
+
+def roy_texted_file():
+    try:
+        with open(ROY_TEXTED) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
+def save_roy_texted(state):
+    """Atomic: a half-written ledger would text Roy about everyone again (python-scripts rule)."""
+    os.makedirs(os.path.dirname(ROY_TEXTED), exist_ok=True)
+    tmp = ROY_TEXTED + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, ROY_TEXTED)
 
 
 def first_name(lead):
@@ -2258,7 +2315,7 @@ def module(key):
     """agent-dispatch.py (submit, handover, Roy's address, the Compliance id) and inbound-triage.py
     (the Gmail transport, for Roy's replies), each loaded
     once and called IN PROCESS, so there is no command line to get wrong."""
-    files = {"ad": "agent-dispatch.py", "tri": "inbound-triage.py"}
+    files = {"ad": "agent-dispatch.py", "tri": "inbound-triage.py", "se": "send-email.py"}
     if key not in _MODS:
         spec = importlib.util.spec_from_file_location("tl_" + key, os.path.join(HERE, files[key]))
         m = importlib.util.module_from_spec(spec)
@@ -2393,6 +2450,46 @@ class Writer:
             if out.get("NOT EMAILED"):
                 raise RuntimeError(f"{task['name']} is Roy's but was NOT emailed to him: {out}")
         return tid
+
+    def roy_texted(self):
+        return roy_texted_file()
+
+    def text_roy(self, lead, body, task_id, day):
+        """One text to Roy about one applicant. Returns 'sent', 'off' (switch or number missing) or raises.
+        The ledger says 'intent' before the send, so a crash mid-send never texts him twice."""
+        number = ""
+        try:
+            with open(ROY_MOBILE_FILE) as fh:
+                number = uk_mobile(fh.read().strip())
+        except FileNotFoundError:
+            pass
+        if not number or not os.path.exists(TEXT_SWITCH):
+            self.note(f"NOT texted Roy about {first_name(lead)}: " + ("his mobile is not on file" if not number
+                                                                        else "text sending is switched off"))
+            return "off"
+        self.note(f"text Roy about {first_name(lead)}")
+        if self.dry:
+            return "dry"
+        state = roy_texted_file()
+        state[lead["id"]] = {"ts": datetime.now(timezone.utc).isoformat(), "event": "intent"}
+        save_roy_texted(state)
+        se = module("se")
+        try:
+            sent = se.worker_call(se.SEND_URL, {"to": f"{number.lstrip('+')}@sms.clicksend.com", "from": SENDER,
+                                                "subject": "Agile Lets", "text": body})
+        except SystemExit as exc:
+            state[lead["id"]]["event"] = "failed" if se.NOT_SENT_RE.search(str(exc)) else "uncertain"
+            save_roy_texted(state)
+            raise RuntimeError(f"text to Roy about {first_name(lead)} {state[lead['id']]['event']}: {str(exc)[:200]}")
+        state[lead["id"]].update(event="sent", messageId=str((sent or {}).get("id") or ""))
+        save_roy_texted(state)
+        if task_id:
+            live = api("GET", f"{T_TASKS}/{task_id}", params={"returnFieldsByFieldId": "true"}).get("fields") or {}
+            line = (f"[{datetime.now().strftime('%d %b %Y %H:%M')} — tenant-leads] TEXTED Roy about "
+                    f"{first_name(lead)} on his mobile ending {number[-3:]}, as well as this email")
+            api("PATCH", f"{T_TASKS}/{task_id}", {"fields": {TK["notes"]: (str(live.get(TK["notes"]) or "").rstrip()
+                                                                          + "\n\n" + line).strip()[-90000:]}})
+        return "sent"
 
     def seen_replies(self):
         return replies_seen()
@@ -2797,6 +2894,24 @@ def run(data, day, w, only=None, replies=None, roy_inbox=None):
             handed |= {l["id"] for l in fresh}
             done.append(f"{town} ({len(fresh)} new)")
         w.patch_leads(rows)
+        # Then a text to Roy for every applicant on an open viewings list he has not been texted about:
+        # today's new people, and anyone already waiting on him (Kevin, 2 Dec 2026).
+        moved = {r["id"]: r["fields"] for r in rows}
+        open_lists = {t["id"] for t in chain_tasks(data, "viewings") if is_open(t)} | set(
+            x for r in rows for x in r["fields"][L["royTask"]])
+        texted, sent, off = w.roy_texted(), [], []
+        for l in data["leads"]:
+            f = dict(l["fields"], **moved.get(l["id"], {}))
+            task = next((x for x in links(f.get(L["royTask"])) if x in open_lists), None)
+            prior = (texted.get(l["id"]) or {}).get("event")
+            if sel(f.get(L["stage"])) != "With Roy" or not task or prior in ("sent", "intent", "uncertain"):
+                continue
+            how = w.text_roy(dict(l, fields=f), roy_text_body(dict(l, fields=f), day), task, day)
+            (off if how == "off" else sent).append(first_name(l))
+        if sent:
+            done.append(f"Roy texted about {', '.join(sent)}")
+        if off:
+            done.append(f"Roy NOT texted about {', '.join(off)} (no mobile on file, or texts switched off)")
         return ", ".join(done)
 
     def do_movein():
