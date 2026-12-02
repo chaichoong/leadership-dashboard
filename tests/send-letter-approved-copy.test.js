@@ -83,6 +83,10 @@ attachments = [] if SC.get("noCardCopy") else [{
 notes = SC.get("notes", "")
 fields = {"fldEbs9cscRr8elcw": attachments, "fldr4Mvf2RzKvhZhi": SC.get("approvedAt", "2026-11-24T17:47:34.660Z"),
           m.AF["notes"]: notes}
+# Airtable's clock on the card's files. Default: the file went on at submit,
+# an hour before the approval. "absent" leaves the field out of the reply.
+if SC.get("fileChanged", "2026-11-24T16:40:02.000Z") != "absent":
+    fields["fldbYuq5cIEfqOvP5"] = SC.get("fileChanged", "2026-11-24T16:40:02.000Z")
 if SC.get("stubExtraction"):
     m.letter_words = lambda path: (None, "its text could not be read (stubbed failure)")
 
@@ -186,6 +190,51 @@ describe('send-letter: only the letter Kevin approved is posted', () => {
     // Control: the same stamp BEFORE the approval is the normal submit and posts.
     const ok = drive({ posted: 'same', notes: '[24 Nov 2026 16:40 — agent] ATTACHED: letter-to-post.pdf — with this submission (round 1)' });
     expect(ok.exit, ok.message).toBe(0);
+  });
+
+  it('a file swapped on the card after the approval is refused even when no note says so', () => {
+    // The gap this closes: the notes are clean (nobody wrote ATTACHED), the
+    // file on the card matches the one being posted, and Airtable's own clock
+    // says the card's files changed 20 minutes after he approved (17:47:34).
+    const r = drive({ posted: 'same', fileChanged: '2026-11-24T18:07:11.000Z' });
+    expect(r.posted).toBe(false);
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/added or changed after Kevin's approval/);
+    // Just past the grace for his own upload: still refused.
+    const late = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:46.000Z' });
+    expect(late.posted).toBe(false);
+    // Control, shaped on a real letter: files changed 2 minutes 21 seconds
+    // before the approval. That is the normal case and it posts.
+    const ok = drive({ posted: 'same', fileChanged: '2026-11-24T17:45:13.000Z' });
+    expect(ok.exit, ok.message).toBe(0);
+    expect(ok.posted).toBe(true);
+  });
+
+  it('a file Kevin adds while approving does not get his letter refused', () => {
+    // Shaped on a real card: the dashboard uploads his file, then writes the
+    // approval. Airtable stamps the file in whole seconds (…34.000Z) and his
+    // browser stamps the approval in milliseconds (…34.660Z): the same second.
+    const same = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:34.000Z' });
+    expect(same.exit, same.message).toBe(0);
+    expect(same.posted).toBe(true);
+    // His device clock a few seconds behind Airtable's: the upload reads as
+    // just after the approval. Still his own upload.
+    const slow = drive({ posted: 'same', fileChanged: '2026-11-24T17:47:40.000Z' });
+    expect(slow.exit, slow.message).toBe(0);
+    // An approval time with no milliseconds parses too.
+    const plain = drive({ posted: 'same', approvedAt: '2026-11-24T17:47:34Z', fileChanged: '2026-11-24T17:40:00.000Z' });
+    expect(plain.exit, plain.message).toBe(0);
+  });
+
+  it('no file-changed time from Airtable is a refusal, never a pass', () => {
+    // A deleted or renamed field comes back as a missing key. Nothing proves
+    // the file was not swapped, so nothing is posted.
+    const gone = drive({ posted: 'same', fileChanged: 'absent' });
+    expect(gone.posted).toBe(false);
+    expect(gone.message).toMatch(/does not say when the card's files last changed/);
+    const junk = drive({ posted: 'same', fileChanged: 'yesterday' });
+    expect(junk.posted).toBe(false);
+    expect(junk.message).toMatch(/could not be read/);
   });
 
   it('a file changed after prepare is refused: Pingen holds the old upload', () => {
