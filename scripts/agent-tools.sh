@@ -59,6 +59,20 @@ if [ -n "$AGENT_NODE_BIN" ]; then
   esac
 fi
 
+# gh the same way (finding 20261128-agent-dispatch-1483): it lives in ~/tools/bin, which launchd's PATH lacks,
+# so an agent typing `gh pr view` died "command not found". The locations are kept in ONE place,
+# scripts/tool_path.py, which every script that runs gh also uses; this only puts the folder it finds on PATH
+# for the agent's own shell. Not found is said once here, not as a traceback later.
+AGENT_GH_BIN="$(/usr/bin/python3 "$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tool_path.py" gh 2>/dev/null || true)"
+if [ -n "$AGENT_GH_BIN" ]; then
+  case ":$PATH:" in
+    *":$(dirname "$AGENT_GH_BIN"):"*) ;;
+    *) PATH="$PATH:$(dirname "$AGENT_GH_BIN")"; export PATH ;;
+  esac
+else
+  echo "agent-tools: gh not found on PATH or at its known locations; any gh step this run will fail" >&2
+fi
+
 # LET THE AGENTS FINISH (25 Sep 2026). `claude -p` waits 600 seconds for the
 # agents a run starts in the background, then terminates them: "Background
 # tasks still running after 600s; terminating." Three hand-back runs hit it that

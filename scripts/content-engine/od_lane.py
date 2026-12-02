@@ -546,7 +546,9 @@ def register_rows():
 
 def merged_prs(days=14):
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,title,mergedAt"], capture_output=True, text=True, cwd=REPO, timeout=60)
+        sys.path.insert(0, os.path.dirname(HERE))   # scripts/, for tool_path: gh by its path (finding 20261128-agent-dispatch-1483)
+        import tool_path
+        r = subprocess.run(tool_path.argv(["gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,title,mergedAt"]), capture_output=True, text=True, cwd=REPO, timeout=60)
         prs = json.loads(r.stdout) if r.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []

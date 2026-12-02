@@ -122,6 +122,8 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import tool_path  # noqa: E402
 LIVE = "https://app.operationsdirector.co.uk/"
 # prod-walk.js hard-stops itself at 560 s and prints what it walked, so our
 # timeout must be later, or its partial result is lost to our kill.
@@ -251,7 +253,8 @@ def tail(text, n=400):
 def run(args, cwd=None, timeout=120, stdin=None, env=None):
     # REPO is read at CALL time, not bound as a default, so a test can point
     # the module at a scratch directory (the fixer-merge.py lesson).
-    return subprocess.run(args, cwd=cwd or REPO, capture_output=True, text=True,
+    # gh by its path, not PATH (finding 20261128-agent-dispatch-1483): launchd's PATH has no ~/tools/bin.
+    return subprocess.run(tool_path.argv(args, env), cwd=cwd or REPO, capture_output=True, text=True,
                           timeout=timeout, input=stdin, env=env)
 
 
@@ -1581,4 +1584,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(tool_path.main_guard(main))

@@ -47,6 +47,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import findings  # noqa: E402
+import tool_path  # noqa: E402
 
 DISPATCH = os.path.join(HERE, "agent-dispatch.py")
 GITHUB_REPO = os.environ.get("BUILD_LANE_REPO", "chaichoong/leadership-dashboard")
@@ -127,8 +128,8 @@ def github_pr(number):
     except (urllib.error.URLError, OSError, ValueError) as exc:
         first = str(exc)[:120]
     try:
-        r = subprocess.run(["gh", "pr", "view", str(int(number)), "--repo", GITHUB_REPO, "--json",
-                            "state,mergeCommit,url"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(tool_path.argv(["gh", "pr", "view", str(int(number)), "--repo", GITHUB_REPO, "--json",
+                                           "state,mergeCommit,url"]), capture_output=True, text=True, timeout=60)
         if r.returncode == 0:
             d = json.loads(r.stdout)
             return {"merged": d.get("state") == "MERGED", "url": d.get("url") or "",

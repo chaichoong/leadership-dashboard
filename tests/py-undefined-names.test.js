@@ -125,6 +125,8 @@ const ESTATE_SCRIPTS = [
   'scripts/uk-gigs.py',
   'scripts/sport-calendar.py',
   'scripts/merge-pr.py',
+  // 2 Dec 2026: the one place gh is found for an unattended run (finding 20261128-agent-dispatch-1483)
+  'scripts/tool_path.py',
   'scripts/merge-guard.py',
   'scripts/affected-pages.py',
   'scripts/rework-rate.py',
