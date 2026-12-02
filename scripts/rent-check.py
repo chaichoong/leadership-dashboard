@@ -125,6 +125,26 @@ from agent_email_format import (NIL_STATEMENT_SENTENCE, NIL_WITHDRAWN_SENTENCE, 
 LONDON = ZoneInfo("Europe/London")
 BASE = "appnqjDpqDniH3IRl"
 PAT_PATH = os.path.expanduser("~/.config/od/airtable_pat")
+# Overridable ONLY so a test can point the same code at a local stub server. Only http://127.0.0.1[:port] or
+# http://localhost[:port] is taken; anything else is ignored, said on stderr, and the real API is used. The PAT is only
+# ever sent to the real API. While a stub is in use every run says so on stderr and in its JSON ("stubBase": true), so
+# a run can never report a real success off a stub (review of PR 1072).
+AIRTABLE_ROOT = "https://api.airtable.com"
+
+
+def _api_root():
+    raw = (os.environ.get("AIRTABLE_API_BASE") or "").strip()
+    if not raw:
+        return AIRTABLE_ROOT
+    if re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?/?", raw):
+        print(f"STUB BASE IN USE: {raw.rstrip('/')}", file=sys.stderr)
+        return raw.rstrip("/")
+    print(f"AIRTABLE_API_BASE ignored: {raw[:80]!r} is not a local stub server; using {AIRTABLE_ROOT}", file=sys.stderr)
+    return AIRTABLE_ROOT
+
+
+API_ROOT = _api_root()
+STUB = API_ROOT != AIRTABLE_ROOT
 HISTORY = os.path.expanduser("~/knowledge-os/logs/rent-check/history.jsonl")
 
 # ─── tables and fields (ids, so a rename in Airtable cannot silently blank a read) ───
@@ -327,13 +347,14 @@ def field_choices(table, field_id):
 
 def api(method, path, payload=None, params=None):
     # A schema read ("meta/...") sits outside the base's own path.
-    url = f"https://api.airtable.com/v0/{path if path.startswith('meta/') else BASE + '/' + path}"
+    url = f"{API_ROOT}/v0/{path if path.startswith('meta/') else BASE + '/' + path}"
+    token = "stub-server-token" if STUB else _pat()
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)
     data = json.dumps(payload).encode() if payload is not None else None
     for attempt in range(4):
         req = urllib.request.Request(url, data=data, method=method, headers={
-            "Authorization": f"Bearer {_pat()}", "Content-Type": "application/json"})
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read())
@@ -1248,7 +1269,7 @@ def main(argv=None):
         why = f"The rent check could not run: {str(exc)[:300]}"
         if writes:
             write_row("Failed", why, {"asAt": day.isoformat(), "worst": "fail", "briefLine": why}, now)
-        print(json.dumps({"failed": why}, indent=2))
+        print(json.dumps({"failed": why, **({"stubBase": True} if STUB else {})}, indent=2))
         return 1
     # Payment plans first, read only: a tenancy on an agreed plan that is on track is not chased by lane A.
     plans = rent_plans.read(_Here(), data, day, res, now)
@@ -1285,7 +1306,7 @@ def main(argv=None):
                       "counts": res["counts"], "tenancies": res["tenancies"], "feed": res["feed"],
                       "tasks": res["tasks"], "setup": res["setup"], "agentLate": res["agentLate"], "plans": res["plans"],
                       "cap": res["cap"], "forms": res["forms"], "texts": res["texts"], "residency": res["residency"],
-                      "signed": res["signed"], "royEmail": res["royEmail"]},
+                      "signed": res["signed"], "royEmail": res["royEmail"], **({"stubBase": True} if STUB else {})},
                      indent=2, default=str))
     return 1 if failed else 0
 
