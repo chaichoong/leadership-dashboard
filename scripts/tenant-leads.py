@@ -1041,8 +1041,12 @@ def rooms_line(opens):
 
 
 def email_block(to_each, subject, body, record, carry):
+    # Signed as the company (Kevin, 26 Nov 2026, task recVkxhoYY0BrTSJU, finding
+    # 20261126-agent-dispatch-1461): Roy asked for his name off our outgoing mail and Kevin agreed for all
+    # property mail from info@. This is the mailout's REAL text, so leaving it as Roy while the card's
+    # plain-approve line said `Agile Lets` would have shown him one thing and sent another.
     return (f"{record}\nTO-EACH: {', '.join(to_each)}\nFROM: {SENDER}\nSUBJECT: {subject}\n---\n"
-            f"{body.strip()}\n\nKind regards\nRoy Lavin\nAgile Lets\n\n"
+            f"{body.strip()}\n\nKind regards\nAgile Lets\n\n"
             f"**Carrying this out will involve:** {carry}")
 
 

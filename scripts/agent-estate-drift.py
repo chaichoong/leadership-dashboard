@@ -315,8 +315,17 @@ RETIRED = [
     # Kevin's six rulings (decision card recinoFWz6fQ6JVVB, approved as-is, option A; written into the
     # robots' files 18 Nov 2026). Four of the losing lines, so a surface that still states one is stale.
     (r"(?i)knows? him as the landlord", "2026-11-16",
-     "every email to a letting agent, AGENT RENT LATE included, goes from info@agilelets.co.uk signed "
-     "Roy Lavin, Agile Lets"),
+     # The SIGN-OFF in this replacement line moved on 26 Nov 2026 (task recVkxhoYY0BrTSJU, finding
+     # 20261126-agent-dispatch-1461): Roy asked for his name off our outgoing mail and Kevin agreed for all
+     # property mail from info@. The advice a drift check prints is read and copied, so a check that hands
+     # back the retired rule spreads it. The 16 Nov ruling this entry retires is unchanged: the mail goes
+     # from info@, never Kevin's Gmail. No RETIRED pattern is added for the old sign-off itself: the five
+     # agent files that still carry it hold it in LIVE instructions and in dated decision history, and
+     # rewriting history to make a check go green would be the wrong fix. That rewrite is its own job,
+     # filed as a finding, and the wording is Kevin's to approve, not the fixer's.
+     "every email to a letting agent, AGENT RENT LATE included, goes from info@agilelets.co.uk, signed "
+     "`Agile Lets` since 26 Nov 2026 (task recVkxhoYY0BrTSJU; his 22 Oct `Roy Lavin` then `Agile Lets` "
+     "still passes at the gate)"),
     (r"(?i)one to three (recipients|tradespeople|companies)", "2026-11-16",
      "a quote request is one company per email; several companies are several separate emails"),
     (r"(?i)out of agent work entirely", "2026-11-16",

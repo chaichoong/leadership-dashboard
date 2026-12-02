@@ -142,7 +142,9 @@ print(json.dumps({"first": first, "again": again, "sent": [{k: v for k, v in s.i
       to: 'ann.lee@example.com, roy.example@example.com', from: 'info@agilelets.co.uk',
       subject: 'Fwd: Proof_of_Residency_Ann_Lee between Roy Lavin and Roy Lavin is Signed and Filed!',
       text: 'Hello,\n\nPlease find attached your signed proof of residency. Upload the document to your Universal Credit '
-        + 'journal along with your tenancy agreement.\n\nKind regards,\nRoy Lavin\nAgile Lets',
+        // Signed as the company since 26 Nov 2026 (task recVkxhoYY0BrTSJU, finding
+        // 20261126-agent-dispatch-1461): Roy asked for his name off our outgoing mail.
+        + 'journal along with your tenancy agreement.\n\nKind regards,\nAgile Lets',
     }]);
     expect(r.attachment).toEqual({ filename: 'Proof_of_Residency_Ann_Lee - signed.pdf', mime: 'application/pdf',
       bytes: '%PDF-1.7 signed proof of residency' });
