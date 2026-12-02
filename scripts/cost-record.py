@@ -67,10 +67,13 @@ USAGE
                                                                 that no text changed, in the agent's own words
   cost-record.py payments --payee "lemonade" [--amount 37.58] [--days 120]
                                                                 payments to a payee, oldest first (read only)
-  cost-record.py expected COST 16.36 --task T --why "..."       Expected Cost, on an approved line
+  cost-record.py expected COST 16.36 --task T --why "..."       Expected Cost, on an approved line. A MONTHLY figure
+                                                                for every frequency (a 150 weekly cost is 650.00)
   cost-record.py end COST 2027-06-28 --task T --why "..."       End Date (or none), on an approved line
   cost-record.py inactive COST --task T --why "..."             Payment Status Inactive, on an approved line
-  cost-record.py new --name "..." --expected 31.27 --frequency Monthly --due-day 28 --first-payment 2026-10-28
+  cost-record.py new --name "..." --expected 31.27 --frequency Monthly   (--expected is PER PAYMENT, as the card
+      says it; a non-Monthly cost is stored as its monthly equivalent, see PER_PAYMENT_TO_MONTHLY)
+      --due-day 28 --first-payment 2026-10-28
       (--end-date 2027-06-28 | --no-end-date) [--like COST] [--business REC] [--category REC]
       [--sub-category REC] [--property REC ...] --task T --why "..."
   property COST --property REC [--property REC ...] --task T --why "..."
@@ -86,7 +89,7 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -126,6 +129,57 @@ COST_DUE_DATE = "fldmAaI8NSpBUjYQi"          # Due Date: the first payment (the 
 # The live select options, read from the Airtable schema on 14 Oct 2026. No typecast, so a value outside these is
 # refused by Airtable rather than added as a new option.
 FREQUENCIES = ("Daily", "Weekly", "Monthly", "4-Weekly", "Fortnightly", "Quarterly", "Annually")
+# EXPECTED COST IS A MONTHLY FIGURE (2 Dec 2026, finding 20261201-agent-dispatch-1517). Every cost holds a
+# MONTHLY-equivalent Expected Cost whatever its frequency; the cash flow forecast turns it back into the real
+# payment. A RECORD NEW COST line carries the amount PER PAYMENT, as Kevin reads it ("150 | weekly" is 150 a week).
+# `new` wrote that figure straight in, so a 150 weekly wage was stored as 150 a month and the forecast read 34.62 a
+# week. The factors are the exact inverse of js/cashflow.js:
+#   Weekly, Fortnightly, 4-Weekly, Daily: costPerOccurrence() pays monthly x 12/52, x 12/26, x 12/13, x 12/365,
+#                                         so the monthly figure is per payment x 52/12, 26/12, 13/12, 365/12
+#   Quarterly, Annually: the lump is monthly x 3 or x 12 (the cost-projection loop's monthsStep), so / 3 or / 12
+#   Monthly: as it is.
+# (numerator, denominator): monthly = per payment x numerator / denominator. tests/cost-record-monthly-equivalent
+# .test.js reads costPerOccurrence back out of js/cashflow.js and fails if the two stop being inverses.
+# HOW EXACT the round trip is, once the monthly figure is stored to the penny: Daily, Weekly, Fortnightly and
+# 4-Weekly read back exact to the penny. Quarterly and Annually read back within pennies, because a third or a
+# twelfth of the price does not always fit in whole pennies: 100 a quarter is stored as 33.33 and reads back
+# 99.99; 935 a year is stored as 77.92 and reads back 935.04.
+PER_PAYMENT_TO_MONTHLY = {"Monthly": (1, 1), "Weekly": (52, 12), "Fortnightly": (26, 12), "4-Weekly": (13, 12),
+                          "Daily": (365, 12), "Quarterly": (1, 3), "Annually": (1, 12)}
+PER_WORDS = {"Monthly": "a month", "Weekly": "a week", "Fortnightly": "a fortnight", "4-Weekly": "every 4 weeks",
+             "Daily": "a day", "Quarterly": "a quarter", "Annually": "a year"}
+
+
+def monthly_equivalent(per_payment, freq):
+    """The Expected Cost (monthly) that the forecast turns back into `per_payment` for `freq`, to the penny."""
+    num, den = PER_PAYMENT_TO_MONTHLY[freq]
+    return (Decimal(str(per_payment)) * num / den).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def per_payment_of(monthly, freq):
+    """The payment the forecast makes from a monthly Expected Cost (the forward direction), to the penny."""
+    num, den = PER_PAYMENT_TO_MONTHLY[freq]
+    return (Decimal(str(monthly)) * den / num).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def monthly_words(monthly, freq):
+    """What a monthly Expected Cost means for a cost paid at `freq`: "£160.00 a month, which is £36.92 a week on
+    this Weekly cost". `expected` and RECORD CHANGE ... Expected Cost stay MONTHLY; this says it per payment, so
+    no one reads a weekly row's 160 as 160 a week. None for a Monthly cost or an unknown frequency."""
+    if freq not in PER_PAYMENT_TO_MONTHLY or freq == "Monthly":
+        return None
+    return (f"{money(monthly)} a month, which is {money(per_payment_of(monthly, freq))} {PER_WORDS[freq]} on this "
+            f"{freq} cost")
+
+
+def stored_words(per_payment, stored, freq):
+    """Both figures in plain words, for the dry run, the result, the ledger and the comment."""
+    if freq == "Monthly":
+        return f"{money(per_payment)} a month, stored as it is because Expected Cost holds a monthly figure"
+    return (f"{money(per_payment)} {PER_WORDS[freq]}, stored as {money(stored)} a month, because Expected Cost holds "
+            "a monthly figure")
+
+
 # MIRRORS isCostActive in js/shared.js: what every report counts. Inactive ticked, or any other status, is out.
 ACTIVE_STATUSES = ("In Payment", "Overdue")
 # A last instalment can land a few days after its End Date (a weekend, a bank holiday), so a cost is only listed as
@@ -510,7 +564,23 @@ def owed_new_costs(task_id, output, notes, live_costs, ledger_rows):
         body = squash(m.group("body"))
         parts = body.split("|")
         key, price = name_key(parts[0]), amount(parts[1]) if len(parts) > 1 else None
-        if key in made or (price is not None and (key, price) in live):
+        freq = next((f for f in FREQUENCIES if len(parts) > 2 and f.casefold() == squash(parts[2]).strip("`*_ ").casefold()), None)
+        # The row holds the MONTHLY figure (monthly_equivalent), and for a cost that is not Monthly ONLY that
+        # figure answers the line (2 Dec 2026, finding 20261201-agent-dispatch-1517). A Weekly 150 row is not
+        # this line written: the forecast reads it as 34.62 a week. Such a row is reported with both figures,
+        # and is checked BEFORE the ledger, because a create the ledger shows may be the very row that is wrong.
+        monthly = monthly_equivalent(price, freq) if price is not None and freq else None
+        per_payment_only = monthly is not None and monthly != price
+        if price is not None and (key, monthly if per_payment_only else price) in live:
+            continue
+        if per_payment_only and (key, price) in live:
+            owed.append(f"'{squash(parts[0])}' is in the Costs table at {money(price)}, which is the figure per "
+                        f"payment. Expected Cost holds a monthly figure, so this {freq} cost must read "
+                        f"{money(monthly)} a month ({money(price)} {PER_WORDS[freq]}); as it stands the forecast "
+                        f"counts it as {money(price)} a month. Put 'RECORD CHANGE: <its record id> Expected Cost = "
+                        f"{monthly}' on a card for Kevin and write it with cost-record.py expected")
+            continue
+        if key in made:
             continue
         if parse_new_line(body) is None:
             owed.append(f"'RECORD NEW COST: {body}' cannot be written: its amount, frequency, due day, first payment "
@@ -669,6 +739,11 @@ def cmd_expected(a):
     before = (cost.get("fields") or {}).get(COST_EXPECTED)
     out = {"cost": a.cost, "name": (cost.get("fields") or {}).get(COST_NAME), "field": "Expected Cost",
            "from": money(before), "to": money(value), "task": task["id"]}
+    # The value is MONTHLY whatever the frequency; for a cost paid weekly, fortnightly, every 4 weeks, daily,
+    # quarterly or yearly, say what it means per payment (2 Dec 2026, finding 20261201-agent-dispatch-1517).
+    meaning = monthly_words(value, rc.sel((cost.get("fields") or {}).get(COST_FREQUENCY)))
+    if meaning:
+        out["means"] = meaning
     if before not in (None, "") and Decimal(str(before)).quantize(Decimal("0.01")) == value:
         return dict(out, unchanged=True, note=f"Expected Cost already reads {money(value)}; nothing written")
     if a.dry_run:
@@ -680,7 +755,8 @@ def cmd_expected(a):
         ledger(dict(out, kind="unlanded"))
         raise RuntimeError(f"Expected Cost on {a.cost} reads {after!r} after writing {value}: the write did not land")
     ledger(dict(out, kind="write", why=a.why))
-    return comment(a.cost, f"{stamp()}: Expected Cost changed from {money(before)} to {money(value)} by an agent, on "
+    return comment(a.cost, f"{stamp()}: Expected Cost changed from {money(before)} to "
+                           f"{meaning or money(value)} by an agent, on "
                            f"the RECORD CHANGE line of the card Kevin approved, task {task['id']} "
                            f"({tr.task_label(task)}). Why: {why_text(a)}", out)
 
@@ -832,7 +908,9 @@ def cmd_new(a):
     if missing:
         raise Refused(f"a new cost needs its {', '.join(missing)} (every report groups by them): pass the flag, or "
                       "--like the cost this one replaces")
-    out = {"name": name, "expectedCost": money(expected), "frequency": freq, "dueDay": due_day,
+    stored = monthly_equivalent(expected, freq)
+    out = {"name": name, "amountPerPayment": money(expected), "expectedCost": money(stored),
+           "storedAs": stored_words(expected, stored, freq), "frequency": freq, "dueDay": due_day,
            "dueWeekday": due_weekday,
            "firstPayment": first, "endDate": end or "no end date", "task": task["id"],
            "links": {"business": links[COST_BUSINESS], "category": links[COST_CATEGORY],
@@ -845,7 +923,9 @@ def cmd_new(a):
             and name_key(x.get("name")) == name_key(name) and x.get("cost") in ids]
     if made:
         spec_keys = ("expectedCost", "frequency", "dueDay", "dueWeekday", "firstPayment", "endDate")
-        if all(made[-1].get(k) == out[k] for k in spec_keys):
+        # A row made before 2 Dec 2026 recorded the per-payment figure as expectedCost; it is the same card.
+        prev = dict(made[-1], expectedCost=made[-1].get("amountPerPayment") or made[-1].get("expectedCost"))
+        if all(prev.get(k) == dict(out, expectedCost=out["amountPerPayment"]).get(k) for k in spec_keys):
             return dict(out, cost=made[-1]["cost"], unchanged=True,
                         note=f"this card's cost already exists as {made[-1]['cost']}")
         # A second approval on the same task for different terms is a change to the row already made, never a
@@ -859,7 +939,7 @@ def cmd_new(a):
                       "record instead, or give the new one its own name (a policy number tells two apart)")
     if a.dry_run:
         return dict(out, dryRun=True)
-    fields = {COST_NAME: name, COST_EXPECTED: float(expected), COST_FREQUENCY: freq, COST_DUE_DAY: str(due_day),
+    fields = {COST_NAME: name, COST_EXPECTED: float(stored), COST_FREQUENCY: freq, COST_DUE_DAY: str(due_day),
               COST_DUE_DATE: first, COST_PAY_STATUS: "In Payment", COST_STATUS_NEW: "In Payment",
               **{k: v for k, v in links.items() if v}}
     if end:
@@ -873,12 +953,14 @@ def cmd_new(a):
     g = (tr._one(T_COSTS, cost_id) or {}).get("fields") or {}
     read = (squash(g.get(COST_NAME)), amount(g.get(COST_EXPECTED)), rc.sel(g.get(COST_FREQUENCY)),
             rc.sel(g.get(COST_DUE_DAY)), g.get(COST_END) or "", rc.sel(g.get(COST_PAY_STATUS)))
-    if read != (name, expected, freq, str(due_day), end, "In Payment"):
+    if read != (name, stored, freq, str(due_day), end, "In Payment"):
         ledger(dict(out, kind="unlanded"))
         raise RuntimeError(f"{cost_id} reads {read!r} after the create: the write did not land as approved")
     ledger(dict(out, kind="create", why=a.why))
     due_said = f"due {due_day}" + (f" (every {due_weekday}, the weekday the card named)" if due_weekday else "")
-    return comment(cost_id, f"{stamp()}: created by an agent ({money(expected)} {freq}, {due_said}, first payment "
+    out["readBack"] = f"Expected Cost reads {money(read[1])} a month"
+    what = f"{money(expected)} {freq}" if freq == "Monthly" else f"{stored_words(expected, stored, freq)}; {freq}"
+    return comment(cost_id, f"{stamp()}: created by an agent ({what}, {due_said}, first payment "
                             f"{first}, last payment {end or 'none set: no end date'}), on the RECORD NEW COST line of "
                             f"the card Kevin approved, task {task['id']} ({tr.task_label(task)}). Why: {why_text(a)}",
                    out)
@@ -986,14 +1068,17 @@ def main(argv=None):
         p.add_argument("--dry-run", action="store_true")
         return p
 
-    write("expected", "cost", "value")
+    ex = write("expected", "cost", "value")
+    ex.description = ("Expected Cost is a MONTHLY figure for every frequency (a 150 weekly cost is 650.00): the "
+                      "RECORD CHANGE line and VALUE are that monthly figure, written as it is")
     write("end", "cost", "value")
     write("inactive", "cost")
     pr = write("property", "cost")
     pr.add_argument("--property", action="append", required=True)
     w = write("new")
     w.add_argument("--name", required=True)
-    w.add_argument("--expected", required=True)
+    w.add_argument("--expected", required=True, help="the amount PER PAYMENT, as the card says it; a non-Monthly "
+                                                     "cost is stored as its monthly equivalent")
     w.add_argument("--frequency", required=True)
     w.add_argument("--due-day", required=True, help="a day of the month (1 to 31), or a weekday in words for a "
                                                    "Weekly, Fortnightly or 4-Weekly cost")

@@ -68,12 +68,28 @@ function computeSafeToAct() {
     const activeCosts = costs.filter(r => isCostActive(r));
     const monthlyCosts = activeCosts.reduce((s, r) => s + (Number(getField(r, F.costExpected)) || 0), 0);
 
+    // Wages are a CASH FLOAT held on top of the costs rent covers (Money Confidence model). Once a wage
+    // is also a row in Costs (Daily/Weekly/Fortnightly/4-Weekly, labour sub-category: ReKpis.labourInCosts),
+    // it would be held twice, so it is taken OUT of the costs base that feeds the shortfall and the lag
+    // cushion, capped at the wages target; the float stays whole. One wage, held once, whether or not
+    // rent covers the costs (finding 20261201-agent-dispatch-1517). Labour above the target stays a cost.
+    const linkIds = v => (Array.isArray(v) ? v : []).map(x => (x && typeof x === 'object') ? x.id : x).filter(Boolean);
+    const selName = v => (v && typeof v === 'object') ? (v.name || '') : String(v || '');
+    const wagesInCosts = ReKpis.labourInCosts({
+        costs: activeCosts.map(r => ({ id: r.id, name: String(getField(r, F.costName) || ''), active: true,
+            expected: Number(getField(r, F.costExpected)) || 0, frequency: selName(getField(r, F.costFrequency)),
+            subCategoryIds: linkIds(getField(r, F.costSubCategory)) })),
+        labourIds: [REC.subOpexLabour, REC.subCOGSLabour],
+    });
+    const wagesFloat = WAGES_TARGET_GBP;
+    const wagesOutOfCosts = WAGES_TARGET_GBP - ReKpis.wagesBudgetLeft(WAGES_TARGET_GBP, wagesInCosts.monthly);
+    const costsBase = monthlyCosts - wagesOutOfCosts;
+
     // Reliable rent covers most fixed costs. Only the shortfall must be held back
     // from cash. Maintenance is NOT reserved (it is paid from the safe-to-act
     // surplus in priority order). Missed-payment risk is handled by the haircut
     // above, so there is no separate CFV reserve. Only wages remain as a fixed float.
-    const uncoveredCosts = Math.max(0, monthlyCosts - netExpectedRent);
-    const wagesFloat = WAGES_TARGET_GBP;
+    const uncoveredCosts = Math.max(0, costsBase - netExpectedRent);
 
     // Payment-lag timing cushion — fixed costs can land before rent clears.
     let bufferDays = 3, bufferReason = 'Default 3-day buffer';
@@ -82,7 +98,7 @@ function computeSafeToAct() {
         bufferDays = lag.bufferDays;
         bufferReason = lag.bufferReason;
     }
-    const lagCushion = Math.round((bufferDays / 31) * monthlyCosts);
+    const lagCushion = Math.round((bufferDays / 31) * costsBase);
 
     // Protective floor — cash that must never be touched.
     const floor = wagesFloat + lagCushion;
@@ -110,7 +126,7 @@ function computeSafeToAct() {
         santBal, zempBal, clearedBalance,
         inPaymentIncome, cfvActionedIncome, cfvExposure,
         grossExpectedRent, nonPaymentRate, rentHaircut, netExpectedRent,
-        monthlyCosts, uncoveredCosts, wagesFloat, bufferDays, bufferReason, lagCushion,
+        monthlyCosts, costsBase, wagesOutOfCosts, uncoveredCosts, wagesFloat, wagesInCosts, bufferDays, bufferReason, lagCushion,
         floor, safeToActToday, light, headline,
         counts: { inPayment: inPaymentTen.length, cfvActioned: cfvActionTen.length, cfvOpen: cfvOpenTen.length },
     };
@@ -277,7 +293,7 @@ function renderMoneyContent(el, m) {
             ${row('Cleared balance (Santander + TNT Zempler)', m.clearedBalance, { strong: true })}
             ${row('Less: wages float', m.wagesFloat, { sign: '− ', colour: 'var(--danger)' })}
             ${row(`Less: timing cushion (${m.bufferDays}-day payment lag)`, m.lagCushion, { sign: '− ', colour: 'var(--danger)' })}
-            ${row(`Less: fixed costs reliable rent won't cover (${fmt(m.monthlyCosts)} costs − ${fmt(m.netExpectedRent)} rent)`, m.uncoveredCosts, { sign: '− ', colour: 'var(--danger)' })}
+            ${row(m.wagesOutOfCosts > 0 ? `Less: fixed costs reliable rent won't cover (${fmt(m.costsBase)} costs, which leaves out ${fmt(m.wagesOutOfCosts)} of wages the float already holds, − ${fmt(m.netExpectedRent)} rent)` : `Less: fixed costs reliable rent won't cover (${fmt(m.monthlyCosts)} costs − ${fmt(m.netExpectedRent)} rent)`, m.uncoveredCosts, { sign: '− ', colour: 'var(--danger)' })}
             ${row('Safe to act today', m.safeToActToday, { strong: true, border: true, colour: lightColour })}
             <div style="color:var(--text-muted);font-size:var(--fs-xs);margin-top:10px;line-height:1.5">
                 This figure can never exceed what is in the bank. It is your cash, minus a ${fmt(m.wagesFloat)} wages float, a small timing cushion, and the part of this month's fixed costs your reliable rent will not cover. Maintenance is not reserved — you pay it from this surplus in the order below.
