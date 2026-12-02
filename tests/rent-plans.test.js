@@ -27,7 +27,7 @@ rc = importlib.util.module_from_spec(spec); spec.loader.exec_module(rc)
 F = rp.F
 CFV, OTHER = "rec7aHLK1Q8fMLRXH", "recOtherAgent0001"
 TEN = "recTENANCYPLAN001"
-EMAIL = "TO: sam@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your rent plan\\n---\\nHello Sam,\\n\\nAgreed.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets"
+EMAIL = "TO: sam@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your rent plan\\n---\\nHello Sam,\\n\\nAgreed.\\n\\nKind regards\\nAgile Lets"
 def output(plan=(("2026-10-10", 100), ("2026-10-24", 300)), tenancy=TEN):
     head = ([f"PLAN FOR: {tenancy}"] if tenancy else []) + [f"PLAN: {d} £{a:.2f}" for d, a in plan]
     return "\\n".join(head) + "\\n" + EMAIL

@@ -338,7 +338,7 @@ def task(status="Today", outcome="", output="", notes="[24 Sep 2026 09:30 — ro
     return {"id": "recROY00000000001", "fields": {AF["name"]: "ROY: Tell her Tuesday", AF["status"]: status,
         AF["approvalOutcome"]: outcome, AF["agentOutput"]: output, AF["notes"]: notes,
         AF["approvalFeedback"]: feedback, AF["plainSummary"]: summary}}
-EMAIL = "TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nHi Stacey,\\n\\nThe plumber comes Tuesday.\\n\\nRoy Lavin\\nAgile Lets\\n\\n**Carrying this out will involve:** sending the email above."
+EMAIL = "TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nHi Stacey,\\n\\nThe plumber comes Tuesday.\\n\\nAgile Lets\\n\\n**Carrying this out will involve:** sending the email above."
 TEXT = "TO: info@agilelets.co.uk\\nFROM: info@agilelets.co.uk\\nSUBJECT: Re: [SMS] Stacey Cole: boiler\\n---\\nHi Stacey, the plumber comes Tuesday. Roy, Agile Lets\\n\\n> SMS_BRIDGE_ID:conv98765\\n\\n**Carrying this out will involve:** texting Stacey."
 def step(t, tier1=False):
     s = ra.next_note(t, tier1, AF, ad.HANDLED_MARK)
@@ -455,7 +455,7 @@ print(json.dumps([
   v(H.replace("Re: [SMS]", "Update:") + "Tuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
   v(H.replace("FROM: info@agilelets.co.uk", "FROM: kevinbrittain@gmail.com") + "Tuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
   v("TO: info@agilelets.co.uk, stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Re: [SMS] x\\n---\\nTuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
-  v("TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nTuesday.\\n\\nRoy Lavin\\nAgile Lets"),
+  v("TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nTuesday.\\n\\nAgile Lets"),
 ]))`);
     expect(r[0]).toBe('');
     for (const bad of r.slice(1, 7)) expect(bad).toMatch(/only ever a reply to a tenant's text/);

@@ -4,8 +4,9 @@
 //   - No placeholders (creditor-management lessons, 27 and 28 Aug 2026): a letter of authority reached his
 //     queue carrying "[Kevin's home address - confirm before approving]".
 //   - No em dash in anything that goes out (4 Sep 2026).
-//   - Mail signed Roy Lavin is written as Roy (property-administration lesson, 22 Oct 2026: "the email is
-//     signed off by Roy, so you can't write it as if Roy is in the third person").
+//   - (retired 26 Nov 2026) Mail signed Roy Lavin is written as Roy (22 Oct 2026). Kevin approved decision card
+//     recVkxhoYY0BrTSJU as it was: mail from info@ is signed "Agile Lets" and written as "we", so nothing is
+//     signed by Roy and he may be named in the third person. The cases below now pin that.
 //   - A tenant mail-out never shows its recipients each other (30 Sep 2026).
 //
 // Back-tested read-only on 16 Nov 2026 against 1,074 distinct outputs (530 stored Correspondence outputs
@@ -54,7 +55,11 @@ function check(output, task, inbound) {
 
 const KEVIN = (body, head = 'TO: accounts@example-energy.test\nFROM: kevinbrittain@gmail.com\nSUBJECT: Account 4455 6677') =>
   `${head}\n---\n${body}\n\nKind regards\nKevin Brittain\n\n**Carrying this out will involve:** sending this email.`;
-const ROY = (body, head = 'TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: EICR at 9 Example Road') =>
+// Mail from info@ is signed Agile Lets (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU).
+const AL = (body, head = 'TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: EICR at 9 Example Road') =>
+  `${head}\n---\n${body}\n\nKind regards\nAgile Lets\n\n**Carrying this out will involve:** sending this email.`;
+// The sign-off it replaced, for the cases that show it is now refused.
+const OLD_ROY = (body, head = 'TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: EICR at 9 Example Road') =>
   `${head}\n---\n${body}\n\nKind regards\nRoy Lavin\nAgile Lets\n\n**Carrying this out will involve:** sending this email.`;
 
 describe('no placeholder in an email body (27 and 28 Aug 2026)', () => {
@@ -122,40 +127,31 @@ describe('no em dash in anything that goes out (4 Sep 2026)', () => {
   });
 });
 
-describe('mail signed Roy Lavin is written as Roy (22 Oct 2026)', () => {
-  it('refuses Roy in the third person above his own sign-off', () => {
+describe('the 22 Oct first-person rule is retired: mail from info@ is signed Agile Lets (26 Nov 2026)', () => {
+  it('passes the head of property named in the third person in the body, as the contact', () => {
     for (const body of [
       'Hello Jordan,\n\nPlease send two or three dates. Roy is copied in and will arrange access.',
       'Hello Jordan,\n\nThe portal sends its login code to Roy’s personal mailbox.',
       'Hello Jordan,\n\nYou asked Roy about the 90 GBP on 3 November.',
+      'Hello Jordan,\n\nFor access, please contact Roy Lavin. We will confirm the day by email.',
+      'Dear Ms Example,\n\nThe details you asked for:\n- Owner: Mr A Example\n- Managing agent: Roy Lavin, Agile Lets\n\nWe confirm receipt of the notice.',
     ]) {
-      const r = check(ROY(body));
-      expect(r.ok, body).toBe(false);
-      expect(r.error, body).toMatch(/signed Roy Lavin but names Roy/);
+      expect(check(AL(body)), body).toEqual({ ok: true });
     }
   });
 
-  it('quotes the sentence that names Roy, even below details lines (review of PR 951)', () => {
-    const r = check(ROY('Dear Ms Example,\n\nThe details you asked for:\n- Address: 9 Example Road, Exampletown, EX1 1AA\n'
-      + '- Bedrooms: 5 (all let)\n- Managing agent: Agile Lets\n\nRoy is copied in and will arrange access.'));
-    expect(r.ok).toBe(false);
-    // The quote must hold the words the robot has to change, or it cannot fix them in one go.
-    expect(r.error).toMatch(/\('[^']*Roy is copied in[^']*'\)/);
-  });
-
-  it('refuses it with no sign-off phrase too, when the last lines are his name', () => {
-    const r = check('TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: Access\n---\n'
+  it('refuses the same email signed in his name, with or without a sign-off phrase, and says what to write', () => {
+    const plain = check(OLD_ROY('Hello Jordan,\n\nWe will arrange access.'));
+    expect(plain.ok).toBe(false);
+    expect(plain.error).toMatch(/signed in the head of property's name \('Roy Lavin'\)/);
+    expect(plain.error).toMatch(/End the email with `Agile Lets` on the last line/);
+    const noPhrase = check('TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: Access\n---\n'
       + 'Hello Jordan,\n\nRoy will meet you at the door.\n\nRoy Lavin\nAgile Lets\n\n**Carrying this out will involve:** sending this email.');
-    expect(r.ok).toBe(false);
+    expect(noPhrase.ok).toBe(false);
+    expect(noPhrase.error).toMatch(/signed in the head of property's name/);
   });
 
-  it('passes Roy introducing himself, a details line, Royal Mail, Roy in the quote, and Kevin naming Roy', () => {
-    // The control: the third person, in the same shape, is refused.
-    expect(check(ROY('Hi Robin,\n\nRoy has asked me to thank you for telling us about the change.')).ok).toBe(false);
-    expect(check(ROY('Hi Robin,\n\nRoy here. Thank you for telling me about the change.'))).toEqual({ ok: true });
-    expect(check(ROY('Dear Ms Example,\n\nThe details you asked for:\n- Owner: Mr A Example\n- Managing agent: Roy Lavin, Agile Lets\n\nI confirm receipt of the notice.'))).toEqual({ ok: true });
-    expect(check(ROY('Hello Jordan,\n\nThe report went by Royal Mail on Monday. I will arrange access myself.'))).toEqual({ ok: true });
-    expect(check(ROY('Hello Jordan,\n\nThank you, Friday suits me.\n\nOn Tue, 10 Nov 2026, Jordan wrote:\n> Can Roy meet us there?'))).toEqual({ ok: true });
+  it('Kevin naming Roy from his own Gmail is untouched', () => {
     expect(check(KEVIN('Dear Sir or Madam,\n\nRoy Lavin manages the property and is copied in.'))).toEqual({ ok: true });
   });
 });
@@ -168,22 +164,22 @@ describe('a tenant mail-out never shows its recipients each other (30 Sep 2026)'
   it('refuses two addresses on TO or CC on any tenant chain email card', () => {
     for (const task of ['TENANT MAILOUT: Exampletown rooms 1 Nov 2026', 'TENANT PAST APPLICANTS: Exampletown 1 Nov 2026',
       'TENANT REFERRAL: Exampletown 1 Nov 2026', 'TENANT KEEPWARM: Exampletown 1 Nov 2026', 'tenant past applicants: Exampletown']) {
-      const r = check(ROY(body, two), task);
+      const r = check(AL(body, two), task);
       expect(r.ok, task).toBe(false);
       expect(r.error, task).toMatch(/tenant mail-out/);
     }
-    const cc = check(ROY(body, 'TO: one@example-charity.test\nCC: two@example-council.test\nFROM: info@agilelets.co.uk\nSUBJECT: Rooms'),
+    const cc = check(AL(body, 'TO: one@example-charity.test\nCC: two@example-council.test\nFROM: info@agilelets.co.uk\nSUBJECT: Rooms'),
       'TENANT MAILOUT: Exampletown rooms 1 Nov 2026');
     expect(cc.ok).toBe(false);
   });
 
   it('passes TO-EACH, one address, another lane, and a call with no task name', () => {
-    expect(check(ROY(body, each), 'TENANT MAILOUT: Exampletown rooms 1 Nov 2026')).toEqual({ ok: true });
-    expect(check(ROY(body, 'TO: one@example-charity.test\nFROM: info@agilelets.co.uk\nSUBJECT: Rooms'),
+    expect(check(AL(body, each), 'TENANT MAILOUT: Exampletown rooms 1 Nov 2026')).toEqual({ ok: true });
+    expect(check(AL(body, 'TO: one@example-charity.test\nFROM: info@agilelets.co.uk\nSUBJECT: Rooms'),
       'TENANT PAST APPLICANTS: Exampletown 1 Nov 2026')).toEqual({ ok: true });
-    expect(check(ROY(body, two), 'TENANT REFERRAL CHECK: Exampletown 1 Nov 2026')).toEqual({ ok: true });
-    expect(check(ROY(body, two), 'COMPLIANCE: EICR quotes - 9 Example Road')).toEqual({ ok: true });
-    expect(check(ROY(body, two))).toEqual({ ok: true });
+    expect(check(AL(body, two), 'TENANT REFERRAL CHECK: Exampletown 1 Nov 2026')).toEqual({ ok: true });
+    expect(check(AL(body, two), 'COMPLIANCE: EICR quotes - 9 Example Road')).toEqual({ ok: true });
+    expect(check(AL(body, two))).toEqual({ ok: true });
   });
 
   it('covers every email card the tenant chain writes (scripts/tenant-leads.py PREFIXES)', () => {
@@ -205,7 +201,7 @@ print(json.dumps({"mine": list(getattr(aef, "MAILOUT_TASK_PREFIXES", ())), "chai
 });
 
 describe('the tenant chain\'s own cards still pass (it submits through this gate)', () => {
-  it('the documents email is written as Roy, so the check does not refuse a card code wrote', () => {
+  it('the documents email the chain writes passes the gate as written', () => {
     const py = `
 import importlib.util, json, socket, sys, urllib.request
 from datetime import date
@@ -220,8 +216,7 @@ from agent_email_format import validate_submission_any, EmailFormatError
 lead = {"id": "recLEADexample0001", "fields": {tl.L["name"]: "Sam Example", tl.L["email"]: "sam@example-mail.test"}}
 card = tl.docs_card({}, lead, "Haverhill", date(2026, 11, 16))
 out = {}
-for label, text in (("asWritten", card["output"]),
-                    ("thirdPerson", card["output"].replace("I will also check your photo ID", "Roy will also check your photo ID"))):
+for label, text in (("asWritten", card["output"]),):
     try:
         validate_submission_any(text)
         out[label] = "ok"
@@ -231,8 +226,6 @@ print(json.dumps(out))
 `;
     const r = JSON.parse(execFileSync('python3', ['-c', py, SCRIPTS], { encoding: 'utf8' }).trim());
     expect(r.asWritten).toBe('ok');
-    // The wording it had until 16 Nov 2026 would now be refused, so the card had to change with the check.
-    expect(r.thirdPerson).toMatch(/^refused: this email is signed Roy Lavin/);
   });
 });
 
@@ -373,41 +366,32 @@ describe('an email\'s PDF attachment is read too (review of PR 951, F3)', () => 
   });
 });
 
-describe('the Roy rule has no holes and no false refusals (review of PR 951, F4)', () => {
-  it('refuses a "words: words" sentence and a note line naming Roy', () => {
-    for (const body of ['Hello Jordan,\n\nRoy will call you on the day to confirm: please keep your phone on.',
-      'Hello Jordan,\n\nNote: Roy will meet you at the door.']) {
-      const r = check(ROY(body));
-      expect(r.ok, body).toBe(false);
-      expect(r.error, body).toMatch(/names Roy above the sign-off/);
-    }
-  });
+describe('a sign-off in the head of property\'s name has no way through (26 Nov 2026)', () => {
+  const head = 'TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: Access';
+  const mail = (body, sign) => `${head}\n---\n${body}\n\n${sign}\n\n**Carrying this out will involve:** sending this email.`;
 
-  it('reads an email signed just "Roy"', () => {
-    const head = 'TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: Access';
-    for (const sign of ['Thanks, Roy', 'Thanks,\nRoy', 'Roy']) {
-      const r = check(`${head}\n---\nHello Jordan,\n\nRoy will arrange access on Friday.\n\n${sign}\n\n**Carrying this out will involve:** sending this email.`);
+  it('refuses every way of signing as him', () => {
+    for (const sign of ['Thanks, Roy', 'Thanks,\nRoy', 'Roy', 'Roy\nAgile Lets', 'Thanks,\nRoy Lavin\nAgile Lets',
+      'Roy, Agile Lets', 'Kind regards\nRoy Lavin', 'Kind regards\nRoy Lavin, Head of Property\nAgile Lets']) {
+      const r = check(mail('Hello Jordan,\n\nWe will arrange access on Friday.', sign));
       expect(r.ok, sign).toBe(false);
-      expect(r.error, sign).toMatch(/^this email is signed Roy but names Roy/);
+      expect(r.error, sign).toMatch(/signed in the head of property's name/);
     }
-    // Control: the same email in the first person is not refused by the Roy rule. Signed just "Roy" from info@, it
-    // is refused by Kevin's ruling of 16 Nov 2026 (decision card recinoFWz6fQ6JVVB): signed Roy Lavin, then Agile Lets.
-    const short = check(`${head}\n---\nHello Jordan,\n\nI will arrange access on Friday.\n\nThanks, Roy\n\n**Carrying this out will involve:** sending this email.`);
-    expect(short.ok).toBe(false);
-    expect(short.error).not.toMatch(/names Roy/);
-    expect(short.error).toMatch(/`Roy Lavin` and `Agile Lets` on the next line/);
-    expect(check(`${head}\n---\nHello Jordan,\n\nI will arrange access on Friday.\n\nThanks,\nRoy Lavin\nAgile Lets\n\n**Carrying this out will involve:** sending this email.`))
-      .toEqual({ ok: true });
   });
 
-  it('passes another person named Roy, a street, quoted words and a details line', () => {
+  it('passes Agile Lets alone, and him named in a body sentence, a details line, a quote or another Roy', () => {
     for (const body of [
+      'Hello Jordan,\n\nRoy will call you on the day to confirm: please keep your phone on.',
+      'Hello Jordan,\n\nNote: Roy will meet you at the door.',
       'Hello Jordan,\n\nThe tenant in Unit 2, Roy Example, will let you in.',
       'Hello Jordan,\n\nThe job is at 12 Roy Road, Exampletown.',
-      'Hello Jordan,\n\nYou wrote that "Roy said Monday works". I can confirm Monday.',
-      'Hello Jordan,\n\nThe details:\n- Contact: Roy on 07700 900111\n- Keys: in the lockbox\n\nI will see you there.',
+      'Hello Jordan,\n\nYou wrote that "Roy said Monday works". We can confirm Monday.',
+      'Hello Jordan,\n\nThe details:\n- Contact: Roy on 07700 900111\n- Keys: in the lockbox\n\nWe will see you there.',
     ]) {
-      expect(check(ROY(body)), body).toEqual({ ok: true });
+      expect(check(AL(body)), body).toEqual({ ok: true });
+    }
+    for (const sign of ['Thanks,\nAgile Lets', 'Agile Lets', 'Kind regards\nThe Agile Lets team']) {
+      expect(check(mail('Hello Jordan,\n\nWe will arrange access on Friday.', sign)), sign).toEqual({ ok: true });
     }
   });
 });

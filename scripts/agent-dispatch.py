@@ -132,6 +132,7 @@ from agent_email_format import (  # noqa: E402
     rent_chase_card,
     AGENT_RENT_LATE_PREFIX,
     SIX_RULINGS,
+    SIGNOFF_RULING,
     FREE_MAIL_DOMAINS,
     address_domain,
     company_key,
@@ -2184,6 +2185,22 @@ QUOTE_WORDS_RE = re.compile(
     r"\bquot|certificat|\bEICR\b|gas safety|\bGSC\b|\bEPC\b|fire alarm|emergency lighting|"
     r"\binspection\b|\bboiler\b|\belectrician|\bplumb|\bengineer", re.I)
 PROPERTY_LANE_RE = re.compile(r"^\s*(COMPLIANCE|CORRESPONDENCE|MAINTENANCE)\s*:", re.I)
+# A COPY OF A RECORD IS NOT A QUOTE REQUEST (finding 20261129-agent-dispatch-1498). QUOTE_WORDS_RE reads the
+# trade's words, so a plain email sending a tenant their copy of the gas safety record matched "gas safety" and
+# was refused for want of a coverage file for a contractor nobody was writing to (task recsGMT4CKyiPoetj, 29 Nov
+# 2026, deadline 4 Dec). The one shape set aside is narrow on purpose: the email ATTACHES a document and its own
+# words (subject and body) ask for no price and arrange no visit. Any price word, any booking or access word, or
+# a trade named as someone who comes out keeps the coverage check. Back-tested on the 564 emails submitted in
+# the 60 days to 2 Dec 2026: see the PR for the numbers and every email that changed sides.
+COPY_PRICE_RE = re.compile(
+    r"\bquot(?:e|es|ed|ation|ations|ing)\b|\bpric(?:e|es|ed|ing)\b|\bestimates?\b|\bcosts?\b|\bfees?\b"
+    r"|\bhow much\b|\bcharge[sd]?\b|\binvoices?\b", re.I)
+COPY_VISIT_RE = re.compile(
+    r"\bbook(?:s|ed|ing|ings)?\b|\bappointments?\b|\bavailab(?:le|ility)\b|\bvisit(?:s|ed|ing)?\b"
+    r"|\battend(?:s|ed|ing|ance)?\b|\baccess\b|\bkey ?safe\b|\block ?box\b|\bslots?\b|\barriv(?:e|es|al|ing)\b"
+    r"|\bre-?schedul\w*|\bre-?arrang\w*|\barrang\w*|\bcome (?:out|round|in|back)\b|\bcarry out\b|\bon site\b"
+    r"|\bengineers?\b|\belectricians?\b|\bplumbers?\b|\bassessors?\b|\bcontractors?\b|\btradesm[ae]n\b"
+    r"|\bwhen (?:can|could|would) you\b|\bwhat (?:date|day|time)s?\b", re.I)
 
 
 def postcode_district(text):
@@ -2275,11 +2292,33 @@ def quote_scope(output):
     return QUOTE_REF_RE.sub(" ", email)
 
 
+def record_copy_only(output):
+    """True when the email attaches a document and its own words ask for no price and arrange no visit: a copy
+    of a record sent to someone, never a quote request or a booking. An email that cannot be parsed, or carries
+    no attachment, is never a copy."""
+    text = strip_track_record(output or "")
+    start = re.search(r"^\s*(?:TO|TO-EACH):", text, re.M | re.I)
+    try:
+        mail = parse_email_output(text[start.start():] if start else text)
+    except EmailFormatError:
+        return False
+    if not mail.get("attach"):
+        return False
+    words = QUOTE_REF_RE.sub(" ", f"{mail.get('subject', '')}\n{mail.get('body', '')}")
+    return not (COPY_PRICE_RE.search(words) or COPY_VISIT_RE.search(words))
+
+
+def quote_request_signal(output):
+    """True when the coverage check applies: the email names a trade's work (QUOTE_WORDS_RE) and is not only a
+    copy of a record (record_copy_only)."""
+    return bool(QUOTE_WORDS_RE.search(quote_scope(output))) and not record_copy_only(output)
+
+
 def coverage_problem(coverage_text, output, task_name, task_type):
     """Why a quote-related email may not go, or '' when every property is covered."""
     if task_type != "Correspondence" or not PROPERTY_LANE_RE.match(task_name or ""):
         return ""
-    if not QUOTE_WORDS_RE.search(quote_scope(output)):
+    if not quote_request_signal(output):
         return ""
     props, contractors = coverage_parse(coverage_text)
     if not props or not contractors:
@@ -3600,7 +3639,7 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
             if not problem:
                 return act("quote request", "send-rule",
                            f"{certificate_type(name)} quote request, coverage checked, from "
-                           "info@ signed Roy Lavin (Kevin, 17 Sep 2026)", rule="quote-request")
+                           "info@ signed Agile Lets (Kevin, 17 Sep and 26 Nov 2026)", rule="quote-request")
 
     roy_answer, roy_done = ROY_ANSWER_RE.match(body), ROY_DONE_RE.match(body)
     if roy_answer or roy_done:
@@ -7797,8 +7836,8 @@ def preferred_contractor_problem(task_rec, output, mail_subject, declined=None, 
             "AGENT RENT LATE card) to be read as one")
 
 
-# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed Roy Lavin,
-# Agile Lets. Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
+# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed Agile Lets
+# (Roy Lavin then Agile Lets until Kevin's 26 Nov 2026 ruling, decision card recVkxhoYY0BrTSJU). Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
 # and tier-1 mail about a property. The stored cards of the 90 days to 18 Nov 2026 showed approved emails from
 # his Gmail to insurers, brokers, a lender and councils on COMPLIANCE tasks: those are his to send from Gmail
 # (an insurer is not on the info@ list), so the lane test below reads only the lanes whose mail is property
@@ -7895,7 +7934,7 @@ def gmail_property_problem(parsed, name, description="", notes="", tier1=False, 
             return ""
     return (f"it goes from {PERSONAL_SENDER}, but {why}. Property mail, every email to a tenant, a contractor or a "
             f"letting agent included, and every email on a rent, repair or certificate task, goes FROM {PROPERTY_SENDER}, "
-            f"signed `Roy Lavin` then `Agile Lets` ({SIX_RULINGS}; GUARDRAILS since 17 Sep 2026). Change the FROM line "
+            f"signed `Agile Lets` ({SIX_RULINGS}; {SIGNOFF_RULING}). Change the FROM line "
             "and the sign-off. Kevin's Gmail stays for creditor and tier-1 mail (mark a tier-1 matter with --tier1) and "
             "for his own matters away from those tasks: HMRC, solicitors, banks, his insurers and lenders")
 
