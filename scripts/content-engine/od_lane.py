@@ -30,6 +30,8 @@ from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(HERE))   # scripts/, for tool_path
+import tool_path  # noqa: E402 — gh by its path (finding 20261128-agent-dispatch-1483); at the top, never mid-run
 import watch                # noqa: E402
 import platform_copy as pc  # noqa: E402
 import approval             # noqa: E402
@@ -545,9 +547,14 @@ def register_rows():
 
 
 def merged_prs(days=14):
+    # A gh this run cannot find is NOT "no PRs merged" (review of PR 1067): it ends the run with tool_path's plain
+    # sentence, printed by the excepthook at the foot of this file. Only a read that ran and failed is still
+    # treated as nothing to show.
     try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,title,mergedAt"], capture_output=True, text=True, cwd=REPO, timeout=60)
+        r = subprocess.run(tool_path.argv(["gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,title,mergedAt"]), capture_output=True, text=True, cwd=REPO, timeout=60)
         prs = json.loads(r.stdout) if r.returncode == 0 else []
+    except tool_path.ToolMissing:
+        raise
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
     cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat()
@@ -1219,6 +1226,10 @@ def selftest():
 
 
 if __name__ == "__main__":
+    # A missing gh ends the run on tool_path's one plain sentence (exit 1), never a traceback.
+    _hook = sys.excepthook
+    sys.excepthook = lambda t, v, tb: (print("ERROR: %s" % v, file=sys.stderr)
+                                       if issubclass(t, tool_path.ToolMissing) else _hook(t, v, tb))
     ap = argparse.ArgumentParser()
     ap.add_argument("mode"); ap.add_argument("--limit", type=int, default=6); ap.add_argument("--week", default=None); ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()

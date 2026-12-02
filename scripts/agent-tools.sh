@@ -59,6 +59,37 @@ if [ -n "$AGENT_NODE_BIN" ]; then
   esac
 fi
 
+# gh the same way (finding 20261128-agent-dispatch-1483): it lives in ~/tools/bin, which launchd's PATH lacks,
+# so an agent typing `gh pr view` died "command not found". The locations are kept in ONE place,
+# scripts/tool_path.py, which every script that runs gh also uses; this only puts the folder it finds on PATH
+# for the agent's own shell. Not found is said once here, not as a traceback later.
+AGENT_GH_BIN="$(/usr/bin/python3 "$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tool_path.py" gh 2>/dev/null || true)"
+if [ -n "$AGENT_GH_BIN" ]; then
+  case ":$PATH:" in
+    *":$(dirname "$AGENT_GH_BIN"):"*) ;;
+    *) PATH="$PATH:$(dirname "$AGENT_GH_BIN")"; export PATH ;;
+  esac
+else
+  echo "agent-tools: gh not found on PATH or at its known locations; any gh step this run will fail" >&2
+fi
+
+# THE MAIN CHECKOUT IS BROUGHT CURRENT BEFORE THE RUN STARTS (findings 20261129-agent-dispatch-1492 and -1493).
+# Nothing refreshed it on a clock, so on 29 Nov 2026 two approved jobs met a checkout 3 commits behind and the
+# command each needed was not on disk. OPT-IN: only a runner that is about to start claude and has exported
+# AGENT_REFRESH_MAIN_CHECKOUT=1 before sourcing this file gets the refresh. A plain `source` (a test, a helper,
+# a person's shell) never moves anything. The refresh is refresh-main-checkout.py --at-start: a fast-forward
+# only, never over uncommitted work, never while another run is working from the checkout, and a refusal is one
+# MAIN CHECKOUT STALE line saying why (AGENT_CHECKOUT_STATE carries it into the run). Only for the main checkout
+# itself: a worktree, or a test's copy, is never moved.
+__AT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${AGENT_REFRESH_MAIN_CHECKOUT:-}" = "1" ] \
+   && [ "$(dirname "$__AT_DIR")" = "${AGENT_MAIN_CHECKOUT:-/Users/kevinbrittain/Projects/leadership-dashboard}" ]; then
+  AGENT_CHECKOUT_STATE="$(/usr/bin/python3 "$__AT_DIR/refresh-main-checkout.py" --at-start --repo "$(dirname "$__AT_DIR")" 2>&1 | tail -1)"
+  export AGENT_CHECKOUT_STATE
+  echo "agent-tools: $AGENT_CHECKOUT_STATE" >&2
+fi
+unset __AT_DIR
+
 # LET THE AGENTS FINISH (25 Sep 2026). `claude -p` waits 600 seconds for the
 # agents a run starts in the background, then terminates them: "Background
 # tasks still running after 600s; terminating." Three hand-back runs hit it that

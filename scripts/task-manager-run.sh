@@ -32,6 +32,7 @@ set -u
 # Tool policy is shared, never hand-rolled here — see scripts/agent-tools.sh
 # for why the old two-tool cap made every agent look like it could only
 # draft emails. Guarded by tests/agent-tools-parity.test.js.
+export AGENT_REFRESH_MAIN_CHECKOUT=1   # this runner starts claude: bring the main checkout current first
 . "$(dirname "$0")/agent-tools.sh"
 
 CLAUDE="/Users/kevinbrittain/.local/bin/claude"

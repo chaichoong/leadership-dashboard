@@ -1857,6 +1857,7 @@ def build_rows(now, with_loop_health=True, with_verdict=True):
     rows.append(blockers_row(now))
     rows.append(built_row(now))
     rows.append(keys_row(now))
+    rows.append(main_checkout_row(now))
     if with_loop_health:
         lh_res, lh_err = loop_health_report()
         rows.append(loop_health_row(now, lh_res, lh_err))
@@ -1903,6 +1904,27 @@ def keys_row(now):
     except BaseException as exc:  # noqa: BLE001 — one row's failure must never lose the whole pass
         return {"key": "keys", "kind": "report", "label": "Robot keys", "lastRun": _iso(now), "status": "Failed",
                 "detail": "The key check stopped: %s" % type(exc).__name__}
+
+
+def main_checkout_row(now, repo=None, log=None):
+    """The main checkout the unattended runs read their code from (findings 20261129-agent-dispatch-1492 and
+    -1493): Failed when it has been behind origin/main for more than 6 hours, so the red pass hands it to the
+    Builder; the detail carries the last --at-start verdict from job-status.jsonl. The check itself lives in
+    scripts/refresh-main-checkout.py (status_row). A module that will not load is a Failed row, never a gap."""
+    label = "Main checkout current"
+    try:
+        spec = importlib.util.spec_from_file_location("refresh_main_checkout_for_status",
+                                                      os.path.join(HERE, "refresh-main-checkout.py"))
+        rm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rm)
+    except Exception as exc:  # noqa: BLE001
+        return {"key": "main-checkout", "kind": "report", "label": label, "lastRun": _iso(now), "status": "Failed",
+                "detail": "The main checkout check could not load: %s" % str(exc)[:240]}
+    try:
+        return rm.status_row(_iso(now), repo=repo or rm.MAIN_CHECKOUT, log=log or STATUS_LOG)
+    except BaseException as exc:  # noqa: BLE001 — one row's failure must never lose the whole pass
+        return {"key": "main-checkout", "kind": "report", "label": label, "lastRun": _iso(now), "status": "Failed",
+                "detail": "The main checkout check stopped: %s" % type(exc).__name__}
 
 
 def ai_team_verdict_row(now, rows, lh_res, lh_err, measures):

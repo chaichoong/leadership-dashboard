@@ -46,6 +46,7 @@
 #   SIGNIN_PICKUP_WAIT_S    how long it waits for a run in flight or another pickup (default 2700)
 #   SIGNIN_PICKUP_POLL_S    how often it looks again while it waits (default 15)
 set -uo pipefail
+export AGENT_REFRESH_MAIN_CHECKOUT=1   # this runner starts claude: bring the main checkout current first
 . "$(dirname "$0")/agent-tools.sh"
 CLAUDE="${SIGNIN_PICKUP_CLAUDE:-/Users/kevinbrittain/.local/bin/claude}"
 REPO="${SIGNIN_PICKUP_REPO:-/Users/kevinbrittain/Projects/leadership-dashboard}"

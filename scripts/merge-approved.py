@@ -98,6 +98,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import merge_card  # noqa: E402
+import tool_path  # noqa: E402
 from approval_evidence import approval_evidence_problem  # noqa: E402
 
 STATE_DIR = os.environ.get("MERGE_APPROVED_DIR") or os.path.expanduser("~/knowledge-os/logs/merge-approved")
@@ -206,7 +207,8 @@ def _entry(attempts, pr):
 
 
 def sh(args, timeout=120):
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=REPO)
+    # gh by its path, not PATH (finding 20261128-agent-dispatch-1483): launchd's PATH has no ~/tools/bin.
+    return subprocess.run(tool_path.argv(args), capture_output=True, text=True, timeout=timeout, cwd=REPO)
 
 
 def py(script, *args, timeout=300):
@@ -1800,4 +1802,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(tool_path.main_guard(main))
