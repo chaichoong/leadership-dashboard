@@ -75,13 +75,15 @@ fi
 
 # THE MAIN CHECKOUT IS BROUGHT CURRENT BEFORE THE RUN STARTS (findings 20261129-agent-dispatch-1492 and -1493).
 # Nothing refreshed it on a clock, so on 29 Nov 2026 two approved jobs met a checkout 3 commits behind and the
-# command each needed was not on disk. Every runner sources this file before claude starts, so the refresh is
-# made here, by refresh-main-checkout.py --at-start: never over uncommitted work, never while another run is
-# working from the checkout, and a refusal is one MAIN CHECKOUT STALE line saying why (AGENT_CHECKOUT_STATE
-# carries it into the run). Only for the main checkout itself: a worktree, or a test's copy, is never moved.
+# command each needed was not on disk. OPT-IN: only a runner that is about to start claude and has exported
+# AGENT_REFRESH_MAIN_CHECKOUT=1 before sourcing this file gets the refresh. A plain `source` (a test, a helper,
+# a person's shell) never moves anything. The refresh is refresh-main-checkout.py --at-start: a fast-forward
+# only, never over uncommitted work, never while another run is working from the checkout, and a refusal is one
+# MAIN CHECKOUT STALE line saying why (AGENT_CHECKOUT_STATE carries it into the run). Only for the main checkout
+# itself: a worktree, or a test's copy, is never moved.
 __AT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ "$(dirname "$__AT_DIR")" = "${AGENT_MAIN_CHECKOUT:-/Users/kevinbrittain/Projects/leadership-dashboard}" ] \
-   && [ -z "${AGENT_SKIP_CHECKOUT_REFRESH:-}" ]; then
+if [ "${AGENT_REFRESH_MAIN_CHECKOUT:-}" = "1" ] \
+   && [ "$(dirname "$__AT_DIR")" = "${AGENT_MAIN_CHECKOUT:-/Users/kevinbrittain/Projects/leadership-dashboard}" ]; then
   AGENT_CHECKOUT_STATE="$(/usr/bin/python3 "$__AT_DIR/refresh-main-checkout.py" --at-start --repo "$(dirname "$__AT_DIR")" 2>&1 | tail -1)"
   export AGENT_CHECKOUT_STATE
   echo "agent-tools: $AGENT_CHECKOUT_STATE" >&2

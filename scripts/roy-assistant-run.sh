@@ -26,6 +26,7 @@
 #   ROY_ASSISTANT_CLAUDE    the claude binary
 #   ROY_ASSISTANT_TOKEN     the OAuth token file
 set -uo pipefail
+export AGENT_REFRESH_MAIN_CHECKOUT=1   # this runner starts claude: bring the main checkout current first
 . "$(dirname "$0")/agent-tools.sh"
 CLAUDE="${ROY_ASSISTANT_CLAUDE:-/Users/kevinbrittain/.local/bin/claude}"
 REPO="${ROY_ASSISTANT_REPO:-/Users/kevinbrittain/Projects/leadership-dashboard}"
