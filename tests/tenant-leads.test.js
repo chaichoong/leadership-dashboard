@@ -52,6 +52,14 @@ def load_mod(name, file):
     spec = importlib.util.spec_from_file_location(name, os.path.join(${JSON.stringify(SCRIPTS)}, file))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 tl = load_mod("tl", "tenant-leads.py")
+# No test may reach a real sender or Roy's real mobile (2 Dec 2026: a deliberately broken copy of the
+# dry-run guard, run as a back-test, loaded the real send-email.py and emailed ClickSend to a test number).
+class _NoSend:
+    SEND_URL = "blocked-in-tests"; NOT_SENT_RE = re.compile(r"(?!x)x")
+    def worker_call(self, *a, **k): raise AssertionError("a test reached the real email sender")
+tl._MODS["se"] = _NoSend()
+tl.ROY_MOBILE_FILE, tl.TEXT_SWITCH = "/nonexistent/roy-mobile", "/nonexistent/text-sending-on"
+tl.ROY_TEXTED = os.path.join(__import__("tempfile").mkdtemp(), "roy-texted.json")
 L, R, U, TY, TN, P, G, TK, O = tl.L, tl.R, tl.U, tl.TY, tl.TN, tl.P, tl.G, tl.TK, tl.O
 DAY = date(2026, 9, 25)
 def iso(d): return d.isoformat()
