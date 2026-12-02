@@ -265,10 +265,24 @@ describe('the skills that run the lane say so', () => {
     expect(s).toMatch(/build-lane\.py request TASKID/);
     expect(s).toMatch(/build-lane\.py finish TASKID/);
   });
-  it('daily-ops runs one build after the report, and the fixer has the build slot', () => {
-    expect(skill('daily-ops')).toMatch(/## Phase 6 — Build/);
-    expect(skill('daily-ops')).toMatch(/build-lane\.py next/);
-    expect(skill('queue-fixer')).toMatch(/## BUILD SLOT/);
+  it('the build slot is its own routine (2 Dec 2026), daily-ops only reports it, and the fixer holds its rules', () => {
+    // As daily-ops phase 6 the slot never started on 5 of 12 mornings: a build is never run twice.
+    expect(skill('daily-ops')).not.toMatch(/## Phase 6/);
+    expect(skill('daily-ops')).not.toMatch(/build-lane\.py next/);
+    expect(skill('daily-ops')).toMatch(/python3 scripts\/build-lane\.py report/);
+    const slot = skill('build-slot');
+    expect(slot).toMatch(/job-queue\.py rantoday build-slot/);
+    expect(slot).toMatch(/job-queue\.py mark build-slot --end/);
+    expect(slot).toMatch(/BUILD SLOT\*\* section of `~\/\.claude\/scheduled-tasks\/queue-fixer\/SKILL\.md`/);
+    const fixer = skill('queue-fixer');
+    expect(fixer).toMatch(/## BUILD SLOT/);
+    expect(fixer).toMatch(/build-lane\.py next --apply/);
+    expect(fixer).toMatch(/"three or more open, do not open a fourth" rule is daily-ops phase 4's and never\napplies here/);
+    expect(fixer).toMatch(/A build PR is never closed on a send-back:\*\*/);
+    // The attack on PR 1068: every line `next` can print has its step.
+    for (const said of ['ALREADY BUILT TODAY:', 'GIVE UP: PR #n', 'PR CLOSED: PR #n', 'CHECK FIRST']) {
+      expect(fixer).toContain(said);
+    }
   });
   it('the lane script exists where the skills call it', () => {
     expect(existsSync(LANE)).toBe(true);

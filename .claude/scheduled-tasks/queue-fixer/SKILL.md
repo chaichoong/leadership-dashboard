@@ -206,7 +206,7 @@ the fix tackles the cause and not the symptom, and the same bug is nowhere else.
 means any file, skills and agent instructions included: the same bug is the same bug.
 
 **SWEEP THE SIBLING FILES BEFORE YOUR FIRST MERGE ATTEMPT. This is what actually kills fixer
-PRs, not the tests** (28 Nov 2026, daily-ops phase 4 and phase 6). Four PRs were put through the
+PRs, not the tests** (28 Nov 2026, daily-ops phase 4 and the build slot). Four PRs were put through the
 gate that morning: 998, 1005, 1013 and 1015. All four went GREEN on the full gate (1015 on vitest
 8498 and browser 890). All four were then refused by the second reviewer on "the same bug is
 elsewhere", with the cause itself accepted every time. Four for four. Each one burned both rounds,
@@ -260,6 +260,10 @@ card that already stands); then follow the other STEP 5 rules as before.
 - **Sent back** (`refusedBy` is `back-test` or `reviewer`, with a `sendBack` list of finding ids
   and why). That was round 1. Fix each one on the same branch, commit, push, and run
   `fixer-merge.py merge --pr <n>` again. That is round 2, and the last.
+- **An approved build PR (its findings carry `build_task` and its approval reads true) is different:**
+  it gets three rounds, not two; places outside its plan are filed as their own finding, never sent
+  back; and it is never closed on a send-back. See BUILD SLOT. The two bullets below are for fault PRs
+  only (and for a build the reviewer judged the strict way: its `buildStrict` says why).
 - **Sent back again, or refused with "two rounds used".** Nothing from this PR merges. Close it with
   a comment that lists each finding and the reviewer's why: `gh pr close <n> --comment "<...>"`.
   Then reopen EVERY finding on it, not only the ones sent back:
@@ -308,20 +312,44 @@ Run this even when you fixed nothing, and even when a step failed. The lease fre
 
 Do NOT DM Kevin (Slack contract, 21 Aug 2026). Return to daily-ops: how many findings you closed, how many you left, the PR link, and anything you rejected as not real. Add one line for the second reviewer: how many fixes it checked, how many it sent back and why (write 0 when it sent none back), or that it could not run, with its why word for word. Phase 9 turns the PR into "Fix waiting for your review" on the BROKEN line. If you fixed nothing, say that plainly. Never claim a fix you did not verify.
 
-## BUILD SLOT — one approved build (daily-ops phase 6; Kevin, 20 Nov 2026)
+## BUILD SLOT — one approved build (the build-slot routine, 10:50; Kevin, 20 Nov 2026)
 
 Approving a Build card built nothing: the build waited in this fault queue and was never reached
 (10 approved builds open on 20 Nov 2026, the oldest from 30 Sep, one ranked 347th of 378). Kevin
 chose "Own slot": ONE approved build a morning, after the report, up to 60 minutes, so the fault
 steps above keep their 90 minutes. The fault steps never claim a finding listed under APPROVED
-BUILDS, and this slot never takes a fault. Do not take the queue lock.
+BUILDS, and this slot never takes a fault. Do not take the queue lock. Until 2 Dec 2026 this ran as
+daily-ops phase 6 and never started on 5 of 12 mornings; it is now its own routine
+(`~/.claude/scheduled-tasks/build-slot/SKILL.md`), which runs this section.
 
-1. `python3 scripts/build-lane.py next` and read every line:
-   - `PR WAITING`: a build already in a pull request that has not merged. Step 2 first.
+**The fix queue's "three or more open, do not open a fourth" rule is daily-ops phase 4's and never
+applies here** (30 Nov 2026: the slot borrowed it and built nothing). Your only limit is your own build
+PRs, and `next` orders them: a build PR the reviewer sent back comes before any new build.
+
+1. `python3 scripts/build-lane.py next --apply` and read every line:
+   - `ALREADY BUILT TODAY:` (the only line): a build was already taken today. Stop, take nothing, and
+     report it. One build a day, whatever asked for a second.
+   - `GIVE UP: PR #n`: the reviewer refused your build PR after three rounds. `--apply` already closed
+     its finding rejected with `CANNOT BUILD AS APPROVED:` and what was sent back (the task returns to
+     its agent for ONE revised plan card). Run the `gh pr close` the line prints. It frees the slot.
+   - `PR CLOSED: PR #n`: someone closed your build PR without merging. `--apply` put the build back in
+     the queue. Nothing more to do.
+   - `ANSWER: PR #n`: your own build PR that the second reviewer sent back. It is the morning's build:
+     step 2b, and take nothing new today.
+   - `PR WAITING`: a build already in a pull request that has not merged. Its line says what it waits
+     on. Step 2 first.
    - `IN PROGRESS`: another run holds a build. Do step 2 only, then stop.
    - `NOT CHECKED:` (the first line): no task could be read. Report it word for word and stop. An
      `UNREAD` line names one task that could not be read; it never stops the slot.
    - `DROP`: the task was closed, deleted or is no longer approved. Close that finding as the line says.
+   - `SETTLED`: `--apply` deferred a build an OLDER waiting build's plan carries, and wrote why on its
+     finding. `NOT SETTLED` names why the write failed: report it.
+   - `CHECK FIRST`: a lead that this build may already be built: a commit on main names it, or an older
+     landed build's plan named it. It is never taken until settled, and `--apply` never closes it. Spend
+     at most 10 minutes in all: read the commit (`git show --stat <sha>`) or the landed PR
+     (`gh pr diff <n> --name-only`) against `build-lane.py brief <task>`. If it IS the build, run the
+     close the line prints. If not, `python3 scripts/build-lane.py stands <finding> --note "<why it
+     still stands>"`. Then run `next` again. Never spend the build hour on a check.
    - `TAKE`: the one build to take, with its `workspace` and `branch` names. Use exactly those names
      (worktree.sh takes lowercase topics only). `RESUME` means a morning before pushed its branch.
    - `NOTHING TO BUILD` (and no PR WAITING): stop and report it.
@@ -329,6 +357,12 @@ BUILDS, and this slot never takes a fault. Do not take the queue lock.
    STEP 5 and 5a. Green merges it, or the MERGE card already stands and nothing more is owed. Red
    names the failing test: fix it on that PR's branch (`gh pr checkout <n>` inside its workspace),
    push, and run it once more. Then go on to the TAKE.
+   2b. ANSWER: the 60 minutes start now. Fix each point under `SENT BACK` on that PR's branch, inside its
+   workspace (`gh pr checkout <n>`; its finding stays pending on the PR, so there is nothing to claim
+   and nothing to reopen), push, and run `fixer-merge.py merge --pr <n>` in the background. If a push
+   since the send-back already answers it (the gate went red before a new review), only run the merge. A send-back
+   on an approved build is a fault inside the plan: a cause fault, a missing test, or a place the plan
+   asked for that still has the bug. Places outside it are never sent back (below).
 3. `python3 scripts/findings.py claim <finding> --by build-slot`. The 60 minutes start now. Print one
    line per step so a stall can be located.
 4. Workspace. If `.claude/worktrees/<workspace>` already exists (a build stopped part way), work in it
@@ -352,16 +386,27 @@ BUILDS, and this slot never takes a fault. Do not take the queue lock.
 7. At 60 minutes from the claim, stop: commit what is written, push the branch, leave the workspace
    where it is, and `python3 scripts/findings.py reopen <finding> --note "build slot out of time;
    resumes from <branch>"`. Tomorrow's `next` sees the branch on origin and puts it first. Name the
-   cap in the report.
+   cap in the report. (For an ANSWER: push what is written; the PR stays open, its finding pending, and
+   tomorrow's `next` names it again.)
 8. Ship: `npm test`; commit `Build: <task name> (approved build <taskid>)`; push;
    `gh pr create --title "Build: <task name>" --body "<task id, the approved plan in one paragraph,
-   what changed, the tests, the finding id>"`; `python3 scripts/findings.py close <finding> --outcome
-   pending --pr <n> --note "<what was built>"`; then `python3 scripts/fixer-merge.py merge --pr <n>`
-   in the background, exactly as STEP 5 and 5a. A protected path raises the MERGE card; Kevin's
-   approval merges it. A merge lands the finding, the sweep wakes the task, and the hand-back run
-   closes it with `build-lane.py finish`.
+   what changed, the tests, the finding id>"` (never `--draft`: the gate refuses a draft);
+   `python3 scripts/findings.py close <finding> --outcome pending --pr <n> --note "<what was built>"`;
+   then `python3 scripts/fixer-merge.py merge --pr <n>` in the background, exactly as STEP 5 and 5a.
+   A protected path raises the MERGE card; Kevin's approval merges it. A merge lands the finding, the
+   sweep wakes the task, and the hand-back run closes it with `build-lane.py finish`.
 9. Tear the workspace down after a merge (STEP 5b). Report one line: the build, the PR, and merged,
-   MERGE card, red, out of time or cannot build.
+   MERGE card, red, sent back (left open for tomorrow), out of time or cannot build.
+
+**How the second reviewer treats a build (2 Dec 2026).** An approved build PR is judged on the plan
+Kevin approved, and the reviewer is shown that plan (`build-lane.py brief`). A place the plan names or
+asks for that still has the bug is a send-back. A place OUTSIDE the plan is filed as its own finding
+(`build-review`, every place in its detail) and is NOT a send-back, so do not widen the build to chase
+it: build exactly the plan. A cause fault, a missing or wrong test, or a back-test refusal still sends
+it back. The softer rule needs the approval to read true; a build tag whose task cannot be read or is
+not approved is judged the strict way. **A build PR is never closed on a send-back:** leave it open
+with its finding pending and the next morning's `next` names it as ANSWER. It gets three rounds; after
+the third, `next` says GIVE UP and the build goes back to its agent as CANNOT BUILD AS APPROVED.
 
 Never two new builds in one run, never a build and fault fixes in one PR, never a build `next` did
 not name, never a DM to Kevin.
