@@ -6,7 +6,8 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
+// DISPATCH_PY points a back-test at an older copy of the dispatcher (fix 4, 2 Dec 2026).
+const DISPATCH = process.env.DISPATCH_PY ? resolve(process.env.DISPATCH_PY) : resolve(ROOT, 'scripts/agent-dispatch.py');
 
 // THE BLOCKER LOOP (Kevin, 25 Sep 2026). "An AI agent tries to do something,
 // hits a blockage, and then it sits there or gets forgotten." Measured that
@@ -24,6 +25,8 @@ from datetime import datetime, timezone, timedelta
 spec = importlib.util.spec_from_file_location('d', ${JSON.stringify(DISPATCH)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+# The fixture holder is an AI agent: since fix 4 (2 Dec 2026) a wake never touches a task a person holds.
+m.ALL_AGENTS.setdefault("recAgentAaaaaaaaa", dict(next(v for v in m.ALL_AGENTS.values() if v.get("agent") == "worker-builder")))
 AF = m.AF
 TASKS, WRITES, LEDGER = {}, [], []
 def rec(i, notes="", status="Today", outcome="", name="INSURANCE: test task", approved_at=""):
@@ -79,7 +82,9 @@ print(json.dumps({"res": res, "b": m.task_blocker(notes("t1")), "ledger": LEDGER
   it('SITE is refused for a site the robot can already sign in to (that is SIGN-IN), and SIGN-IN for one it cannot', () => {
     const r = py(`
 rec("t1")
-a = run(m.cmd_block, {"task": "t1", "kind": "SITE", "subject": "topcashback.co.uk", "why": "x", "finding": None})
+# www.topcashback.co.uk, the host the browser allows. The bare parent is NOT allowed by agent-browser.js
+# hostAllowed, so since fix 4 (2 Dec 2026) a SITE wall on it is a real wall, not a sign-in.
+a = run(m.cmd_block, {"task": "t1", "kind": "SITE", "subject": "www.topcashback.co.uk", "why": "x", "finding": None})
 b = run(m.cmd_block, {"task": "t1", "kind": "SIGN-IN", "subject": "namecheap.com", "why": "x", "finding": None})
 c = run(m.cmd_block, {"task": "t1", "kind": "SIGN-IN", "subject": "www.topcashback.co.uk", "why": "Signed out when I looked.", "finding": None})
 print(json.dumps({"a": a["err"], "b": b["err"], "c": c["err"], "blk": m.task_blocker(notes("t1"))}))`);
@@ -351,6 +356,17 @@ print(json.dumps({"woken": sorted(w["task"] for w in res["woken"]), "still": sor
     expect(r.status2).toBe('Today');
     expect(r.due2).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(r.note1).toMatch(/BLOCKER CLEARED \(SITE www\.topcashback\.co\.uk\): www\.topcashback\.co\.uk is on the robot's list now, with its sign-in page .*Carry on from where you stopped and finish the job/);
+  });
+
+  it('a wake refused because a person holds the task is listed in the sweep output, not only on stderr (fix 4)', () => {
+    const r = py(setup + `
+TASKS["tool_fixed"]["fields"][AF["teamMember"]] = ["recPersonRowAaaaa"]   # a person, not an AI agent
+res = m.blockers_scan(sweep=True, now=NOW)
+print(json.dumps({"woken": sorted(w["task"] for w in res["woken"]), "refused": res.get("refusedWakes"),
+                  "wall": bool(m.task_blocker(TASKS["tool_fixed"]["fields"][AF["notes"]]))}))`);
+    expect(r.woken).toEqual(['site_fixed']);
+    expect(r.refused).toEqual([expect.objectContaining({ task: 'tool_fixed', why: expect.stringMatching(/a person holds it/) })]);
+    expect(r.wall).toBe(true);                    // nothing was written: the wall still stands
   });
 
   it('an "unblocked" ledger event ends the idle rest at once, so the next poll picks the approved task up', () => {
