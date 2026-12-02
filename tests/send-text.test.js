@@ -43,9 +43,9 @@ def trial_ended():                                  # what Kevin's cut-over PR d
     aef.TRIAL_AGENTS.clear()
 CFV = "rec7aHLK1Q8fMLRXH"
 OTHER = "recOtherAgent0001"
-OUTPUT = ("TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets\\n"
+OUTPUT = ("TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets\\n"
           "TO: sam@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your rent at 1 Example Road\\n---\\nHello Sam,\\n\\nBody.\\n\\n"
-          "Kind regards\\nRoy Lavin\\nAgile Lets\\n\\n**Carrying this out will involve:** an email and a text.")
+          "Kind regards\\nAgile Lets\\n\\n**Carrying this out will involve:** an email and a text.")
 def card(output=OUTPUT, outcome="Approved as-is", agent=CFV, name="RENT LATE: Unit 9, rent due 1 Oct (reminder)", ttype="Correspondence",
          approved_at="2026-10-03T10:00:00.000Z", tenants=("recTenantTest0001",), status="Today", notes="RENT CHECK KEY: recTenancyTextAaa:2026-10-01:1",
          tenancies=()):
@@ -91,7 +91,7 @@ describe('an edit after approval cannot move the text into the email', () => {
     const r = py(`
 se = load_mod("se", "send-email.py")
 ad = load_mod("ad", "agent-dispatch.py")
-TEXT_BLOCK = "TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets\\n"
+TEXT_BLOCK = "TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets\\n"
 moved = OUTPUT.replace(TEXT_BLOCK, "").replace("Body.", "Body, edited.\\n" + TEXT_BLOCK.strip())
 out = {}
 try:
@@ -174,7 +174,7 @@ for key, rec in (
                  ("copied", card(approved_at="2026-10-03T08:30:00.000Z")), ("blankApproval", card(approved_at=None)),
                  ("inTrial", card(approved_at="2026-10-03T07:00:00.000Z")), ("admin", card(ttype="Admin")),
                  ("noText", card(output=OUTPUT.split("TO: sam")[0].replace("TEXT TO: 07700 900123\\n", "").replace(
-                      "TEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets\\n", "") + "TO: sam" + OUTPUT.split("TO: sam")[1])),
+                      "TEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets\\n", "") + "TO: sam" + OUTPUT.split("TO: sam")[1])),
                  # LAST in this loop on purpose: it sends, and the sent row in the shared ledger would
                  # refuse every card after it as "already texted".
                  ("notRentCard", card(name="Book the boiler", notes=""))):
@@ -250,7 +250,7 @@ print(json.dumps({"stampText": firstStamp[0] if firstStamp else "", "sent": send
     expect(r.sent[0][1]).toBe('https://drive-upload.kevinbrittain.workers.dev/send-email');
     // ClickSend texts the body only (its setting since 5 Oct 2026); the worker needs a subject, never texted.
     expect(r.sent[0][2]).toEqual({ to: '447700900123@sms.clicksend.com', from: 'info@agilelets.co.uk', subject: 'Agile Lets',
-      text: 'Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets' });
+      text: 'Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets' });
     expect(r.stamped).toBe(1);
     // The stamp says what was seen: handed to ClickSend by email, with the message id, and where delivery is recorded.
     expect(r.stampText).toMatch(/SENT: text to the number ending 123 \(\d+ characters\), emailed to ClickSend \(message gmailMsg1\) to go from the number it sets for info@agilelets\.co\.uk \(\+447984393339\); ClickSend's SMS history is the delivery record/);
@@ -318,11 +318,11 @@ import agent_email_format as aef
 se = load_mod("se", "send-email.py")
 mail = aef.parse_output(OUTPUT)
 print(json.dumps({"to": mail["to"], "body": mail["body"], "text": list(aef.parse_text(OUTPUT)),
-                  "none": aef.parse_text(OUTPUT.split("TEXT: ")[0].replace("TEXT TO: 07700 900123\\n", "") + OUTPUT.split("Roy, Agile Lets\\n", 1)[1]),
+                  "none": aef.parse_text(OUTPUT.split("TEXT: ")[0].replace("TEXT TO: 07700 900123\\n", "") + OUTPUT.split("Please pay or reply. Agile Lets\\n", 1)[1]),
                   "sameMap": all(se.AF[k] == v for k, v in st.AF.items() if k in se.AF), "half": None}))`);
     const bad = py(`
 import agent_email_format as aef
-below = OUTPUT.replace("TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets\\n", "") + "\\nTEXT TO: 07700 900123\\nTEXT: hi"
+below = OUTPUT.replace("TEXT TO: 07700 900123\\nTEXT: Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets\\n", "") + "\\nTEXT TO: 07700 900123\\nTEXT: hi"
 dash = OUTPUT.replace("Hello Sam, your rent", "Hello --- Sam, your rent")
 prose = OUTPUT.replace("Body.", "Text: reply STOP to opt out.")
 subject = OUTPUT.replace("SUBJECT: Your rent at 1 Example Road", "SUBJECT: Rent --- October")
@@ -347,7 +347,7 @@ print(json.dumps(out))`);
     expect(bad.submit).toMatch(/a header line contains "---"/);
     expect(r.to).toEqual(['sam@example.com']);
     expect(r.body).not.toMatch(/TEXT|07700/);
-    expect(r.text).toEqual(['07700 900123', 'Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Roy, Agile Lets']);
+    expect(r.text).toEqual(['07700 900123', 'Hello Sam, your rent due 1 Oct has not reached us. Please pay or reply. Agile Lets']);
     expect(r.none).toBeNull();
     expect(r.sameMap).toBe(true);
   });

@@ -108,7 +108,7 @@ def submit(output, agent=None, type_="Admin", plain_approve="The card closes and
     return {"err": err, "status": st if isinstance(st, str) else (st or {}).get("name") if st else None,
             "bankCalls": len(BANK_CALLS), "notes": CAPTURED.get(AF["notes"], "")}
 def email(body, to="bookings@fixture-trade.test", subject="Your visit"):
-    return (f"TO: {to}\\nFROM: info@agilelets.co.uk\\nSUBJECT: {subject}\\n---\\n{body}\\n\\nKind regards\\nRoy Lavin\\nAgile Lets\\n\\n"
+    return (f"TO: {to}\\nFROM: info@agilelets.co.uk\\nSUBJECT: {subject}\\n---\\n{body}\\n\\nKind regards\\nAgile Lets\\n\\n"
             "**Carrying this out will involve:** one email from the Agile Lets inbox to the firm.")
 `;
 
@@ -192,7 +192,7 @@ describe('never renew insurance: a fresh quote through TopCashback, or the reaso
     const r = py(`
 task("INSURANCE: buildings cover renewal - 9 Sample Street")
 mail = lambda close: ("TO: renewals@fixture-insure.test\\nFROM: info@agilelets.co.uk\\nSUBJECT: Policy FX-1\\n---\\nPlease see below.\\n\\n"
-                      "Kind regards\\nRoy Lavin\\nAgile Lets\\n\\n**Carrying this out will involve:** " + close)
+                      "Kind regards\\nAgile Lets\\n\\n**Carrying this out will involve:** " + close)
 renew = submit(mail("this email goes to the insurer telling them to renew the insurance on 9 Sample Street from 1 December."), type_="Correspondence")
 accept = submit(mail("the agent signs the renewal and its finance agreement with the insurer."), type_="Correspondence")
 reason = m.renewal_problem("INSURANCE: buildings cover renewal - 9 Sample Street",
@@ -431,7 +431,7 @@ out["paidEmpty"] = ["Try again" in e, ok(submit(card("PAID CHECK: none found (se
 # 6. renewal: the reason line, in the closing line of an email card
 task("INSURANCE: buildings cover renewal - 9 Sample Street")
 mail = lambda close: ("TO: renewals@fixture-insure.test\\nFROM: info@agilelets.co.uk\\nSUBJECT: Policy FX-1\\n---\\nPlease see below.\\n\\n"
-                      "Kind regards\\nRoy Lavin\\nAgile Lets\\n\\n**Carrying this out will involve:** " + close)
+                      "Kind regards\\nAgile Lets\\n\\n**Carrying this out will involve:** " + close)
 e = submit(mail("this email tells the insurer to renew the insurance on 9 Sample Street."), type_="Correspondence")["err"]
 line = re.search(r"NO TOPCASHBACK QUOTE: <[^>]+>", e).group(0)
 out["renewal"] = [bool(e), ok(submit(mail("this email tells the insurer to renew the insurance on 9 Sample Street. " + fill(line, "the three TopCashback insurers that cover this house refused an online quote for a flat over a shop")), type_="Correspondence"))]

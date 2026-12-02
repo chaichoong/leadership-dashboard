@@ -187,7 +187,7 @@ import agent_email_format as fmt
 out = ("TO: office@example-agents.test\\nFROM: " + fmt.PROPERTY_SENDER + "\\n"
        "SUBJECT: Title register for 57 Example Street\\n"
        "ATTACH: " + sys.argv[3] + "\\n---\\nDear Sir or Madam,\\n\\n"
-       "The title register is attached.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets\\n\\n"
+       "The title register is attached.\\n\\nKind regards\\nAgile Lets\\n\\n"
        "**Carrying this out will involve:** sending this email.")
 try:
     fmt.validate_submission_any(out, task_name="INBOUND: title register", task_id=${JSON.stringify(TASK)})

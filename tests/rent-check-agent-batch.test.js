@@ -133,9 +133,10 @@ print(json.dumps({"n": len(plan), "bayTasks": len(bay), "tenancies": tcys(bay[0]
     expect(r.desc).toContain('- Unit 1 – 9 Model Street: £700.00 owed');
     expect(r.desc).toContain('Total owed: £1,950.00.');
     expect(r.desc).toContain('Draft ONE email to the letting agent covering every unit above');
-    // Kevin's decision card recinoFWz6fQ6JVVB (16 Nov 2026): letting-agent mail goes from info@ signed Roy, never his Gmail.
-    expect(r.desc).toContain('It goes from info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line (Kevin, '
-      + '16 Nov 2026), to their accounts contact. Read the last emails about this place first (agent-dispatch.py history) '
+    // Kevin's decision card recinoFWz6fQ6JVVB (16 Nov 2026): letting-agent mail goes from info@, never his Gmail;
+    // signed Agile Lets alone since decision card recVkxhoYY0BrTSJU (26 Nov 2026).
+    expect(r.desc).toContain('It goes from info@agilelets.co.uk, written as "we" and signed Agile Lets alone (Kevin, '
+      + '26 Nov 2026), to their accounts contact. Read the last emails about this place first (agent-dispatch.py history) '
       + "and quote their subject: it is a new email from info@, because the old threads sit in Kevin's Gmail. Nothing goes "
       + 'to the tenant.');
     expect(r.desc).not.toContain('kevinbrittain@gmail.com');
@@ -282,9 +283,9 @@ print(json.dumps({"second": [[p["step"], p["name"], tcys(p), keys(p)] for p in s
     expect(r.second).toEqual([['2', 'AGENT RENT LATE: Baywater Lets, rent due 10 Nov (2 units, second email)',
       ['recBay1', 'recBay3'], ['recBay1:2026-11-10:2', 'recBay3:2026-11-10:2']]]);
     expect(r.secondDesc).toContain('The email to the letting agent went on 13 Nov and the rent has still not arrived.');
-    // Kevin's decision card recinoFWz6fQ6JVVB (16 Nov 2026): the second email goes from info@ signed Roy too.
-    expect(r.secondDesc).toContain('Draft a second, firmer email, from info@agilelets.co.uk, signed Roy Lavin, then Agile Lets '
-      + 'on the next line, in the thread of the first email where it went from info@, asking for the payment date in writing. '
+    // The second email goes from info@ too, signed Agile Lets alone (decision card recVkxhoYY0BrTSJU, 26 Nov 2026).
+    expect(r.secondDesc).toContain('Draft a second, firmer email, from info@agilelets.co.uk, signed Agile Lets alone, '
+      + 'in the thread of the first email where it went from info@, asking for the payment date in writing. '
       + 'Nothing goes to the tenant.');
     expect(r.secondDesc).not.toContain('kevinbrittain@gmail.com');
     expect(r.roy).toEqual([['roy', 'AGENT RENT LATE: Baywater Lets, rent due 10 Nov (3 units): phone the letting agent',

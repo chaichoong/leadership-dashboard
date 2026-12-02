@@ -1006,7 +1006,7 @@ def docs_card(data, lead, town, day):
             "2. The name and phone number or email of someone who can give you a reference: a previous "
             "landlord or a support worker.\n\n"
             "If the form does not work for you, reply to this email with them instead.\n\n"
-            "I will also check your photo ID in person before you move in. It is the right to rent check "
+            "We will also check your photo ID in person before you move in. It is the right to rent check "
             "the law asks every landlord to make.\n\n"
             "If you would rather not hear from us, reply STOP.")
     return {"kind": "docs", "town": town, "name": f"{PREFIXES['docs']}{first_name(lead)} for a room in {town} {fmt_day(day)}",
@@ -1099,7 +1099,7 @@ def rooms_line(opens):
 
 def email_block(to_each, subject, body, record, carry):
     return (f"{record}\nTO-EACH: {', '.join(to_each)}\nFROM: {SENDER}\nSUBJECT: {subject}\n---\n"
-            f"{body.strip()}\n\nKind regards\nRoy Lavin\nAgile Lets\n\n"
+            f"{body.strip()}\n\nKind regards\nAgile Lets\n\n"
             f"**Carrying this out will involve:** {carry}")
 
 
@@ -1226,7 +1226,7 @@ def mailout_cards(data, towns, day):
                               "free for people aged 35+ on Universal Credit." if open_towns else
                               f"Ask {len(chunk)} housing and support contacts near {near} to register people aged 35+ on "
                               "Universal Credit for our next room. No room is free today, so the email gives no number."),
-                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Roy Lavin."})
+                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Agile Lets."})
     return cards
 
 

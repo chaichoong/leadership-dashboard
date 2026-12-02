@@ -52,14 +52,14 @@ TENANT = "recTenantTextAaaa"
 OWED = (date.today() - timedelta(days=6)).isoformat()
 ARREARS_NAME = "RENT ARREARS: Unit 2 - 6 Example Place, rent due 31 Oct unpaid after three chases"
 CHASE_NAME = "CHASE 2: tenant to sign the letter of authority, by text and email - Unit 1, 13 Example Place"
-def output(number="07700 900123", text="Hello, your letter of authority is still waiting for your signature. Roy, Agile Lets", email=True):
+def output(number="07700 900123", text="Hello, your letter of authority is still waiting for your signature. Agile Lets", email=True):
     lines = []
     if number: lines.append("TEXT TO: " + number)
     if text: lines.append("TEXT: " + text)
     if email:
         lines += ["TO: tenant@example.com", "FROM: " + aef.PROPERTY_SENDER,
                   "SUBJECT: Your letter of authority", "---", "Hello,", "", "Please sign it.", "",
-                  "Kind regards", "Roy Lavin", "Agile Lets"]
+                  "Kind regards", "Agile Lets"]
     return "\\n".join(lines)
 def fields(name=CHASE_NAME, holder=OTHER, out=None, notes="", tenants=True, tenancy=False, approval=True):
     f = {AF["name"]: name, AF["agentOutput"]: output() if out is None else out,
@@ -222,7 +222,7 @@ print(json.dumps({"plain": plain["sent"], "arrears": arrears["sent"], "number": 
       expect([k, r[k].length]).toEqual([k, 1]);
       expect([k, r[k][0].to]).toEqual([k, '447700900123@sms.clicksend.com']);
       expect([k, r[k][0].from]).toEqual([k, 'info@agilelets.co.uk']);
-      expect([k, r[k][0].text]).toEqual([k, expect.stringMatching(/Roy, Agile Lets$/)]);
+      expect([k, r[k][0].text]).toEqual([k, expect.stringMatching(/signature\. Agile Lets$/)]);
     }
   });
 });

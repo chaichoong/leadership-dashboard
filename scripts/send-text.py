@@ -5,7 +5,7 @@ WHY THIS EXISTS (Accounts Receivable cut-over build, 3 Oct 2026; Kevin approved 
 A late-rent card carries the email AND the text Kevin approves, as two lines above the email's headers:
 
     TEXT TO: 07700 900123
-    TEXT: Hello Sam, your rent of £900 due 1 Oct has not reached us yet. ... Roy, Agile Lets
+    TEXT: Hello Sam, your rent of £900 due 1 Oct has not reached us yet. ... Agile Lets
 
 This script sends that text, verbatim, from the Agile Lets ClickSend number (+44 7984 393339, the
 number tenants already text: read off ClickSend's own inbound emails of 13 Aug and 1 Oct 2026). It goes

@@ -201,7 +201,7 @@ print(json.dumps({"off": [off["raised"], fc.line(off)], "dry": [dry["planned"], 
     expect(r.r1).toEqual([['RENT DETAILS: Unit 9 – 1 Example Road, reminder 1 to fill in the details form'], ['rec7aHLK1Q8fMLRXH'],
       'RENT CHECK KEY: details:recTENANTFORM0001:2026-10-05:1', ['recTENANCYFORM001'], ['recTENANTFORM0001']]);
     expect(r.r1Desc).toContain('Sam was emailed the tenant details form link on 5 Oct 2026 (it works until 19 Oct 2026)');
-    expect(r.r1Desc).toContain('from info@agilelets.co.uk, signed Roy Lavin, Agile Lets, with the TEXT TO and TEXT lines');
+    expect(r.r1Desc).toContain('from info@agilelets.co.uk, written as "we" and signed Agile Lets alone, with the TEXT TO and TEXT lines');
     expect(r.r1Desc).not.toContain('tenant-link.py');
     expect(r.roy).toEqual([['RENT DETAILS: Unit 9 – 1 Example Road, reach Sam in person: details form not filled in'], ['recROYROW0000001'],
       { email: 'roy@example.test' }]);
