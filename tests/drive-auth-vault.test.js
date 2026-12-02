@@ -593,3 +593,64 @@ print(m.TWINS_WALK_SECONDS)`], { encoding: 'utf8',
     expect(r.reason).toMatch(/^local mount:/);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2 Dec 2026. job-queue's probe answers ok=True on a macOS permission refusal so
+// a JOB is not deferred for ever. drive-auth took that same ok and printed
+// HEALTHY "local vault readable" when nothing had been read. These run the REAL
+// probe (not a stub) against a folder this process cannot read, so a change to
+// the probe's own wording for that path also fails here.
+// ─────────────────────────────────────────────────────────────────────────────
+function realProbeVerdict(vault) {
+  const py = `
+import importlib.util, io, json, contextlib
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VAULT = ${JSON.stringify(vault)}
+m.fetch = lambda: (200, '{}')
+m.classify = lambda sc, b: ('HEALTHY', 'stubbed api')
+m.check_fresh = lambda: ('HEALTHY', 'stubbed freshness')
+m.check_twins = lambda: ('HEALTHY', 'stubbed twins', [])
+m._sleep = lambda s: None
+m.load_state = lambda: {}
+m.save_state = lambda s: None
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = m.run()
+out = json.loads(buf.getvalue())
+out['exit'] = code
+print(json.dumps(out))
+`;
+  return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+}
+
+describe('a permission refusal is not a readable vault', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'drive-auth-perm-'));
+  afterAll(() => {
+    try { chmodSync(join(tmp, 'refused', 'note.md'), 0o644); } catch (_) { /* already gone */ }
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('BACK-TEST: a read macOS refused is NOT healthy, and says why in plain words', () => {
+    const dir = join(tmp, 'refused');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const r = realProbeVerdict(dir);
+    expect(r.vault_verdict).not.toBe('HEALTHY');
+    expect(r.verdict).not.toBe('HEALTHY');
+    expect(r.alert_kevin).toBe(true);
+    expect(r.exit).not.toBe(0);
+    expect(r.vault_reason).toMatch(/macOS refused this process/);
+    expect(r.vault_reason).toMatch(/jobs started the same way cannot read the vault/);
+  });
+
+  it('CONTROL: a real read is still HEALTHY, or the back-test proves nothing', () => {
+    const dir = join(tmp, 'readable');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    const r = realProbeVerdict(dir);
+    expect(r.vault_verdict).toBe('HEALTHY');
+    expect(r.vault_reason).toBe('local vault readable');
+  });
+});

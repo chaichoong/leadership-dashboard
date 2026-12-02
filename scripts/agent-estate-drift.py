@@ -669,6 +669,11 @@ def main(argv=None):
     p.add_argument("--sweep-done", action="store_true",
                    help="the caller's memory sweep has already written today's ruling notes "
                         "(same meaning as %s=1)" % SWEEP_DONE_ENV)
+    # CHECK 4 — IS EVERY MAIN BRAIN PAGE CHECKED? (Kevin, 2 Dec 2026). scripts/brain-pages-check.py.
+    # auto = run it, and raise the Quality Checker's one task, only against the LIVE vault: a run
+    # pointed at another --brain is a fixture estate built for checks 1 to 3. `report` runs it
+    # without raising anything (tests); `off` skips it.
+    p.add_argument("--brain-pages", choices=("auto", "on", "report", "off"), default="auto")
     a = p.parse_args(argv)
     now = None
     if a.now:
@@ -715,14 +720,62 @@ def main(argv=None):
     if binding["code"] == 1:
         code = code or 1
 
+    mode = a.brain_pages
+    if mode == "auto":
+        mode = "on" if os.path.abspath(a.brain) == os.path.abspath(BRAIN) else "off"
+    pages = {"code": 0, "red": 0, "message": ""}
+    if mode != "off":
+        pages = brain_pages_verdict(a.brain, a.agents, a.skills,
+                                    [a.tasks, os.path.join(a.repo, ".claude", "scheduled-tasks")],
+                                    raise_task=(mode == "on"), today=now.date() if now else None)
+        if not a.json and pages["code"]:
+            print(pages["message"])
+        if pages["code"] == 2 and code == 0:
+            print("CANNOT VERIFY: %s" % pages["message"], file=sys.stderr)
+            return 2
+        if pages["code"] == 1:
+            code = code or 1
+
     summary = ("estate drift: %d stale lines, %d rulings behind, %d agents missing the binding "
-               "rules, %d files scanned (%d of them CLAUDE.md and memory)"
+               "rules, %d brain pages red, %d files scanned (%d of them CLAUDE.md and memory)"
                % (len(res["hits"]), len(res["rulings_behind"]), binding["offenders"],
-                  res["files_scanned"], res["memory_files_scanned"]))
+                  pages["red"], res["files_scanned"], res["memory_files_scanned"]))
     # In --json mode stdout is the JSON document and nothing else, or the caller
     # cannot parse a clean run (the first version printed the summary after it).
     print(summary, file=sys.stderr if (code or a.json) else sys.stdout)
     return code
+
+
+def brain_pages_verdict(brain, agents, skills, tasks, raise_task=False, today=None):
+    """Check 4: every main brain page carries a check line under 30 days old.
+
+    Delegated to scripts/brain-pages-check.py, so the daily job and the script run by hand
+    can never disagree. A red page makes this job red; a vault it cannot read is code 2."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brain-pages-check.py")
+    try:
+        spec = importlib.util.spec_from_file_location("brain_pages_check", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        today = today or dt.date.today()
+        code, res = mod.run(brain, agents, skills, tasks, today)
+        if raise_task and code != 2:
+            res["task"] = mod.raise_task(res, today)
+    except Exception as exc:                                    # noqa: BLE001 - any failure here is "cannot verify"
+        return {"code": 2, "red": 0,
+                "message": "the brain page check could not run (%s)" % str(exc)[:200]}
+    if code == 2:
+        return {"code": 2, "red": 0, "message": "brain pages: %s" % res["reason"]}
+    red = sum(1 for r in res["pages"] if r["verdict"] in mod.RED)
+    task = res.get("task") or {}
+    if task.get("ok") is False:
+        code = 1
+    message = mod.report(code, res)
+    if task:
+        message += "\nbrain check task: %s %s" % (task.get("action"), task.get("name", ""))
+        if task.get("ok") is False:
+            message += " (FAILED: %s)" % str(task.get("why") or "")[:200]
+    return {"code": code, "red": red, "message": message}
 
 
 def binding_rules_verdict():

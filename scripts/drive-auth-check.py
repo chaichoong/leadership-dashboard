@@ -236,6 +236,21 @@ def _sleep(seconds):
     time.sleep(seconds)
 
 
+# ── A PERMISSION REFUSAL IS NOT A READ (2 Dec 2026) ─────────────────────────
+#
+# job-queue.py's _drive_probe answers ok=True on PermissionError/EPERM, on
+# purpose: deferring a job on a refusal that never clears would turn a loud
+# daily failure into a job that silently never runs. That is right for jobs.
+# It was wrong here: this check took the same "ok" and printed HEALTHY "local
+# vault readable" when macOS had refused the read, so the one check meant to
+# notice a dead brain said it was fine. The probe's own wording for that path
+# is "cannot probe (...)", and tests/drive-auth-vault.test.js drives the REAL
+# probe against a refused folder, so a change to that wording fails the test.
+def refused_by_macos(reason):
+    """True when the probe's ok came from a permission refusal, not a read."""
+    return str(reason or '').startswith('cannot probe (')
+
+
 def check_vault():
     """Judge the local mount. Returns (verdict, reason, attempts).
 
@@ -253,6 +268,16 @@ def check_vault():
             return (UNKNOWN,
                     f'could not probe the local vault ({type(e).__name__}: {e})',
                     attempt)
+        if ok and refused_by_macos(why):
+            # The probe says "ok" here only so a JOB is not deferred for ever
+            # (job-queue.py _drive_probe). Nothing was read. For a health check
+            # that is a failed read, and waiting will not change it.
+            return (BROKEN,
+                    f'macOS refused this process access to the local vault ({why}). '
+                    f'Nothing was read, so jobs started the same way cannot read the '
+                    f'vault either: feed-brain, compound-brain, publish-brain, '
+                    f'knowledge-os-sort. Re-grant Full Disk Access to the program '
+                    f'that runs the scheduled jobs.', attempt)
         if ok:
             if attempt == 1:
                 return HEALTHY, 'local vault readable', attempt

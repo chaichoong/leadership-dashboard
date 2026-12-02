@@ -568,3 +568,42 @@ print(json.dumps({
     });
   });
 });
+
+// Check 4 (Kevin, 2 Dec 2026): the brain page check runs inside this job, so a red page makes
+// the job's status line not ok. `--brain-pages report` runs it on the fixture without raising
+// the Quality Checker's task (auto runs it only against the live vault).
+describe('agent-estate-drift counts brain page reds (check 4)', () => {
+  const FRESH = '\n\nChecked against live records: 7 Sep 2026.\n';
+  function withPages(overdue) {
+    const e = estate();
+    for (const b of ['founder-profile.md', 'current-priorities.md', 'constraints-and-red-lines.md']) {
+      writeFileSync(join(e.brain, b), '# brain\nclean' + FRESH);
+    }
+    for (let i = 0; i < 8; i++) writeFileSync(join(e.brain, `invented-${i}.md`), '# page' + FRESH);
+    if (overdue) writeFileSync(join(e.brain, 'invented-0.md'), '# page\n\nChecked against live records: 1 Jul 2026.\n');
+    return e;
+  }
+
+  it('CONTROL: a fixture whose pages are all fresh still exits 0', () => {
+    const r = run(withPages(false), ['--brain-pages', 'report']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr + r.stdout).not.toMatch(/OVERDUE/);
+  });
+
+  it('an overdue brain page turns a clean estate red', () => {
+    const r = run(withPages(true), ['--brain-pages', 'report']);
+    expect(r.code, r.stderr).toBe(1);
+    expect(r.stderr).toMatch(/1 brain pages red/);
+  });
+
+  it('a vault too small to judge is CANNOT VERIFY, never green', () => {
+    const r = run(estate(), ['--brain-pages', 'report']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toMatch(/CANNOT VERIFY: brain pages: only \d+ page/);
+  });
+
+  it('auto leaves a fixture brain alone, so checks 1 to 3 are judged on their own', () => {
+    const r = run(estate());
+    expect(r.code, r.stderr).toBe(0);
+  });
+});
