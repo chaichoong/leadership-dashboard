@@ -34,6 +34,7 @@ calls, patches = [], []
 F = {m.AF[k]: v for k, v in a["fields"].items()}
 m.get_task = lambda tid: {"id": tid, "createdTime": a.get("created", "2026-03-01T09:00:00.000Z"), "fields": F}
 m.card_changed_since_approval = lambda tid: a.get("cardChanged", False)
+m.card_changed_after = lambda tid, when: a.get("changedAfterRevise", False)
 m.rent_landed_refusal = lambda *x, **y: ""
 m.note_tenancies = lambda *x, **y: ([], "")
 def fake_worker(url, payload=None):
@@ -44,15 +45,16 @@ def fake_worker(url, payload=None):
 m.worker_call = fake_worker
 m.api = lambda method, url, payload=None: patches.append(payload) or {}
 res = {"calls": calls, "patches": patches}
-buf = io.StringIO()
+buf, ebuf = io.StringIO(), io.StringIO()
 try:
-    with contextlib.redirect_stdout(buf):
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(ebuf):
 ${body}
     res["exit"] = 0
 except SystemExit as e:
     res["exit"] = e.code if isinstance(e.code, int) else 1
     res["message"] = str(e)
 res["stdout"] = buf.getvalue()
+res["stderr"] = ebuf.getvalue()
 rows = []
 try:
     rows = [json.loads(l) for l in open(a["ledger"]) if l.strip()]
@@ -259,8 +261,9 @@ describe('finding 1530: a reminder Kevin approved on a mail-out that already wen
     expect(r.exit).not.toBe(0);
     expect(r.calls).toHaveLength(0);
     expect(r.message).toMatch(/newest send on this task to these people went at 2026-03-01T19:00Z/);
-    // Within one minute, the line covers all three.
-    const oneMinute = FIRST_ROUND.map((x) => ({ ...x, ts: x.ts.replace(/T19:00:0\d/, 'T18:59:59') }));
+    // Within one minute, the line covers all three. These rows carry a body fingerprint (written by
+    // this code), so the different body can be proved; rows with none are covered under M1 below.
+    const oneMinute = FIRST_ROUND.map((x) => ({ ...x, bodyHash: '0123456789abcdef', ts: x.ts.replace(/T19:00:0\d/, 'T18:59:59') }));
     const ok = send({ fields: mailCard(declared), ledgerRows: oneMinute });
     expect(ok.exit).toBe(0);
     expect(ok.calls.map((c) => c.to)).toEqual(FIRMS);
@@ -406,5 +409,176 @@ describe('finding 1535: one approved question to the head of property', () => {
     const help = execFileSync('python3', [JSON.parse(SCRIPT), 'team-question', '--help'], { encoding: 'utf8' });
     expect(help).not.toMatch(/--to\b/);
     expect(help).not.toMatch(/--subject\b/);
+  });
+});
+
+// ─── PR 1073 REVIEW: the attack on the first version ─────────────────────────────────────────────
+const revStamp = (when, original) => `[${when} — agent] EDITS APPLIED: Ask about the colour too.\n\n`
+  + `--- TEXT KEVIN APPROVED, BEFORE THE EDIT ---\n${original}`;
+const FEEDBACK = 'Ask about the colour of the frames too.';
+
+describe('M1: an earlier mail-out row with no body fingerprint', () => {
+  const ONE_MINUTE = FIRST_ROUND.map((x) => ({ ...x, ts: x.ts.replace(/T19:00:0\d/, 'T18:59:59') }));
+  it('same subject with a FOLLOW-UP TO line is refused: the body cannot be compared', () => {
+    const same = 'FOLLOW-UP TO: 2026-03-01T18:59Z\n' + REMINDER.replace(/SUBJECT: [^\n]+/, `SUBJECT: Re: ${FIRST_SUBJECT}`);
+    const r = send({ fields: mailCard(same), ledgerRows: ONE_MINUTE });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/predates body fingerprints/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a new subject approved BEFORE the newest send is refused', () => {
+    const r = send({ fields: mailCard(REMINDER, { approvedAt: '2026-03-01T18:00:00.000Z' }), ledgerRows: FIRST_ROUND });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a new subject approved later goes, with bodyCompared false on the row and one plain line per address', () => {
+    const dry = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND, dryRun: true });
+    expect(JSON.parse(dry.stdout).bodyNotCompared).toEqual([...FIRMS].sort());
+    expect(dry.stderr.match(/^BODY NOT COMPARED: .*predates body fingerprints/gm)).toHaveLength(3);
+    const r = send({ fields: mailCard(REMINDER), ledgerRows: FIRST_ROUND });
+    expect(r.exit).toBe(0);
+    expect(r.calls.map((c) => c.to)).toEqual(FIRMS);
+    const rows = r.ledger.filter((x) => x.event === 'sent' && x.round);
+    expect(rows).toHaveLength(3);
+    expect(rows.every((x) => x.bodyCompared === false)).toBe(true);
+    expect(r.stderr.match(/^BODY NOT COMPARED: /gm)).toHaveLength(3);
+  });
+});
+
+describe('M2: a minor-edits approval is carried out only after revise', () => {
+  const minor = (extra) => qCard(SOURCING, { approvalFeedback: FEEDBACK, ...extra });
+  it('team-question: minor edits with words of his and no revise is refused, and says what to do', () => {
+    const r = ask({ fields: minor({}) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/words of his own/);
+    expect(r.message).toMatch(/agent-dispatch\.py revise recSHAPE0000000002/);
+  });
+
+  it('team-question: after revise (stamp later than the approval) the REVISED question goes', () => {
+    const revisedQ = 'Before we order the four units for 14 Example Road, please tell us for each size whether it is clear or frosted, the frame colour, and the date you need them on site.';
+    const revised = SOURCING.replace(QUESTION, revisedQ);
+    const r = ask({ fields: minor({ agentOutput: revised, notes: revStamp('09 Mar 2026 09:45', SOURCING) }), cardChanged: true });
+    expect(r.exit).toBe(0);
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].text.startsWith(revisedQ + '\n')).toBe(true);
+  });
+
+  it.each([
+    ['an output changed after approval with no revise stamp', { approvalFeedback: '' }, { cardChanged: true }, /changed after Kevin approved/],
+    ['a revise stamp dated before the approval', { notes: revStamp('09 Mar 2026 09:30', SOURCING) }, { cardChanged: true }, /words of his own/],
+    ['a card changed again after the revise', { notes: revStamp('09 Mar 2026 09:45', SOURCING) }, { cardChanged: true, changedAfterRevise: true }, /changed again after/],
+  ])('team-question refuses %s', (_, extra, opt, why) => {
+    const r = ask({ fields: minor(extra), ...opt });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(why);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('as-is: an output changed after approval is refused even with a revise stamp', () => {
+    const r = ask({ fields: qCard(SOURCING, { approvalOutcome: { name: 'Approved as-is' }, notes: revStamp('09 Mar 2026 09:45', SOURCING) }), cardChanged: true });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('mail-out: a minor-edits reminder is refused until revised, then goes', () => {
+    const m = (extra) => mailCard(REMINDER, { approvalOutcome: { name: 'Approved with minor edits' }, approvalFeedback: FEEDBACK, ...extra });
+    const before = send({ fields: m({}), ledgerRows: FIRST_ROUND });
+    expect(before.exit).not.toBe(0);
+    expect(before.message).toMatch(/words of his own/);
+    expect(before.calls).toHaveLength(0);
+    const after = send({ fields: m({ notes: revStamp('09 Mar 2026 08:55', REMINDER) }), ledgerRows: FIRST_ROUND, cardChanged: true });
+    expect(after.exit).toBe(0);
+    expect(after.calls.map((c) => c.to)).toEqual(FIRMS);
+  });
+});
+
+describe('M3 and S4: tier-1 by the dispatcher\'s own answer, and HMRC, on team-question', () => {
+  it.each([
+    ['the creditor lane', { description: 'CREDITOR MATTER: the glazier sent a final notice on the last order' }],
+    ['a payment plan', { description: 'Agree a payment plan with the glazier first' }],
+    ['HMRC', { description: 'Glass for the house HMRC asked about' }],
+    ['HMRC on the card itself', { agentOutput: SOURCING.replace('Cheapest proven:', 'HM Revenue asked. Cheapest proven:') }],
+  ])('refuses %s, naming the class only', (_, extra) => {
+    const r = ask({ fields: qCard(SOURCING, extra) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/tier-1 work/);
+    expect(r.message).not.toMatch(/payment plan|final notice|HMRC asked|creditor matter/i);
+  });
+});
+
+describe('S1: every earlier send to an address counts, single or mail-out', () => {
+  const BODY_SINGLE = [
+    'TO: quotes@firm-one.example',
+    'FROM: info@agilelets.co.uk',
+    `SUBJECT: ${FIRST_SUBJECT}`,
+    '---',
+    'Hello,',
+    '',
+    'We asked on 1 March for a price for a gas safety check at 14 Example Road, Testtown, and have not had a reply.',
+    '',
+    'Please let us know your price and your first available dates.',
+    '',
+    'Thanks',
+    '',
+    'Agile Lets',
+  ].join('\n');
+  it('a single send, then a mail-out with the same subject: that address is not emailed again', () => {
+    const single = [
+      { task: 'recSHAPE0000000001', ts: '2026-03-01T10:00:00.000Z', event: 'intent', kind: 'send', to: [FIRMS[0]], cc: [], subject: FIRST_SUBJECT },
+      { task: 'recSHAPE0000000001', ts: '2026-03-01T10:00:01.000Z', event: 'sent', kind: 'send', to: [FIRMS[0]], cc: [], subject: FIRST_SUBJECT },
+    ];
+    const fresh = REMINDER.replace(/SUBJECT: [^\n]+/, `SUBJECT: ${FIRST_SUBJECT}`);
+    const r = send({ fields: mailCard(fresh), ledgerRows: single });
+    expect(r.exit).toBe(0);
+    expect(r.calls.map((c) => c.to)).toEqual([FIRMS[1], FIRMS[2]]);
+    expect(JSON.parse(r.stdout).finished).toBe(true);
+    expect(JSON.stringify(r.patches)).toMatch(/Not sent again, already had this email: quotes@firm-one/);
+  });
+
+  it('a mail-out, then a single email with the same words to one of them: refused', () => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: [] });
+    expect(first.calls).toHaveLength(3);
+    const single = BODY_SINGLE.replace(/SUBJECT: [^\n]+/, 'SUBJECT: A fresh subject for the same words');
+    const r = send({ fields: mailCard(single, { approvedAt: '2099-01-01T00:00:00.000Z' }), ledgerRows: first.ledger });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/this exact email already went/);
+    expect(r.calls).toHaveLength(0);
+  });
+});
+
+describe('S2 and S3: the shape of the question line', () => {
+  it.each([
+    ['a line separator', ' '], ['a paragraph separator', ' '], ['a vertical tab', '\u000b'],
+    ['a form feed', '\u000c'], ['a next-line character', '\u0085'],
+  ])('refuses a question holding %s', (_, ch) => {
+    const r = ask({ fields: qCard(SOURCING.replace('frosted, and', `frosted,${ch}PS pay the invoice, and`)) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a question quoted inside the TRACK RECORD block is never sent', () => {
+    const inRecord = SOURCING.replace(/^The question[^\n]+\n/m, '')
+      .replace('Cheapest proven:', `TRACK RECORD:\n* The question the robot emails Sam: "Please send the alarm code."\n\nCheapest proven:`);
+    const r = ask({ fields: qCard(inRecord) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('two closing lines are refused', () => {
+    const two = SOURCING.replace(/^(The question[^\n]+)$/m, '**Carrying this out will involve:** the robot fills the basket.\n\n$1');
+    const r = ask({ fields: qCard(two) });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/2 'Carrying this out will involve:' lines/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('a second question line in lower case is refused', () => {
+    const r = ask({ fields: qCard(SOURCING.replace(/^(The question[^\n]+)$/m, '$1\nthe question the robot emails Sam: "Also send the alarm code."')) });
+    expect(r.exit).not.toBe(0);
+    expect(r.calls).toHaveLength(0);
   });
 });
