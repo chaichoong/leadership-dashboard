@@ -66,4 +66,34 @@ describe('finding 1483: gh is found when launchd leaves it off PATH', () => {
     const r = run('/bin/bash', ['-c', `source ${JSON.stringify(S('agent-tools.sh'))} >/dev/null 2>&1; command -v gh`]);
     expect(r.stdout.trim()).toBe(gh);
   });
+
+  it('attack: od_lane.py with no gh says so plainly, never an empty list read as "no PRs merged"', () => {
+    const r = run('/usr/bin/python3', ['-c', `
+import importlib.util, json, sys
+sys.path.insert(0, ${JSON.stringify(path.join(root, 'scripts/content-engine'))})
+spec = importlib.util.spec_from_file_location("od", ${JSON.stringify(S('content-engine/od_lane.py'))})
+od = importlib.util.module_from_spec(spec); spec.loader.exec_module(od)
+try:
+    print(json.dumps({"prs": od.merged_prs()}))
+except od.tool_path.ToolMissing as ex:
+    print(json.dumps({"missing": str(ex)}))
+`]);
+    expect(r.stderr).not.toMatch(/Traceback/);
+    const out = JSON.parse(r.stdout);
+    expect(out.prs).toBeUndefined();
+    expect(out.missing).toMatch(/^gh is not installed where this run can find it/);
+    // tool_path is imported at the top of the file, not inside the function.
+    const src = fs.readFileSync(S('content-engine/od_lane.py'), 'utf8');
+    expect(src.indexOf('import tool_path')).toBeLessThan(src.indexOf('def merged_prs'));
+    expect(src.match(/import tool_path/g)).toHaveLength(1);
+  });
+
+  it('attack: a gh that is there but cannot be run says that, not "not installed"', () => {
+    const gh = withStubGh();
+    fs.chmodSync(gh, 0o644);
+    const r = run('/usr/bin/python3', [S('fixer-merge.py'), 'check', '--pr', '1026']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).not.toMatch(/Traceback/);
+    expect(r.stderr).toMatch(new RegExp(`^ERROR: gh is at ${gh.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} but is not executable by this run`));
+  });
 });

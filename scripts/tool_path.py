@@ -55,7 +55,13 @@ def require(name, path=None):
     hit = find(name, path=path)
     if hit:
         return hit
-    where = ", ".join([os.path.expanduser(c) for c in KNOWN_TOOLS.get(name, ())] or ["(no known locations)"])
+    places = [os.path.expanduser(c) for c in KNOWN_TOOLS.get(name, ())]
+    found = [c for c in places if os.path.isfile(c)]
+    if found:
+        # It is there but cannot be run: say that, not "not installed", or someone reinstalls a tool that is fine.
+        raise ToolMissing(f"{name} is at {found[0]} but is not executable by this run (check its permissions); "
+                          "nothing was run.")
+    where = ", ".join(places or ["(no known locations)"])
     raise ToolMissing(f"{name} is not installed where this run can find it: not on PATH "
                       f"({path if path is not None else os.environ.get('PATH', '')}) and not at {where}. "
                       f"Install it there or add its folder to the job's PATH; nothing was run.")
