@@ -1699,6 +1699,22 @@ async function domText(page, limit) {
   }
 }
 
+// The text of each frame on the page (finding 20261120-agent-dispatch-1386): a council form in an AchieveForms
+// iframe read as the outer page only. A frame on an allowlisted address is read; any other is named, not read.
+async function frameTexts(page, limit) {
+  const out = [];
+  for (const f of page.frames()) {
+    if (f === page.mainFrame()) continue;
+    const url = f.url();
+    if (!/^https?:/i.test(url)) continue;              // about:blank, ads' srcdoc: nothing of the site's own
+    if (!hostAllowed(url)) { out.push({ url, name: f.name(), read: false, why: 'not on the allowlist' }); continue; }
+    try { out.push({ url, name: f.name(), read: true, text: await domText(f, limit) }); } catch (e) {
+      out.push({ url, name: f.name(), read: false, why: String(e.message || e).split('\n')[0].slice(0, 160) });
+    }
+  }
+  return out;
+}
+
 // ONLY A BOX A PERSON CAN SEE IS A DOOR (finding 20261029-agent-dispatch-1124).
 // On 29 Oct 2026, minutes after Kevin signed the robot in, `session --site
 // business.everywhen.co.uk` read signedIn false on the signed-in landing page
@@ -1966,6 +1982,31 @@ async function fillCombobox(page, selector, value, kind) {
   }
 }
 
+// A form held inside an iframe (finding 20261120-agent-dispatch-1386): council forms built on AchieveForms sit in
+// iframe#fillform-frame-1, and a selector on the page never reaches into it, so Kevin was handed the whole form.
+// A step may name "frame" (the selector of the <iframe>): it then acts inside that frame's own page. Only fill,
+// click, select, check and wait may, never with a dialog, and only when the frame's own address is on the
+// allowlist (a frame still loading about:blank is waited for, and one that stays blank belongs to its page). Every
+// check a step makes on the page (the guard, the credential check, a named answer) is made inside the frame.
+const FRAME_STEPS = new Set(['fill', 'click', 'select', 'check', 'wait']);
+async function stepScope(page, s) {
+  if (!s || s.frame === undefined) return page;
+  if (typeof s.frame !== 'string' || !s.frame.trim()) throw new Error('refused: "frame" must be the selector of the iframe the form sits in');
+  if (!FRAME_STEPS.has(s.do) || s.dialog) throw new Error(`refused: a "${s.do}" step cannot name a frame; only fill, click, select, check and wait act inside one`);
+  const box = await page.waitForSelector(s.frame, { state: 'attached', timeout: Math.min(Number(s.timeout) || 20000, 60000) });
+  const frame = box && await box.contentFrame();
+  if (!frame) throw new Error(`${s.frame} is not an iframe with a page in it`);
+  for (let n = 0; n < 40 && frame.url() === 'about:blank'; n++) await page.waitForTimeout(250);
+  const at = frame.url();
+  if (!/^about:(blank|srcdoc)$/.test(at) && !hostAllowed(at)) throw new Error(`refused: the frame ${s.frame} holds ${at.slice(0, 120)}, which is not on the allowlist`);
+  // The frame stands in for the page; the keyboard and mouse are the window's own.
+  return new Proxy(frame, { get(t, k) {
+    if (k === 'keyboard' || k === 'mouse') return page[k];
+    const v = t[k];
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+}
+
 async function runSteps(page, steps, allowSubmit, confirm) {
   const done = [];
   let submitted = false;
@@ -1980,6 +2021,12 @@ async function runSteps(page, steps, allowSubmit, confirm) {
     // other "{{" survives {{today}} into a page (review round 3).
     if ((s.do === 'fill' || s.do === 'select') && [s.value, s.label].some(v => String(fillTokens(v === undefined ? '' : v)).includes('{{'))) {
       throw new Error(`refused: ${s.selector} would be given a {{fact:...}} or other {{...}} token as it stands; a fact is read before the window opens, never typed`);
+    }
+    if (s.frame !== undefined) {
+      const inner = await stepScope(page, s);
+      const r = await runSteps(inner, [Object.assign({}, s, { frame: undefined })], allowSubmit, confirm);
+      done.push(...r.done.map(d => Object.assign(d, { frame: s.frame })));
+      continue;
     }
     switch (s.do) {
       case 'goto':
@@ -2402,6 +2449,9 @@ function assertHandoverPlan(plan, now = new Date()) {
   plan.steps.forEach((s, i) => {
     const d = s && s.do;
     if (!HANDOVER_STEPS.has(d)) die(`step ${i + 1} is "${d}". A handover plan never submits, pays or uploads: the last click is Kevin's.`);
+    if (s.frame !== undefined && (typeof s.frame !== 'string' || !s.frame.trim() || !FRAME_STEPS.has(d) || s.dialog)) {
+      die(`step ${i + 1} names a frame: "frame" is the selector of an iframe, and only fill, click, select, check and wait act inside one.`);
+    }
     if (d === 'press' && !HANDOVER_KEYS.has(String(s.key || ''))) {
       die(`step ${i + 1} presses "${s.key}". A handover presses only Tab and Space: Enter can submit a form, and an arrow key picks a radio answer.`);
     }
@@ -2457,6 +2507,7 @@ async function nextIsHard(page, n) {
   if (n.do === 'kevin') return HARD_ACTION_RE.test(String(n.say || '').replace(/\b(?:sign|log)[ -]?(?:in|on)\b/gi, ' '));
   if (!['click', 'press', 'check'].includes(n.do)) return false;
   if (HARD_ACTION_RE.test(String(n.selector || ''))) return true;
+  if (!page) return false;                 // its frame is not up yet: guarded in its own right when it is reached
   const loc = page.locator(n.selector).first();
   // A selector this page cannot even parse, or a control not on it: not "on the same page". The next
   // step is guarded in its own right when the robot reaches it.
@@ -2605,7 +2656,7 @@ async function assertNotFinalAction(page, s, ctx = {}) {
     if (seen.tick) throw declaration();
     throw new Error(`refused: "${seen.words.trim().slice(0, 60)}" looks like the final action, which is Kevin's`);
   }
-  if (await nextIsHard(page, ctx.next)) {
+  if (await nextIsHard(ctx.nextPage === undefined ? page : ctx.nextPage, ctx.next)) {
     throw new Error(`refused: "${seen.words.trim().slice(0, 60)}" is the last step before a submit, pay or send on this page, which is Kevin's`);
   }
 }
@@ -2704,7 +2755,12 @@ async function runHandover(page, plan, opts = {}) {
         await turnBanner(page, FILLING);
         continue;
       }
-      if (['click', 'press', 'check', 'select', 'fill'].includes(s.do)) await assertNotFinalAction(page, s, { next: plan.steps[i + 1], answers: plan.answers });
+      if (['click', 'press', 'check', 'select', 'fill'].includes(s.do)) {
+        // In the step's own frame, and the step after it read in ITS frame (a blank when that frame is not up yet).
+        const next = plan.steps[i + 1];
+        const nextPage = next && next.frame !== undefined ? await stepScope(page, Object.assign({}, next, { timeout: 2000 })).catch(() => null) : page;
+        await assertNotFinalAction(await stepScope(page, s), s, { next, answers: plan.answers, nextPage });
+      }
       if (s.do === 'goto') assertNotFinalUrl(s.url);
       const r = await runSteps(page, [s], false, null);
       done.push(...r.done);
@@ -4960,7 +5016,9 @@ async function main() {
       // --max-text lets a caller ask for more when the page is that heavy.
       await settleBotCheck(page);
       const maxText = Math.min(Number(arg(rest, 'max-text', '20000')) || 20000, 400000);
-      const text = await domText(page, maxText);
+      // Each allowlisted frame's text follows the page's, under its address, so a form in an iframe is read too.
+      const frames = await frameTexts(page, maxText);
+      const text = (await domText(page, maxText)) + frames.filter(f => f.read && f.text).map(f => `\n\n[frame ${f.url}]\n${f.text}`).join('');
       const png = await shoot(page, shot);
       // Where the page ENDED UP and whether it is asking for a password: the
       // two facts the session keep-alive needs to tell "signed in" from "the
@@ -4970,7 +5028,8 @@ async function main() {
       const needle = arg(rest, 'links');
       const links = needle ? pickLinks(await page.$$eval('a[href]', as => as.map(a => ({ href: a.href, text: a.textContent || '' }))), needle) : undefined;
       const title = await page.title();
-      return { title, url: page.url(), passwordFields, botCheck: isBotCheck(text, title), text, screenshot: png, links };
+      return { title, url: page.url(), passwordFields, botCheck: isBotCheck(text, title), text, screenshot: png, links,
+        frames: frames.map(({ url: at, name, read, why }) => Object.assign({ url: at, name, read }, why ? { why } : {})) };
     });
     // A read that lands on the sign-in page of a site the robot can sign itself back in to is taken again.
     const res = await withSelfRefresh(selfRefreshEntry(url), path.join(PROFILE_ROOT, profile || 'default'), readOnce, plainRefresh,
@@ -5412,7 +5471,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
+module.exports = { frameTexts, stepScope, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
                    recordLoginSite, signinTargets, signinOwner, signinDomain, readSitesFile, retiredSite, retiredRefusal, retiredSites, withRetiredRules, retiredResolverRules,
                    assertUploadable, assertConfirmable, UPLOAD_DIR, UPLOAD_EXTENSIONS, DOWNLOAD_DIR, persistSessionCookies,
                    signinHoldActive, takeSigninHold, releaseSigninHold, waitForSigninHold, HOLD_MAX_MS, isBotCheck,
