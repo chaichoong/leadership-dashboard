@@ -217,7 +217,7 @@ print(json.dumps(F.first_time(F.events_from_fields(f), START, END)))`);
 });
 
 describe('the panel line shows the first-time figure and keeps the final verdict beside it', () => {
-  it('answer, number and colour: colour still on the final verdict until Kevin decides', () => {
+  it('answer, number and colour: the colour is judged on the first-time figure (Kevin, 2 Dec 2026)', () => {
     const out = py(`
 A = load("ath", "ai_team_health.py")
 l = A.judge_firsttime({"asIs": 93, "minor": 2, "changes": 3, "rejected": 2, "total": 100,
@@ -225,14 +225,40 @@ l = A.judge_firsttime({"asIs": 93, "minor": 2, "changes": 3, "rejected": 2, "tot
 print(json.dumps(l))`);
     expect(out.answer).toBe('72% approved first time (final verdict approved 93%)');
     expect(out.number).toBe(72);
-    expect(out.colour).toBe('green');                     // judged on 93%, the figure the light reads today
+    expect(out.colour).toBe('amber');                     // judged on 72%, not on the 93% beside it
+    expect(out.short).toBe('72% approved first time');
     expect(out.historyKey).toBe('firsttimeFirst');        // never trended against the old figure's days
     expect(out.extra).toContainEqual(['Final verdict approved as-is (the old figure, not the score above)', '93% (93 of 100)']);
+    expect(out.extra).toContainEqual(['The colour is judged on', 'your first verdict (Kevin, 2 Dec 2026)']);
     expect(out.extra.map(e => e[0])).not.toContain('Approved first, then sent back later');   // the fields cannot see it
     expect(out.extra.map(e => e[0])).toContain('What the fields cannot see');
   });
 
-  it('a fault in the first-time figure keeps the old colour and figure, says so, and logs it', () => {
+  it('the colour bands sit on the first-time figure: 85 green, 70 amber, under 70 red, whatever the final verdict says', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+def j(first_time, as_is=95):
+    return A.judge_firsttime({"asIs": as_is, "total": 100, "first": {"cards": 100, "firstTime": first_time}})["colour"]
+print(json.dumps([j(85), j(84), j(70), j(69), j(90, as_is=50)]))`);
+    expect(out).toEqual(['green', 'amber', 'amber', 'red', 'green']);
+  });
+
+  it('no card with a first verdict in the window: the colour falls back to the final verdict and the line says so', () => {
+    const out = py(`
+A = load("ath", "ai_team_health.py")
+l = A.judge_firsttime({"asIs": 60, "total": 100, "first": {"cards": 0, "firstTime": 0}})
+m = A.judge_firsttime({"asIs": 0, "total": 0, "first": {"cards": 10, "firstTime": 9}})
+n = A.judge_firsttime({"asIs": 0, "total": 0, "first": {"cards": 0, "firstTime": 0}})
+print(json.dumps([l, m, n]))`);
+    expect(out[0].colour).toBe('red');
+    expect(out[0].number).toBeNull();
+    expect(out[0].extra).toContainEqual(['The colour is judged on', 'the final verdict today, because no card had its first verdict in the last 14 days']);
+    expect(out[1].colour).toBe('green');                  // first verdicts but no final verdict yet: still judged
+    expect(out[1].answer).toBe('90% approved first time (no final verdict in the last 14 days)');
+    expect(out[2].colour).toBe('grey');
+  });
+
+  it('a fault in the first-time figure falls back to the old colour and figure, says so, and logs it', () => {
     const out = execFileSync('/usr/bin/python3', ['-c', `
 import importlib.util, json, os, sys
 from datetime import datetime, timezone
@@ -253,6 +279,7 @@ print(json.dumps({"f": f, "l": A.judge_firsttime(f)}))`], { encoding: 'utf8', st
     expect(r.l.historyKey).toBeUndefined();                // the old figure goes under the old figure's key
     expect(r.l.answer).toBe('Final verdict approved 100% (the first-time figure could not be read)');
     expect(r.l.extra).toContainEqual(['First-time figure could not be read', 'tally broke']);
+    expect(r.l.extra).toContainEqual(['The colour is judged on', 'the final verdict today, because the first-time figure could not be read']);
   });
 
   it('the stderr line names the fault', () => {
