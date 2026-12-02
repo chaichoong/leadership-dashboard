@@ -1699,6 +1699,27 @@ async function domText(page, limit) {
   }
 }
 
+// The text of each frame on the page (finding 20261120-agent-dispatch-1386): a council form in an AchieveForms
+// iframe read as the outer page only. A frame on an allowlisted address is read; any other is named, not read.
+async function frameTexts(page, limit) {
+  const out = [];
+  for (const f of page.frames()) {
+    if (f === page.mainFrame()) continue;
+    const url = f.url();
+    if (!/^https?:/i.test(url)) continue;              // about:blank, ads' srcdoc: nothing of the site's own
+    if (!hostAllowed(url)) { out.push({ url, name: f.name(), read: false, why: 'not on the allowlist' }); continue; }
+    try {
+      const text = await domText(f, limit);
+      // Read again after: a frame that moved while it was read gives no text (attack on PR 1069).
+      if (f.isDetached() || f.url() !== url) { out.push({ url, name: f.name(), read: false, why: 'the frame moved while it was read' }); continue; }
+      out.push({ url, name: f.name(), read: true, text });
+    } catch (e) {
+      out.push({ url, name: f.name(), read: false, why: String(e.message || e).split('\n')[0].slice(0, 160) });
+    }
+  }
+  return out;
+}
+
 // ONLY A BOX A PERSON CAN SEE IS A DOOR (finding 20261029-agent-dispatch-1124).
 // On 29 Oct 2026, minutes after Kevin signed the robot in, `session --site
 // business.everywhen.co.uk` read signedIn false on the signed-in landing page
@@ -1966,6 +1987,154 @@ async function fillCombobox(page, selector, value, kind) {
   }
 }
 
+// A form held inside an iframe (finding 20261120-agent-dispatch-1386): council forms built on AchieveForms sit in
+// iframe#fillform-frame-1, and a selector on the page never reaches into it, so Kevin was handed the whole form.
+// A step may name "frame" (the selector of ONE <iframe> in the top page): it then acts inside that frame. Only
+// fill, click, select, check and wait may, never with a dialog.
+// THE FRAME MUST NOT MOVE (attack on PR 1069, 2 Dec 2026). Playwright keeps one frame object across a navigation,
+// so a click that waited for its target followed the frame to another site and clicked there. So: the frame's own
+// address must be an allowlisted web page (never about:blank, data: or a frame inside a frame); the target is
+// resolved as an element handle, the address is checked again AFTER that, the guard and the credential check read
+// that same handle, and the step acts through it (a handle dies with its page, so the step fails, never follows).
+// While the step runs, any frame navigation to a host off the list is aborted and fails the step.
+const FRAME_STEPS = new Set(['fill', 'click', 'select', 'check', 'wait']);
+// Every key a plan step is read by. A key that differs from one of these only by case is refused, never dropped.
+const STEP_KEYS = ['do', 'selector', 'value', 'label', 'labelIs', 'frame', 'url', 'typed', 'timeout', 'for', 'gone', 'ms', 'state',
+  'dialog', 'dialogText', 'dialogWaitMs', 'key', 'say', 'untilUrl', 'untilSelector', 'untilText', 'minutes', 'goto', 'input', 'files', 'file'];
+const ENTER_FRAME_RE = /enter-frame|internal:control/i;
+function frameShapeProblem(s) {
+  if (typeof s.frame !== 'string' || !s.frame.trim()) return '"frame" must be the selector of the iframe the form sits in';
+  if (!FRAME_STEPS.has(s.do) || s.dialog) return `a "${s.do}" step cannot name a frame; only fill, click, select, check and wait act inside one`;
+  if ([s.frame, s.selector, s.for, s.gone].some(x => ENTER_FRAME_RE.test(String(x || '')))) return 'a selector may not reach into a frame by itself: name the frame in "frame"';
+  return '';
+}
+function assertFrameAllowed(s, frame, strayed) {
+  if (strayed && strayed.length) throw new Error(`refused: the frame ${s.frame} tried to move to ${strayed[0].slice(0, 120)}, which is not on the allowlist, so the step was not counted done`);
+  const at = frame.isDetached() ? '(gone)' : frame.url();
+  if (!/^https?:/i.test(at) || !hostAllowed(at)) throw new Error(`refused: the frame ${s.frame} holds ${at.slice(0, 120)}, which is not an allowlisted web page`);
+}
+// The one iframe the step names, in the top page, on an allowlisted address. `quick` is for reading the step after.
+async function frameFor(page, s, timeout) {
+  const why = frameShapeProblem(s);
+  if (why) throw new Error('refused: ' + why);
+  const boxes = page.locator(s.frame);
+  await boxes.first().waitFor({ state: 'attached', timeout });
+  const n = await boxes.count();
+  if (n !== 1) throw new Error(`refused: "${s.frame}" matches ${n} frames, and a frame step names exactly one`);
+  const box = await boxes.first().elementHandle({ timeout });
+  const frame = box && await box.contentFrame();
+  if (!frame) throw new Error(`${s.frame} is not an iframe with a page in it`);
+  if (frame.parentFrame() !== page.mainFrame()) throw new Error(`refused: ${s.frame} is a frame inside a frame, which the robot never enters`);
+  const until = Date.now() + timeout;
+  while (!/^https?:/i.test(frame.url()) && !frame.isDetached() && Date.now() < until) await page.waitForTimeout(250);
+  assertFrameAllowed(s, frame);
+  return frame;
+}
+// The guard, the credential check and the box readers take a page; inside a frame they get this, which answers for
+// the step's own selector with the resolved handle only.
+function handleScope(frame, handle, selector) {
+  const one = { first: () => one, count: async () => 1, evaluate: (fn, arg) => handle.evaluate(fn, arg) };
+  return {
+    url: () => frame.url(),
+    locator: sel => (sel === selector ? one : frame.locator(sel)),
+    $eval: (sel, fn, arg) => (sel === selector ? handle.evaluate(fn, arg) : frame.$eval(sel, fn, arg)),
+  };
+}
+async function runFrameStep(page, s, opts = {}) {
+  const timeout = Math.min(Number(s.timeout) || 20000, 60000);
+  const adobe = await adobeSignRefusal(page, s);
+  if (adobe) throw new Error('refused: ' + adobe);
+  if ((s.do === 'fill' || s.do === 'select') && [s.value, s.label].some(v => String(fillTokens(v === undefined ? '' : v)).includes('{{'))) {
+    throw new Error(`refused: ${s.selector} would be given a {{...}} token as it stands; a fact is read before the window opens, never typed`);
+  }
+  const frame = await frameFor(page, s, timeout);
+  const strayed = [];
+  const inside = f => { for (let x = f; x; x = x.parentFrame()) if (x === frame) return true; return false; };
+  const watch = f => { const u = f.url(); if (inside(f) && !/^about:blank$/.test(u) && !(/^https?:/i.test(u) && hostAllowed(u))) strayed.push(u); };
+  const block = route => {
+    const r = route.request();
+    let nav = false, sub = false;
+    try { nav = r.isNavigationRequest(); sub = nav && r.frame() !== page.mainFrame(); } catch { /* no frame: not a navigation */ }
+    if (sub && !hostAllowed(r.url())) { strayed.push(r.url()); return route.abort('blockedbyclient'); }
+    return route.fallback();
+  };
+  page.on('framenavigated', watch);
+  await page.route('**/*', block);
+  try {
+    if (s.do === 'wait') {
+      if (s.for) await frame.waitForSelector(s.for, { state: s.state === 'attached' ? 'attached' : 'visible', timeout: Math.min(Number(s.ms) || 20000, 600000) });
+      else if (s.gone) await frame.waitForSelector(s.gone, { state: 'hidden', timeout: Math.min(Number(s.ms) || 20000, 600000) });
+      else await page.waitForTimeout(Math.min(Number(s.ms) || 3000, 60000));
+      assertFrameAllowed(s, frame, strayed);
+      return { do: s.do, executed: true, frame: s.frame };
+    }
+    const handle = await frame.waitForSelector(s.selector, { state: 'attached', timeout });
+    assertFrameAllowed(s, frame, strayed);
+    const scope = handleScope(frame, handle, s.selector);
+    if (opts.guard) await assertNotFinalAction(scope, s, opts.guard);
+    if (s.do === 'fill') {
+      const v = String(fillTokens(s.value));
+      await assertNotCredential(scope, s.selector, v);
+      if (await comboboxKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a dropdown typed into, which the robot does not fill inside a frame`);
+      const iso = await isoForDateBox(scope, s.selector, v);
+      assertFrameAllowed(s, frame, strayed);
+      if (s.typed && !iso) { await handle.fill('', { timeout }); await handle.type(v, { delay: 40, timeout }); } else await handle.fill(iso || v, { timeout });
+      if (iso) {
+        const got = await handle.inputValue();
+        if (got !== iso) throw new Error(`the date box ${s.selector} did not hold ${iso} after it was filled (it holds "${String(got).slice(0, 40)}")`);
+      }
+    } else if (s.do === 'select') {
+      const opts2 = await handle.evaluate(el => el.tagName === 'SELECT'
+        ? Array.from(el.options).map(o => ({ value: o.value, label: (o.label || o.textContent || '').replace(/\s+/g, ' ').trim() })) : null);
+      if (!opts2) throw new Error(`select: ${s.selector} is not a <select> but a styled dropdown. Click it open, then click the option by its text.`);
+      const pick = pickOption(opts2, String(s.label !== undefined ? s.label : s.value));
+      if (!pick.option) throw new Error(`select: ${pick.why} Options: ${opts2.map(o => `"${o.label}" [${o.value}]`).join(' | ')}`);
+      assertFrameAllowed(s, frame, strayed);
+      await handle.selectOption({ value: pick.option.value }, { timeout });
+    } else if (s.do === 'check') {
+      await assertLabelIs(handle, s);
+      assertFrameAllowed(s, frame, strayed);
+      await handle.check({ timeout });
+    } else {
+      assertFrameAllowed(s, frame, strayed);
+      await handle.click({ timeout });
+    }
+    assertFrameAllowed(s, frame, strayed);
+    return { do: s.do, executed: true, selector: s.selector, frame: s.frame };
+  } catch (e) {
+    // A step that failed because its frame tried to leave says so, rather than "not attached" or a timeout.
+    if (strayed.length) assertFrameAllowed(s, frame, strayed);
+    throw e;
+  } finally {
+    page.off('framenavigated', watch);
+    await page.unroute('**/*', block).catch(() => { /* the page is gone: nothing left to unroute */ });
+  }
+}
+
+// "labelIs" (2 Dec 2026, findings 20261103-agent-dispatch-1176 and 20261118-agent-dispatch-1360): a radio picked by
+// its id is ticked only when it has exactly ONE label a person can see and that label reads exactly these words (a
+// hidden second label is no answer: attack on PR 1069), and any aria name it carries reads the same.
+async function assertLabelIs(target, s) {
+  if (s.labelIs === undefined) return;
+  const want = typeof s.labelIs === 'string' ? s.labelIs.replace(/\s+/g, ' ').trim() : '';
+  if (!want) throw new Error(`refused: ${s.selector} has an empty "labelIs"`);
+  const seen = await target.evaluate(el => {
+    const norm = t => String(t || '').replace(/\s+/g, ' ').trim();
+    const shown = n => {
+      if (!n.getClientRects().length) return false;
+      const st = window.getComputedStyle(n);
+      return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) !== 0;
+    };
+    const labels = Array.from(el.labels || []).filter(shown).map(l => norm(l.innerText || l.textContent));
+    const by = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(id => norm((document.getElementById(id) || {}).textContent)).join(' ');
+    return { labels, aria: [norm(el.getAttribute('aria-label')), by].filter(Boolean) };
+  }, null, { timeout: 20000 });
+  if (seen.labels.length !== 1 || seen.labels[0] !== want || seen.aria.some(a => a !== want)) {
+    throw new Error(`refused: ${s.selector} is labelled "${seen.labels.concat(seen.aria).join(' / ').slice(0, 80)}", not "${want}" alone, so it was not ticked`);
+  }
+}
+
 async function runSteps(page, steps, allowSubmit, confirm) {
   const done = [];
   let submitted = false;
@@ -1980,6 +2149,11 @@ async function runSteps(page, steps, allowSubmit, confirm) {
     // other "{{" survives {{today}} into a page (review round 3).
     if ((s.do === 'fill' || s.do === 'select') && [s.value, s.label].some(v => String(fillTokens(v === undefined ? '' : v)).includes('{{'))) {
       throw new Error(`refused: ${s.selector} would be given a {{fact:...}} or other {{...}} token as it stands; a fact is read before the window opens, never typed`);
+    }
+    if (s.labelIs !== undefined && s.do !== 'check') throw new Error(`refused: "labelIs" belongs on a check step, not a "${s.do}" step`);
+    if (s.frame !== undefined) {
+      done.push(await runFrameStep(page, s));
+      continue;
     }
     switch (s.do) {
       case 'goto':
@@ -2029,6 +2203,7 @@ async function runSteps(page, steps, allowSubmit, confirm) {
         break;
       }
       case 'check':
+        await assertLabelIs(page.locator(s.selector).first(), s);
         await page.check(s.selector, { timeout: 20000 });
         break;
       case 'wait':
@@ -2319,8 +2494,45 @@ function stuckBanner(stuck, why) {
     + `yours: finish by hand, or close this window. At the end: ${why}.`;
 }
 
+// "Replace a key" (finding 20261118-agent-dispatch-1352): on 18 Nov a plan sent Kevin to paste an eBay key into
+// + Replace a key when the private key register had no row for it, so the app could not take it. A plan that sends
+// him there now names the key in "key", and that name must be on the register (`key-register.py names`, names
+// only, never a value), or the plan is refused at its dry run and again before the window opens.
+// Tied to the Robot sign-in app, never to the bare words (attack on PR 1069): "replace a key for the front door" is
+// a house key. It fires on a text that names the app (or writes its key box as a name: "+ Replace a key",
+// "replace-a-key") AND speaks of replacing or pasting a key, in any wording ("Replace the key", "Replace an API
+// key", "Paste the new key into the robot sign-in app"). "key safe" and "keyboard" are not a key.
+const ROBOT_APP_RE = /robot(?:'s)?[\s-]*sign[\s-]*in|\+\s*replace[\s-]+a[\s-]+key|replace-a-key/i;
+const KEY_ACT_RE = /\b(?:replac|past|swap|renew|updat)\w*\b/i;
+const A_KEY_RE = /\bkeys?\b(?![\s-]*(?:safe|ring|fob)\b)/i;
+function sendsToReplaceKey(text) {
+  const t = String(text || '');
+  return ROBOT_APP_RE.test(t) && KEY_ACT_RE.test(t) && A_KEY_RE.test(t);
+}
+function registeredKeyNames() {
+  let out;
+  try {
+    out = execFileSync('python3', [process.env.KEY_REGISTER_SCRIPT || path.join(REPO, 'scripts', 'key-register.py'), 'names'],
+      { encoding: 'utf8', timeout: 30000 });
+  } catch (e) {
+    die(`could not read the key register's names, so a plan that sends Kevin to Replace a key was not checked: ${String(e.stderr || e.message || e).trim().slice(0, 200)}`);
+  }
+  return new Set(String(out).split('\n').map(l => l.split('\t')[0].trim()).filter(Boolean));
+}
+
 function assertHandoverPlan(plan, now = new Date()) {
   if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) die('the plan has no steps');
+  // Each text on its own, so a house key in one step and the app in another never add up to a key paste.
+  const toReplace = [plan.why, plan.label, ...plan.steps.map(s => s && s.say)].some(sendsToReplaceKey);
+  if (toReplace) {
+    if (typeof plan.key !== 'string' || !plan.key.trim()) {
+      die('this plan sends Kevin to "Replace a key" but does not name the key: add "key": "<its name in `python3 scripts/key-register.py names`>"');
+    }
+    if (!registeredKeyNames().has(plan.key.trim())) {
+      die(`this plan sends Kevin to "Replace a key" for "${plan.key.trim()}", which the key register does not list, so the app cannot take it. `
+        + 'The register must list the key before he is sent there.');
+    }
+  }
   if (!String(plan.why || '').trim()) die('the plan needs "why": what Kevin does when it is his turn (for example "tick the declarations and pay")');
   const whyAsks = kevinRobotWork(plan.why);
   if (whyAsks) die(`the plan's "why" asks Kevin to "${whyAsks}". ${ROBOT_WORK_HELP}`);
@@ -2365,6 +2577,18 @@ function assertHandoverPlan(plan, now = new Date()) {
   plan.steps.forEach((s, i) => {
     const d = s && s.do;
     if (!HANDOVER_STEPS.has(d)) die(`step ${i + 1} is "${d}". A handover plan never submits, pays or uploads: the last click is Kevin's.`);
+    if (s.frame !== undefined && frameShapeProblem(s)) die(`step ${i + 1} names a frame: ${frameShapeProblem(s)}.`);
+    if ([s.selector, s.for, s.gone, s.untilSelector].some(x => ENTER_FRAME_RE.test(String(x || '')))) {
+      die(`step ${i + 1}: a selector may not reach into a frame by itself; name the frame in "frame".`);
+    }
+    // "labelIs" only means something on a check step, and a misspelt key would be dropped without a word (attack on PR 1069).
+    if (s.labelIs !== undefined && (d !== 'check' || typeof s.labelIs !== 'string' || !s.labelIs.trim())) {
+      die(`step ${i + 1}: "labelIs" is the exact words of the label, on a check step only.`);
+    }
+    for (const k of Object.keys(s || {})) {
+      const known = STEP_KEYS.find(x => x.toLowerCase() === k.toLowerCase());
+      if (known && known !== k) die(`step ${i + 1} has "${k}": the robot reads "${known}", so "${k}" would be ignored.`);
+    }
     if (d === 'press' && !HANDOVER_KEYS.has(String(s.key || ''))) {
       die(`step ${i + 1} presses "${s.key}". A handover presses only Tab and Space: Enter can submit a form, and an arrow key picks a radio answer.`);
     }
@@ -2420,6 +2644,7 @@ async function nextIsHard(page, n) {
   if (n.do === 'kevin') return HARD_ACTION_RE.test(String(n.say || '').replace(/\b(?:sign|log)[ -]?(?:in|on)\b/gi, ' '));
   if (!['click', 'press', 'check'].includes(n.do)) return false;
   if (HARD_ACTION_RE.test(String(n.selector || ''))) return true;
+  if (!page) return false;                 // its frame is not up yet: guarded in its own right when it is reached
   const loc = page.locator(n.selector).first();
   // A selector this page cannot even parse, or a control not on it: not "on the same page". The next
   // step is guarded in its own right when the robot reaches it.
@@ -2568,7 +2793,7 @@ async function assertNotFinalAction(page, s, ctx = {}) {
     if (seen.tick) throw declaration();
     throw new Error(`refused: "${seen.words.trim().slice(0, 60)}" looks like the final action, which is Kevin's`);
   }
-  if (await nextIsHard(page, ctx.next)) {
+  if (await nextIsHard(ctx.nextPage === undefined ? page : ctx.nextPage, ctx.next)) {
     throw new Error(`refused: "${seen.words.trim().slice(0, 60)}" is the last step before a submit, pay or send on this page, which is Kevin's`);
   }
 }
@@ -2667,10 +2892,19 @@ async function runHandover(page, plan, opts = {}) {
         await turnBanner(page, FILLING);
         continue;
       }
-      if (['click', 'press', 'check', 'select', 'fill'].includes(s.do)) await assertNotFinalAction(page, s, { next: plan.steps[i + 1], answers: plan.answers });
-      if (s.do === 'goto') assertNotFinalUrl(s.url);
-      const r = await runSteps(page, [s], false, null);
-      done.push(...r.done);
+      // The step after this one is read in ITS frame (none yet: it is guarded in its own right when reached).
+      const next = plan.steps[i + 1];
+      const nextPage = next && next.frame !== undefined ? await frameFor(page, next, 2000).catch(() => null) : page;
+      const guard = { next, answers: plan.answers, nextPage };
+      if (s.frame !== undefined) {
+        // Inside a frame the guard reads the very element the step then acts on (runFrameStep).
+        done.push(await runFrameStep(page, s, { guard: ['click', 'check', 'select', 'fill'].includes(s.do) ? guard : null }));
+      } else {
+        if (['click', 'press', 'check', 'select', 'fill'].includes(s.do)) await assertNotFinalAction(page, s, guard);
+        if (s.do === 'goto') assertNotFinalUrl(s.url);
+        const r = await runSteps(page, [s], false, null);
+        done.push(...r.done);
+      }
       if (['fill', 'select', 'check'].includes(s.do)) pageFills.add(s.selector); else pageFills = new Set();
       if (opts.onTick) opts.onTick();
       if (!opts.quiet) await turnBanner(page, FILLING);   // a new page drops the bar: put it back (not in a dry run's screenshot)
@@ -4679,6 +4913,18 @@ async function main() {
   const [, , cmd, ...rest] = process.argv;
   const profile = arg(rest, 'profile', 'default');
 
+  // A Your turn whose window never opened (finding 20261118-agent-dispatch-1352). The Robot sign-in app showed
+  // "could not open" in an alert and logged nothing, so on 18 Nov the cause could not be found. It now writes
+  // what Kevin saw and the handover's exit code here, as a handover-failed line in the robot browser log.
+  if (cmd === 'handover-failed') {
+    const task = arg(rest, 'task');
+    if (!/^rec[A-Za-z0-9]{14}$/.test(task || '')) die(`--task must be an Airtable record id, got "${task}"`);
+    const code = Number(arg(rest, 'code'));
+    const message = String(arg(rest, 'message', '')).slice(0, 800);
+    if (!ledger({ cmd: 'handover-failed', task, exitCode: Number.isFinite(code) ? code : null, message })) process.exitCode = 1;
+    return;
+  }
+
   if (cmd === 'sites') {
     // --retired: the hosts Kevin took off the robot, each with why and the route instead.
     if (rest.includes('--retired')) { console.log(JSON.stringify(retiredSites(), null, 2)); return; }
@@ -4911,7 +5157,9 @@ async function main() {
       // --max-text lets a caller ask for more when the page is that heavy.
       await settleBotCheck(page);
       const maxText = Math.min(Number(arg(rest, 'max-text', '20000')) || 20000, 400000);
-      const text = await domText(page, maxText);
+      // Each allowlisted frame's text follows the page's, under its address, so a form in an iframe is read too.
+      const frames = await frameTexts(page, maxText);
+      const text = (await domText(page, maxText)) + frames.filter(f => f.read && f.text).map(f => `\n\n[frame ${f.url}]\n${f.text}`).join('');
       const png = await shoot(page, shot);
       // Where the page ENDED UP and whether it is asking for a password: the
       // two facts the session keep-alive needs to tell "signed in" from "the
@@ -4921,7 +5169,8 @@ async function main() {
       const needle = arg(rest, 'links');
       const links = needle ? pickLinks(await page.$$eval('a[href]', as => as.map(a => ({ href: a.href, text: a.textContent || '' }))), needle) : undefined;
       const title = await page.title();
-      return { title, url: page.url(), passwordFields, botCheck: isBotCheck(text, title), text, screenshot: png, links };
+      return { title, url: page.url(), passwordFields, botCheck: isBotCheck(text, title), text, screenshot: png, links,
+        frames: frames.map(({ url: at, name, read, why }) => Object.assign({ url: at, name, read }, why ? { why } : {})) };
     });
     // A read that lands on the sign-in page of a site the robot can sign itself back in to is taken again.
     const res = await withSelfRefresh(selfRefreshEntry(url), path.join(PROFILE_ROOT, profile || 'default'), readOnce, plainRefresh,
@@ -5363,7 +5612,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
+module.exports = { sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
                    recordLoginSite, signinTargets, signinOwner, signinDomain, readSitesFile, retiredSite, retiredRefusal, retiredSites, withRetiredRules, retiredResolverRules,
                    assertUploadable, assertConfirmable, UPLOAD_DIR, UPLOAD_EXTENSIONS, DOWNLOAD_DIR, persistSessionCookies,
                    signinHoldActive, takeSigninHold, releaseSigninHold, waitForSigninHold, HOLD_MAX_MS, isBotCheck,

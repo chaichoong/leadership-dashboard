@@ -431,7 +431,20 @@
   "readyWaitMinutes": 15,
   "retryWhenDeferred": false,
   "retryWhenDeferredNote": "Deliberately OFF, not forgotten. daily-ops is cooperative and unqueued, so it holds no lock the retry sweep could see: kickstarting it while a session is already mid-run would deliver a second run of a routine that writes code and posts to Slack. daily-ops-guard covers the absence instead, alarming when no phase-1 mark exists by 08:00 London. Revisit only if the guard is retired.",
-  "note": "THE one Claude routine. Never skipped for lateness (maxLate 1440) — it IS the daily run, and skipping it means nothing happens at all. Unqueued: it runs for an hour or more and must not hold the lock the short shell jobs need."
+  "note": "The daily Claude routine (build-slot at 10:50 is the only other one, since 2 Dec 2026). Never skipped for lateness (maxLate 1440) — it IS the daily run, and skipping it means nothing happens at all. Unqueued: it runs for an hour or more and must not hold the lock the short shell jobs need."
+ },
+ "build-slot": {
+  "cron": "50 10 * * *",
+  "maxLateMinutes": 120,
+  "mode": "cooperative",
+  "queued": false,
+  "completedWhen": "end-mark",
+  "completedWhenNote": "Like daily-ops it never holds the queue lock, so it is graded on its own end mark (job-queue.py mark build-slot --end).",
+  "needs": [
+   "network"
+  ],
+  "retryWhenDeferred": false,
+  "note": "ONE approved build a morning, up to 60 minutes (Kevin, 20 Nov 2026, 'Own slot'). Its own scheduled Claude task since 2 Dec 2026: as daily-ops phase 6 it sat at the tail of a long run and never started on 5 of 12 mornings (overrun, stop, late-run Bash refusal). 10:50, after the report, after the 09:00 inbox run (50 to 70 minutes) and the 09:20 board pass that queues behind it, so it is never a fourth Claude session. Unqueued on purpose: holding the lock for an hour would skip two handback-poll runs (maxLate 20) and the 11:15 publisher. A late wake past 12:50 skips the day; the build waits for tomorrow, nothing is lost."
  },
  "daily-ops-guard": {
   "cron": "30 9 * * *",
