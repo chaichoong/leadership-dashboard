@@ -27,8 +27,8 @@ ${code}
 }
 const EMAIL = 'TO: info@ac1.example\nFROM: info@agilelets.co.uk\nSUBJECT: EICR quote\n---\nPlease quote for an EICR at 6 Chedburgh Place, CB9 0AB and 13 Chedburgh Place, CB9 0AB.';
 const COV = 'PROPERTY: 6 Chedburgh Place, Haverhill, CB9 0AB\nPROPERTY: 13 Chedburgh Place, Haverhill, CB9 0AB\nCONTRACTOR: AC1 Electrical Services covers CB9, CB8, IP33 (source: https://ac1electrical.example/areas)';
-const check = (cov, out, name, type = 'Correspondence') =>
-  py(`print(ad.coverage_problem(${JSON.stringify(cov)}, ${JSON.stringify(out)}, ${JSON.stringify(name)}, ${JSON.stringify(type)}))`);
+const check = (cov, out, name, type = 'Correspondence', copyTo = []) =>
+  py(`print(ad.coverage_problem(${JSON.stringify(cov)}, ${JSON.stringify(out)}, ${JSON.stringify(name)}, ${JSON.stringify(type)}, set(${JSON.stringify(copyTo)})))`);
 
 describe('the coverage check on quote emails', () => {
   it('passes when every property is in the districts the contractor states, with a source', () => {
@@ -94,7 +94,7 @@ describe('the coverage check on quote emails', () => {
     expect(check('', EMAIL, 'COMPLIANCE: x', 'Analysis')).toBe('');
   });
   it('submit reads --coverage before the send-promise check and stamps what passed into Notes', () => {
-    expect(SRC).toMatch(/cov = coverage_problem\(coverage_text, output, tf_early\.get\(AF\["name"\], ""\) or "", args\.type\)\n\s+if cov:\n\s+sys\.exit\(/);
+    expect(SRC).toMatch(/cov = coverage_problem\(coverage_text, output, tf_early\.get\(AF\["name"\], ""\) or "", args\.type, copy_to\)\n\s+if cov:\n\s+sys\.exit\(/);
     expect(SRC).toMatch(/cs = coverage_stamp\(coverage_text/);
     const stamp = py(`print(ad.coverage_stamp(${JSON.stringify(COV)}, "07 Sep 2026 13:00"))`);
     expect(stamp).toBe('[07 Sep 2026 13:00 — agent-dispatch] COVERAGE CHECKED: CB9 (6 Chedburgh Place), CB9 (13 Chedburgh Place) within AC1 Electrical Services covers CB9, CB8, IP33 (https://ac1electrical.example/areas).');
@@ -117,11 +117,20 @@ describe('a copy of a record sent to a tenant is not a quote request (finding 14
     + 'The gas appliances were checked and are safe to use. The next check is due before 6 November 2027.';
   const NEEDS = /needs a coverage file/;
 
-  it('the tenant copy goes through with no coverage file', () => {
-    expect(check('', copy(RECORD), NAME)).toBe('');
+  // Since the attack on PR 1066 (2 Dec 2026), an attachment alone is not enough: the copy is set aside only when its
+  // own words say it is a copy, or every recipient is the task's own tenant or letting agent on record.
+  const TENANT = ['sam.tenant@fixture-mail.test'];
+  it('the tenant copy goes through with no coverage file, sent to the tenant on the task\'s own record', () => {
+    expect(check('', copy(RECORD), NAME, 'Correspondence', TENANT)).toBe('');
+  });
+  it('the same words to someone not on the task\'s record keep the check', () => {
+    expect(check('', copy(RECORD), NAME)).toMatch(NEEDS);
+  });
+  it('words that say it is their copy go through to anyone', () => {
+    expect(check('', copy('Please find attached your copy of the gas safety record for your home.'), NAME)).toBe('');
   });
   it('the same words with no attachment are not a copy, so the check stays', () => {
-    expect(check('', copy(RECORD, { attach: false }), NAME)).toMatch(NEEDS);
+    expect(check('', copy(RECORD, { attach: false }), NAME, 'Correspondence', TENANT)).toMatch(NEEDS);
   });
   it.each([
     ['a price', ' Could you also send us a quote for next year\'s check?'],
@@ -134,14 +143,14 @@ describe('a copy of a record sent to a tenant is not a quote request (finding 14
     ['a trade named', ' Our plumber will fit the new hose.'],
     ['a date asked', ' What date suits you for the next one?'],
   ])('an attached record that also asks for %s keeps the check', (_label, extra) => {
-    expect(check('', copy(RECORD + extra), NAME)).toMatch(NEEDS);
+    expect(check('', copy(RECORD + extra), NAME, 'Correspondence', TENANT)).toMatch(NEEDS);
   });
   it('a quote request with a document attached keeps the check', () => {
     const ask = copy('Please could you quote for an EICR at 9 Example Road, TE1 1AA? The floor plan is attached.',
       { subject: 'EICR quote request' });
-    expect(check('', ask, NAME)).toMatch(NEEDS);
+    expect(check('', ask, NAME, 'Correspondence', TENANT)).toMatch(NEEDS);
   });
   it('a subject that asks for a price keeps the check even when the body does not', () => {
-    expect(check('', copy(RECORD, { subject: 'Gas safety record and quote for 9 Example Road' }), NAME)).toMatch(NEEDS);
+    expect(check('', copy(RECORD, { subject: 'Gas safety record and quote for 9 Example Road' }), NAME, 'Correspondence', TENANT)).toMatch(NEEDS);
   });
 });

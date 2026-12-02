@@ -333,13 +333,65 @@ RETIRED = [
     # Property mail is signed Agile Lets (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU), retiring the
     # sign-off in the head of property's name (16 Nov 2026) and the first-person rule (22 Oct 2026). A surface
     # that still tells a robot to sign in his name, or to write as him, is stale. "never sign as Roy" (the
-    # signature rule in BINDING-RULES) does not fire: it forbids the old shape.
+    # signature rule in BINDING-RULES) does not fire: it forbids the old shape. Each carries the exemption
+    # signoff_line_exempt (the attack on PR 1066, finding 8): a dated line from before the ruling, a line that
+    # says the rule changed, and any line about Adobe or the signer box, whose wording is protected.
     (r"(?i)signed \"?Roy\b", "2026-11-26", SIGNOFF_FIX),
     (r"(?i)ends \"?Roy Lavin\"? then", "2026-11-26", SIGNOFF_FIX),
-    (r"(?i)\bRoy, Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
-    (r"(?i)writing as Roy\b|written as Roy\b|written by Roy\b", "2026-11-26", SIGNOFF_FIX),
-    (r"^\s*Roy Lavin\s*$", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bRoy(?: Lavin)?,? ?(?:[-–|/]|then|at|of|from|for)? ?Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)writing as Roy\b|written as Roy\b|written by Roy\b|write as Roy\b|in Roy['’]s voice", "2026-11-26",
+     SIGNOFF_FIX),
+    (r"^\s*(?:Roy(?: Lavin)?|R\.? ?Lavin|Mr\.? R\.? Lavin)\s*$", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsign(?:s|ed|ing)?[ -]?off (?:as|with|by|in the name of|under) \"?(?:Mr\.? )?R(?:oy\b|\.? ?Lavin\b)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsign-?off ?(?:is|reads|will be|should be|stays|remains|of|:) ?\"?(?:Mr\.? )?R(?:oy\b|\.? ?Lavin\b)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:regards|thanks|thank you|wishes|cheers|sincerely|faithfully|best)[,.]?\s*\"?Roy\b(?!['’]s)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:in|under) Roy(?: Lavin)?['’]s name\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)(?<!never )\bsign(?:s|ed)? (?:emails?|mail|messages?|texts?|letters?|it|them|each) (?:as|for) Roy\b",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bfirst person\b.{0,40}\bRoy\b|\bRoy\b.{0,40}\bfirst person\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:from|as) Roy(?: Lavin)?,? (?:at|of) Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsignature (?:is|reads|of) \"?Roy\b", "2026-11-26", SIGNOFF_FIX),
 ]
+
+# The sign-off patterns read a line about the OLD rule the same as a line stating it, so they carry their own
+# exemptions (the attack on PR 1066, finding 8). A line that starts with a date before the ruling is history (the
+# decision logs); a line with a history word ANYWHERE in it describes the change ("Until 26 Nov 2026 mail was
+# signed Roy Lavin"); and a line about Adobe or the signer box is never read, because "Roy Lavin" is the protected
+# Adobe signer anchor there and a "fix" to it would break the signing.
+SIGNOFF_RULING_DAY = "2026-11-26"
+SIGNOFF_HISTORY_RE = re.compile(
+    r"\b(?:supersed\w*|retired|retire[sd]?|replac\w*|until|previously|formerly|used to|no longer|old rule|"
+    r"was signed|were signed|before 26 Nov|history)\b", re.I)
+SIGNOFF_ADOBE_RE = re.compile(r"\badobe\b|\bsigner box\b|\bsigner[- ]field\b|\bsignature box\b|\bsigner anchor\b|"
+                              r"\bASSIGN_ANCHOR\b|\be-?signature\b", re.I)
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                       "dec"), 1)}
+LINE_DATE_RE = re.compile(r"^[\s>*#|_\[(-]*(?:(20\d\d)-(\d\d)-(\d\d)|(\d{1,2}) ([A-Za-z]{3})[a-z]* (20\d\d))")
+
+
+def line_date(line):
+    """The ISO date a line STARTS with (2026-10-22, [22 Oct 2026, - 22 October 2026), or ""."""
+    m = LINE_DATE_RE.match(line or "")
+    if not m:
+        return ""
+    if m.group(1):
+        return "%s-%s-%s" % (m.group(1), m.group(2), m.group(3))
+    mon = _MONTHS.get(m.group(5).lower())
+    return "%s-%02d-%02d" % (m.group(6), mon, int(m.group(4))) if mon else ""
+
+
+def signoff_line_exempt(line):
+    """True when a sign-off pattern's hit on this line is history or Adobe's, never a rule stated today."""
+    day = line_date(line)
+    return bool((day and day < SIGNOFF_RULING_DAY) or SIGNOFF_HISTORY_RE.search(line or "")
+                or SIGNOFF_ADOBE_RE.search(line or ""))
+
+
+# The patterns signoff_line_exempt applies to: every RETIRED entry dated the day of the ruling.
+SIGNOFF_PATTERNS = frozenset(pat for pat, since, _fix in RETIRED if since == SIGNOFF_RULING_DAY)
 
 # A line that is describing the old rule, not stating it.
 HISTORY = re.compile(
@@ -411,6 +463,8 @@ def scan_text(text, path, retired=RETIRED, history_below_marker=False):
             if not m:
                 continue
             if hist and hist.start() < m.start():
+                continue
+            if pat in SIGNOFF_PATTERNS and signoff_line_exempt(line):
                 continue
             hits.append({"file": path, "line": n, "pattern": pat,
                          "retired": since, "fix": fix,
@@ -560,6 +614,49 @@ Spending over £250 escalate.
 Delegation: AI first, then Mica or Ericamae, then Kevin (Slack cards retired 1 Sep).
 """
 
+# The old sign-off in the shapes an agent file states it (the attack on PR 1066, finding 8): each must fire.
+SIGNOFF_VARIANTS = (
+    "- From info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line.",
+    "Submit with --plain-approve \"The email goes from info@agilelets.co.uk, signed Roy.\"",
+    'Property mail goes from info@agilelets.co.uk signed "Roy Lavin, Agile Lets".',
+    'Property mail goes FROM info@agilelets.co.uk and ends "Roy Lavin" then "Agile Lets".',
+    "TEXT: Hello Sam, your rent has not reached us. Roy, Agile Lets",
+    "**Writing as Roy:** plain, warm, short.",
+    "   Roy Lavin",
+    "Sign off as Roy Lavin on every tenant email.",
+    "Sign-off with Roy, then Agile Lets.",
+    "Close with Regards, Roy",
+    "End every email Kind regards, Roy Lavin.",
+    "Write it in Roy's name, from info@.",
+    "The sign-off is Roy Lavin, Agile Lets.",
+    "Sign-off: Roy Lavin",
+    "Sign emails as Roy from info@agilelets.co.uk.",
+    "Write in the first person as Roy.",
+    "The email goes from Roy at Agile Lets.",
+    "Roy - Agile Lets",
+    "Roy Lavin | Agile Lets",
+    "Write in Roy's voice.",
+    "Under Roy's name, every letting-agent chase.",
+    "   R. Lavin",
+)
+# Lines that name the old sign-off and are NOT stale: each must not fire.
+SIGNOFF_NOT_STALE = (
+    "Property mail goes from info@agilelets.co.uk, written as \"we\" and signed Agile Lets.",
+    "  company's site, paper) is his Your step, and never sign as Roy or anyone else.",
+    "For access, please contact Roy Lavin on the day.",
+    "Roy Lavin, head of property, gives access on the day.",
+    "Adobe sends the signed copy to the tenant and Roy.",
+    "- 2026-10-22 OUTBOUND: \"An email sent as Roy is written by Roy, from info@agilelets.co.uk\".",
+    "[16 Nov 2026] Letting-agent mail goes from info@ signed Roy Lavin, Agile Lets.",
+    "Until 26 Nov 2026 mail was signed Roy Lavin, then Agile Lets.",
+    "Mail from info@ used to be signed Roy Lavin, Agile Lets; it is now signed Agile Lets.",
+    "The 22 Oct rule (written as Roy) was retired on 26 Nov 2026.",
+    "The Adobe signer box reads Roy Lavin: info@agilelets.co.uk signs first.",
+    "ASSIGN_ANCHOR falls back to Roy Lavin for the signature box.",
+    "Roy's assistant answers from info@.",
+    "Thanks to Roy's work, the house is let.",
+)
+
 
 def selftest():
     hits = scan_text(FIXTURE, "fixture")
@@ -588,11 +685,10 @@ def selftest():
     assert scan_text("TEXT: Hello Sam, your rent has not reached us. Roy, Agile Lets", "x")
     assert scan_text("**Writing as Roy:** plain, warm, short.", "x")
     assert scan_text("   Roy Lavin", "x")
-    assert not scan_text("Property mail goes from info@agilelets.co.uk, written as \"we\" and signed Agile Lets.", "x")
-    assert not scan_text("  company's site, paper) is his Your step, and never sign as Roy or anyone else.", "x")
-    assert not scan_text("For access, please contact Roy Lavin on the day.", "x")
-    assert not scan_text("Roy Lavin, head of property, gives access on the day.", "x")
-    assert not scan_text("Adobe sends the signed copy to the tenant and Roy.", "x")
+    for variant in SIGNOFF_VARIANTS:
+        assert scan_text(variant, "x"), variant
+    for fine in SIGNOFF_NOT_STALE:
+        assert not scan_text(fine, "x"), fine
     # Every wall gets a door (7 Oct 2026): the dead-end wording fires; the MERGE card route does not.
     assert scan_text("TOOL: the setup is repaired; a fix to a protected file needs a Claude Code session.", "x")
     assert scan_text("3 tasks need a Claude Code session to fix the robot.", "x")

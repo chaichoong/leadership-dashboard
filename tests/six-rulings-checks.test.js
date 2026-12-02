@@ -90,15 +90,19 @@ out["ruleOldSigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile L
 out["ruleUnsigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Thanks"))
 print(json.dumps(out))
 `);
-  it.each(['compliance', 'maintenance', 'team', 'inbound', 'elsewhere', 'noName', 'tenant', 'rent', 'agentRent',
+  it.each(['compliance', 'maintenance', 'inbound', 'elsewhere', 'noName', 'tenant', 'rent', 'agentRent',
     'inboundTenant', 'inboundAgent', 'royInBody'])('signed Agile Lets alone goes through (%s)', (k) => expect(r[k]).toBeNull());
   it.each(['royFull', 'royFirst', 'royThanks', 'royComma', 'royTitle', 'royNoPhrase', 'royHaverhill'])(
     'signed in the head of property\'s name is refused, saying what to write (%s)', (k) => {
       expect(r[k]).toMatch(/signed in the head of property's name/);
-      expect(r[k]).toMatch(/End the email with `Agile Lets` on the last line/);
-      expect(r[k]).toMatch(/write it as "we", never "I"/);
+      expect(r[k]).toMatch(/End the email with these two lines and nothing under them/);
+      expect(r[k]).toMatch(/[Ww]rite it as "we", never "I"/);
       expect(r[k]).toMatch(/recVkxhoYY0BrTSJU/);
     });
+  it('"The Agile Lets team" is not the sign-off: `Agile Lets` alone is (the attack on PR 1066, 2 Dec 2026)', () => {
+    expect(r.team).toMatch(/the sign-off is the exact words `Agile Lets`, alone/);
+    expect(r.team).toMatch(/Kind regards\n {4}Agile Lets/);
+  });
   it('another signer, and a phone number under the sign-off, are still refused', () => {
     expect(r.kevin).toMatch(/is signed 'Kevin Brittain'/);
     expect(r.phone).toMatch(/phone number/);
@@ -124,7 +128,9 @@ out = {
   "oldRoy": refused(mail("Please send your earliest date.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
   # A note to Roy, a reply to a tenant's text through the bridge, and a ClickSend text carry no email sign-off.
   "toRoy": refused(mail("Please chase the plumber.\\n\\nThanks,\\nKevin", to=ROY_ADDR)),
-  "text": refused(mail("Hi Sam, the engineer comes Friday morning.", to="447700900318@sms.clicksend.com")),
+  # A ClickSend text is signed as a text is: Agile Lets at the end, no name before it (the attack on PR 1066).
+  "text": refused(mail("Hi Sam, the engineer comes Friday morning. Agile Lets", to="447700900318@sms.clicksend.com")),
+  "textUnsigned": refused(mail("Hi Sam, the engineer comes Friday morning.", to="447700900318@sms.clicksend.com")),
   # Kevin's own mail from his Gmail keeps his own sign-off.
   "gmail": refused(mail("Thank you.\\n\\nKind regards\\nKevin Brittain", frm="kevinbrittain@gmail.com", to="help@fixture-bank.test")),
   "quotedBelow": refused(mail("Thanks, noted.\\n\\n" + SIGN + "\\n\\nOn Mon, 2 Nov 2026 at 09:00, Sam wrote:\\n> Thanks\\n> Kevin")),
@@ -136,14 +142,14 @@ out = {
   # Kevin's own earlier ones included: never this email's.
   "topPosted": refused(mail("Thanks, noted.\\n\\n" + SIGN + "\\n\\nFrom: Kevin Brittain <kb@fixture-old.test>\\nSent: 1 Nov 2026\\n\\nHello\\n\\nKind regards\\nKevin Brittain")),
   "inlineKevin": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\nKind regards\\nKevin Brittain")),
-  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nKind regards\\nAgile Lets Team\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
+  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nKind regards\\nAgile Lets\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
                                     "Sent: 1 Nov 2026\\nSubject: Visit\\n\\nHello\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
   "forwardRoy": refused(mail("Please see below.\\n\\n---------- Forwarded message ---------\\nFrom: Sam <sam@fixture-trade.test>\\n"
                               "Subject: Visit\\n\\nHello\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
 }
 print(json.dumps(out))`);
     expect(r.kevinOnBehalf).toMatch(/goes from info@agilelets.co.uk but is signed 'Kevin Brittain'/);
-    expect(r.kevinOnBehalf).toMatch(/End the email with `Agile Lets` on the last line/);
+    expect(r.kevinOnBehalf).toMatch(/End the email with these two lines and nothing under them/);
     expect(r.kevinOnBehalf).toMatch(/send it from kevinbrittain@gmail.com instead/);
     expect(r.kevinAlone).toMatch(/is signed 'Kevin'/);
     expect(r.agileEstates).toMatch(/is signed 'Agile Estates'/);
@@ -152,6 +158,7 @@ print(json.dumps(out))`);
     for (const k of ['teamOnly', 'signed', 'toRoy', 'text', 'gmail', 'quotedBelow', 'inline', 'topPosted', 'outlookQuotedRoy']) {
       expect(r[k], k).toBeNull();
     }
+    expect(r.textUnsigned).toMatch(/does not end with `Agile Lets`/);
     expect(r.oldRoy).toMatch(/signed in the head of property's name \('Roy Lavin'\)/);
     expect(r.inlineRoy).toMatch(/signed in the head of property's name/);
     expect(r.inlineKevin).toMatch(/is signed 'Kevin Brittain'|ends with the sign-off `Agile Lets`/);

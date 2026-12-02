@@ -144,7 +144,7 @@ describe('the 22 Oct first-person rule is retired: mail from info@ is signed Agi
     const plain = check(OLD_ROY('Hello Jordan,\n\nWe will arrange access.'));
     expect(plain.ok).toBe(false);
     expect(plain.error).toMatch(/signed in the head of property's name \('Roy Lavin'\)/);
-    expect(plain.error).toMatch(/End the email with `Agile Lets` on the last line/);
+    expect(plain.error).toMatch(/End the email with these two lines and nothing under them/);
     const noPhrase = check('TO: office@example-sparks.test\nFROM: info@agilelets.co.uk\nSUBJECT: Access\n---\n'
       + 'Hello Jordan,\n\nRoy will meet you at the door.\n\nRoy Lavin\nAgile Lets\n\n**Carrying this out will involve:** sending this email.');
     expect(noPhrase.ok).toBe(false);
@@ -390,8 +390,12 @@ describe('a sign-off in the head of property\'s name has no way through (26 Nov 
     ]) {
       expect(check(AL(body)), body).toEqual({ ok: true });
     }
-    for (const sign of ['Thanks,\nAgile Lets', 'Agile Lets', 'Kind regards\nThe Agile Lets team']) {
+    for (const sign of ['Thanks,\nAgile Lets', 'Agile Lets', 'Kind regards\nAgile Lets']) {
       expect(check(mail('Hello Jordan,\n\nWe will arrange access on Friday.', sign)), sign).toEqual({ ok: true });
+    }
+    // The attack on PR 1066 (2 Dec 2026): the sign-off is the exact line `Agile Lets`, nothing added.
+    for (const sign of ['Kind regards\nThe Agile Lets team', 'Kind regards\nAgile Lets Ltd', 'Kind regards\nAgile Lets.']) {
+      expect(check(mail('Hello Jordan,\n\nWe will arrange access on Friday.', sign)).ok, sign).toBe(false);
     }
   });
 });

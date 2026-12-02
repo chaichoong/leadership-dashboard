@@ -778,8 +778,10 @@ def rule_send_problem(rule, mail, task, require_stamp=True):
         # call, straight after validate_submission, so no rule send stamped under the old rule can be
         # waiting (14 tasks carried the stamp on 2 Dec 2026; each was sent or fell back to a card in its own
         # submit). A card Kevin approved is sent through the approval path, which never calls this.
-        if not agile_lets_signed(own_words(body)):
-            return "a quote request is signed Agile Lets"
+        if not all(agile_lets_signed(w) for w in readings(body)):
+            return "a quote request is signed Agile Lets, alone, under a closing phrase"
+        if first_person_problem({**mail, "from": PROPERTY_SENDER}):
+            return "a quote request is written as \"we\", never \"I\""
         if "quote" not in (mail.get("subject") or "").lower():
             return "the subject does not say quote"
         if not 1 <= len(to) <= 3:
@@ -1175,38 +1177,86 @@ def em_dash_problem(text, where="the email"):
 # sign-off phrase or not, with a title or the company after it ("Roy Lavin", "Roy", "Thanks, Roy", "Roy, Agile
 # Lets", "Roy Lavin - Agile Lets", "Roy Lavin, Head of Property"; review of PR 951, F4). A body line naming him
 # as the contact ("Roy Lavin will meet the engineer") is a sentence and never matches.
-ROY_SIGNER_LINE_RE = re.compile(
-    r"^(?:(?:yours sincerely|yours faithfully|kind regards|best wishes|many thanks|best regards|with thanks|"
-    r"regards|thanks|thank you|cheers|best)[,.]?[ \t]+)?Roy(?:[ \t]+Lavin)?[.,!]?"
-    r"(?:[ \t]*[,|/(-]?[ \t]*(?:Head of Property|Property Manager|Property Director|Head of the property business)\)?[.,]?)?"
-    r"(?:[ \t]*(?:[,|/-]|on behalf of|for|at|of)?[ \t]*(?:The[ \t]+)?Agile Lets(?:[ \t]+team)?[.,]?)?$", re.I)
-# Below a sign-off phrase ("Kind regards") every line is the signature, so any line there that opens with his
-# name signs in it, whatever follows.
-ROY_NAME_START_RE = re.compile(r"^Roy\b(?!['’]s\b)")
+# THE CLOSING PHRASES (Kevin, 26 Nov 2026; the attack on PR 1066). The only lines that may stand directly above
+# the sign-off `Agile Lets`, besides the end of a body sentence. SIGNOFF_RE above is the contact-block reader's
+# shorter list and is left as it is, so that check reads exactly what it read before.
+CLOSING_PHRASE_WORDS = (
+    r"(?:(?:with )?(?:kind|kindest|best|warm|warmest|many|warm and best)[ \t]+regards|regards|"
+    r"(?:many[ \t]+)?thanks(?:[ \t]+(?:again|so much|very much|in advance))?|"
+    r"thank[ \t]+you(?:[ \t]+(?:again|so much|very much|in advance))?|with[ \t]+(?:many[ \t]+)?thanks|"
+    r"(?:with[ \t]+)?(?:best|warm|warmest|kind|all good)[ \t]+wishes|all[ \t]+the[ \t]+best|"
+    r"yours[ \t]+(?:sincerely|faithfully|truly)|sincerely|cheers|speak[ \t]+soon|take[ \t]+care|best)")
+CLOSING_PHRASE_RE = re.compile(r"^" + CLOSING_PHRASE_WORDS + r"[ \t]*[,.!]?$", re.I)
+# The exact sign-off: the two words, capitalised as here, alone on the last line. Not "agile lets", not
+# "Agile Lets.", not "Agile Lets Ltd", not "The Agile Lets team".
+SIGNOFF_LINE = "Agile Lets"
+
+# A line that signs in the head of property's name: an optional closing phrase, then his first name, his initial
+# and surname, his surname, or "Mr" with either, then nothing but a title or the company: every further word is
+# capitalised or one of HOP_TITLE_SMALL_WORDS ("Roy", "Thanks, Roy", "R. Lavin", "Mr R Lavin", "Roy Lavin MARLA",
+# "Roy – Head of Property", "Roy Lavin on behalf of"). A sentence that names him ("Roy will meet the engineer",
+# "Roy Lavin manages the property") carries a lower-case word and is never a signer; nor is "Roy's assistant".
+HOP_NAME_LINE_RE = re.compile(
+    r"^(?:(?i:" + CLOSING_PHRASE_WORDS + r")[ \t]*[,.!]?[ \t]+)?"
+    r"(?:Mr\.?[ \t]+)?(?:Roy\b(?!['’]s\b)(?:[ \t]+Lavin\b)?|R\.?[ \t]*Lavin\b|Lavin\b)")
+HOP_TITLE_SMALL_WORDS = frozenset(("of", "on", "behalf", "for", "at", "the", "and", "team", "from"))
+HOP_TITLE_MAX_WORDS = 8
+
+
+def hop_signer_line(line):
+    """True when this one line signs in the head of property's name."""
+    line = (line or "").strip()
+    m = HOP_NAME_LINE_RE.match(line)
+    if not m:
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z'’.]*", line[m.end():])
+    return len(words) <= HOP_TITLE_MAX_WORDS and all(w[0].isupper() or w.lower() in HOP_TITLE_SMALL_WORDS for w in words)
 
 
 def signature_lines(words):
-    """The lines that sign this email: everything below the last sign-off phrase, read whole as the signature;
-    with no phrase, only the last two lines, so a body sentence above them is never read as one. Returns
-    (lines, below_phrase)."""
-    text = words or ""
-    last = None
-    for m in SIGNOFF_RE.finditer(text):
-        last = m
-    if last is not None:
-        lines = [ln.strip() for ln in text[last.end():].splitlines() if ln.strip()]
-        return lines[:SIGNOFF_TAIL_LINES], True
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return lines[-2:], False
+    """The lines that may sign this email: everything below the last closing phrase (at most SIGNOFF_TAIL_LINES),
+    and always the last two lines. Returns (lines, below_phrase)."""
+    lines = [ln.strip() for ln in (words or "").splitlines() if ln.strip()]
+    last = max((i for i, ln in enumerate(lines) if CLOSING_PHRASE_RE.match(ln) or SIGNOFF_RE.match(ln)),
+               default=None)
+    below = lines[last + 1:][:SIGNOFF_TAIL_LINES] if last is not None and last >= len(lines) - 1 - SIGNOFF_TAIL_LINES else []
+    tail = lines[-2:]
+    return below + [ln for ln in tail if ln not in below], bool(below)
 
 
 def roy_signer_in(words):
-    """The line that signs this email in the head of property's name, or ""."""
-    lines, below_phrase = signature_lines(words)
-    for line in lines:
-        if ROY_SIGNER_LINE_RE.match(line) or (below_phrase and ROY_NAME_START_RE.match(line)):
-            return line
-    return ""
+    """The line that signs these words in the head of property's name, or ""."""
+    lines, _below = signature_lines(words)
+    return next((ln for ln in lines if hop_signer_line(ln)), "")
+
+
+def is_body_sentence(line):
+    """True when a line reads as the end of a sentence of the email's own: four words or more, ending . ! or ?
+    (a closing bracket or quote mark after it is allowed), and not a line that signs in the head of property's
+    name."""
+    line = (line or "").strip()
+    return (len(line.split()) >= 4 and bool(re.search(r"[.!?][)\"'’”]*$", line)) and not hop_signer_line(line)
+            and not re.match(r"^(?:Kevin\b|Agile Estates\b)", line))
+
+
+def agile_lets_shape(words):
+    """"" when these words end with the exact line `Agile Lets` and the line directly above it is a closing phrase
+    or the end of a body sentence; otherwise what is wrong, in a few words."""
+    lines = [ln.strip() for ln in (words or "").splitlines() if ln.strip()]
+    if not lines:
+        return "the email is empty"
+    if lines[-1] != SIGNOFF_LINE:
+        if lines[-1].strip(" .,!").lower() in ("agile lets", "agile lets ltd", "agile lets limited", "the agile lets team",
+                                               "agile lets team"):
+            return "the last line reads %r, and the sign-off is the exact words `Agile Lets`, alone" % lines[-1]
+        return "its last line reads %r, not `Agile Lets`" % lines[-1]
+    if len(lines) < 2:
+        return "nothing stands above `Agile Lets`"
+    above = lines[-2]
+    if CLOSING_PHRASE_RE.match(above) or is_body_sentence(above):
+        return ""
+    return ("the line above `Agile Lets` reads %r, which is neither a closing phrase (such as `Kind regards`) nor "
+            "the end of a sentence, so it reads as a name or a title" % above)
 
 
 # The tenant-finding chain's email cards (scripts/tenant-leads.py PREFIXES): each goes to many people
@@ -1276,7 +1326,6 @@ SIX_RULINGS = "Kevin, 16 Nov 2026, decision card recinoFWz6fQ6JVVB"
 # third person, as the contact for access ("for access, please call Roy Lavin"). Submit only: a card Kevin
 # approved before the change still goes out as he approved it.
 SIGNOFF_RULING = "Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU"
-AGILE_LETS_ALONE_RE = re.compile(r"^(?:The )?Agile Lets(?: team)?[.,]?$", re.I)
 
 
 def every_recipient(parsed):
@@ -1291,16 +1340,31 @@ def outside_recipients(parsed, texts=True):
             and (texts or address_domain(a) not in TEXT_GATEWAY_DOMAINS)]
 
 
-SIGNOFF_HOW = ("End the email with `Agile Lets` on the last line, on its own or under a sign-off such as "
-               "`Kind regards`, and write it as \"we\", never \"I\" (%s). The head of property may still be named "
-               "in the body as the contact for access, for example \"For access, please contact Roy Lavin.\"" % SIGNOFF_RULING)
+SIGNOFF_HOW = ("End the email with these two lines and nothing under them:\n\n    Kind regards\n    Agile Lets\n\n"
+               "`Agile Lets` is the last line, exactly those words, alone; the line above it is a closing phrase "
+               "(Kind regards, Many thanks, Best wishes, Yours sincerely) or the end of a sentence, never a name or a "
+               "title. Write it as \"we\", never \"I\" (%s). The head of property may still be named in the body as "
+               "the contact for access, for example \"For access, please contact Roy Lavin.\"" % SIGNOFF_RULING)
+
+
+def readings(body):
+    """The ways a reader meets these words: the sender's own words above any quoted message, where a top-posted
+    reply signs; and, for a reply that quotes with ">", the body with the quoted lines and their "On ... wrote:"
+    line taken out, where an inline reply signs below the quote (review of PR 951, finding 1), read up to the
+    first Outlook header block or forward marker."""
+    body = body or ""
+    out = [own_words(body)]
+    if any(ln.lstrip().startswith(">") for ln in body.splitlines()):
+        out.append(own_words("\n".join(
+            ln for ln in body.splitlines()
+            if not ln.lstrip().startswith(">") and not re.match(r"^[ \t]*On .{3,200}wrote:[ \t]*$", ln))))
+    return out
 
 
 def agile_lets_signed(words):
-    """True when these words (an email's own words) end `Agile Lets` and no line signs in the head of
-    property's name."""
-    tail = closing_block(words)
-    return bool(tail) and bool(AGILE_LETS_ALONE_RE.match(tail[-1])) and not roy_signer_in(words)
+    """True when these words (an email's own words) end with the sign-off `Agile Lets` in its two-line shape and
+    no line signs in the head of property's name."""
+    return not agile_lets_shape(words) and not roy_signer_in(words)
 
 
 def property_signoff_problem(parsed, task_name=None):
@@ -1309,36 +1373,113 @@ def property_signoff_problem(parsed, task_name=None):
     if (parsed.get("from") or "").strip().lower() != PROPERTY_SENDER:
         return ""
     # A note to Roy or to Kevin, a reply to a tenant's text through the bridge (TO info@ itself) and a text
-    # by ClickSend are not property mail to someone outside, and none carries the email sign-off.
+    # by ClickSend are not property mail to someone outside; a text is read by text_signoff_problem.
     if not outside_recipients(parsed, texts=False):
         return ""
-    body = parsed.get("body") or ""
-    # The sender's own words above any quoted message, where a top-posted reply signs; and the body with the
-    # quoted lines (">") and their "On ... wrote:" line taken out, where an inline reply signs below the quote
-    # (review of PR 951, finding 1). A wrong signer is read in the sender's own words only: a quoted thread
-    # below a top-posted reply carries other people's sign-offs, the old "Roy Lavin / Agile Lets" among them.
-    words = [own_words(body)]
-    # Only a reply that quotes with ">" is read the second way, and only up to the first Outlook header block or
-    # forward marker (second review of PR 951).
-    if any(ln.lstrip().startswith(">") for ln in body.splitlines()):
-        words.append(own_words("\n".join(
-            ln for ln in body.splitlines()
-            if not ln.lstrip().startswith(">") and not re.match(r"^[ \t]*On .{3,200}wrote:[ \t]*$", ln))))
+    words = readings(parsed.get("body") or "")
     tail = closing_block(words[0])
+    # A wrong signer is read in the sender's own words only: a quoted thread below a top-posted reply carries
+    # other people's sign-offs, the old "Roy Lavin / Agile Lets" among them.
     wrong = next((ln for ln in tail if WRONG_PROPERTY_SIGNOFF_RE.match(ln)), None)
-    if wrong is None and any(agile_lets_signed(w) for w in words):
-        return ""
     if wrong is not None:
         return ("this email goes from info@agilelets.co.uk but is signed %r. %s If it is Kevin's own matter (a "
                 "creditor, HMRC, a solicitor, a bank, a tier-1 matter), send it from %s instead"
                 % (wrong, SIGNOFF_HOW, PERSONAL_SENDER))
+    # His name is read in EVERY reading (the attack on PR 1066, finding 5): an inline reply whose words above the
+    # quote end `Agile Lets` and whose words under it end in his name signs in his name.
     roy = next((r for r in (roy_signer_in(w) for w in words) if r), "")
     if roy:
         return ("this email goes from info@agilelets.co.uk and is signed in the head of property's name (%r). He "
                 "asked for his name to come off our emails, and mail from info@ is now signed `Agile Lets` alone. "
                 "Take that line out. %s" % (roy, SIGNOFF_HOW))
-    return ("this email goes from info@agilelets.co.uk, so it ends with the sign-off `Agile Lets`. Its last lines "
-            "read %r. %s" % (" / ".join(tail[-3:]) or "(nothing)", SIGNOFF_HOW))
+    shapes = [agile_lets_shape(w) for w in words]
+    if any(not s for s in shapes):
+        return ""
+    return ("this email goes from info@agilelets.co.uk, so it ends with the sign-off `Agile Lets`, and %s. %s"
+            % (shapes[-1], SIGNOFF_HOW))
+
+
+def hop_signoff_problem(parsed):
+    """Why an email from any mailBOX other than info@ signs in the head of property's name, or "" (the attack on
+    PR 1066, finding 7: from Kevin's Gmail it was refused only through the deleted 22 Oct check). info@ is
+    property_signoff_problem's."""
+    if (parsed.get("from") or "").strip().lower() == PROPERTY_SENDER or not outside_recipients(parsed, texts=False):
+        return ""
+    roy = next((r for r in (roy_signer_in(w) for w in readings(parsed.get("body") or "")) if r), "")
+    if not roy:
+        return ""
+    return ("this email is signed in the head of property's name (%r). Nothing we send is signed in his name "
+            "(%s): property mail goes from info@agilelets.co.uk signed `Agile Lets`, and Kevin's own mail is signed "
+            "`Kevin Brittain`" % (roy, SIGNOFF_RULING))
+
+
+# A TEXT IS SIGNED THE SAME WAY (the attack on PR 1066, finding 3). The words before the final `Agile Lets`
+# after the last full stop, question or exclamation mark are nothing or a closing phrase: never a name.
+TEXT_SIGNOFF_HOW = ("End the text with `Agile Lets` and no name before it, for example \"... Please reply to this "
+                    "text. Agile Lets\" or \"... Thanks, Agile Lets\" (%s)." % SIGNOFF_RULING)
+
+
+def text_signoff_problem(text, where="the TEXT line"):
+    """Why one text is not signed `Agile Lets` with no person's name before it, or ""."""
+    t = (text or "").strip()
+    if not t.endswith(SIGNOFF_LINE):
+        return "%s does not end with `Agile Lets` (it ends %r). %s" % (where, t[-30:], TEXT_SIGNOFF_HOW)
+    before = t[:-len(SIGNOFF_LINE)].rstrip()
+    segment = re.split(r"[.!?]", before)[-1].strip() if before else ""
+    segment = segment.rstrip(" ,-–|/")
+    if not segment or CLOSING_PHRASE_RE.match(segment):
+        return ""
+    return ("%s signs with %r before `Agile Lets`. Nothing we send is signed in a person's name. %s"
+            % (where, segment, TEXT_SIGNOFF_HOW))
+
+
+def texts_signoff_problem(output, parsed=None):
+    """The card's TEXT line and the body of an email to the text gateway, each read by text_signoff_problem."""
+    found = parse_text(output)
+    if found and found[1]:
+        bad = text_signoff_problem(found[1])
+        if bad:
+            return bad
+    if parsed and any(address_domain(a) in TEXT_GATEWAY_DOMAINS for a in every_recipient(parsed)):
+        return text_signoff_problem(own_words(parsed.get("body") or ""), "the text sent through the text gateway")
+    # A reply to a tenant's text goes to info@ and the SMS bridge texts the words above the quote to the tenant
+    # (sms_reply_problem below), so those words are a text too. Read only once the reply has the bridge's shape;
+    # a broken one is refused by sms_reply_problem with its own reason.
+    if parsed and [a.lower() for a in parsed.get("to") or []] == [PROPERTY_SENDER] and not sms_reply_problem(parsed):
+        body = parsed.get("body") or ""
+        quote = SMS_QUOTE_START_RE.search(body)
+        return text_signoff_problem(body[:quote.start()] if quote else body, "the text sent back through the SMS bridge")
+    return ""
+
+
+# WE, NEVER I (Kevin, 26 Nov 2026; the attack on PR 1066, finding 4). Property mail to someone outside is written
+# as "we". First person singular in our own words is refused. Read with the quoted lines (">") out, and with
+# quoted speech ("..." or “...” on one line) out, because someone else's words are theirs. A capital I that is a
+# label ("Flat I", "Part I", "Schedule I") is not a person; "ID" and a postcode are never matched, because the
+# pattern wants I as a word on its own.
+FIRST_PERSON_RE = re.compile(
+    r"(?<![A-Za-z0-9'’&/.-])(?:I|I['’](?:m|ve|ll|d))(?![A-Za-z0-9'’/-])"
+    r"|\b(?:[Mm]e|[Mm]y|[Mm]yself)\b")
+FIRST_PERSON_LABEL_RE = re.compile(
+    r"\b(?:Flat|Block|Unit|Part|Section|Schedule|Phase|Type|Grade|Class|Category|Plot|Appendix|Annex|Room|"
+    r"Apartment|Band|Table|Stage|Level|Zone|Form|Item|Article|Chapter|Volume|Clause)[ \t]+$")
+QUOTED_SPEECH_RE = re.compile(r"\"[^\"\n]{1,400}\"|“[^”\n]{1,400}”")
+
+
+def first_person_problem(parsed):
+    """Why property mail from info@ to someone outside speaks as "I", or ""."""
+    if (parsed.get("from") or "").strip().lower() != PROPERTY_SENDER or not outside_recipients(parsed, texts=False):
+        return ""
+    for words in readings(parsed.get("body") or ""):
+        text = QUOTED_SPEECH_RE.sub(" ", words)
+        for m in FIRST_PERSON_RE.finditer(text):
+            if m.group(0) == "I" and FIRST_PERSON_LABEL_RE.search(text[max(0, m.start() - 20):m.start()]):
+                continue
+            line = text[text.rfind("\n", 0, m.start()) + 1:text.find("\n", m.end()) if "\n" in text[m.end():] else len(text)]
+            return ("this email from info@agilelets.co.uk speaks as \"I\" (%r, in %r). Property mail is written as "
+                    "\"we\", never \"I\" (%s): \"We have booked\", \"Please call us\", \"our engineer\"."
+                    % (m.group(0), line.strip()[:120], SIGNOFF_RULING))
+    return ""
 
 
 def agent_rent_late_sender_problem(task_name, parsed):
@@ -1465,6 +1606,11 @@ def validate_submission(output, task_name=None):
     """
     parse_text(output)                                 # a bad text is refused before Kevin sees the card, by name
     parsed = parse_output(output)
+    # Every text we send is signed `Agile Lets`, with no person's name (Kevin, 26 Nov 2026). Submit only: an
+    # approved text is sent by send-text.py, which never calls this.
+    bad = texts_signoff_problem(output, parsed)
+    if bad:
+        raise EmailFormatError(bad)
     sender = parsed["from"]
     if not sender:
         want = expected_sender(parsed["subject"], parsed["body"])
@@ -1542,6 +1688,8 @@ def validate_submission(output, task_name=None):
            # the sign-off on info@, `Agile Lets` alone since 26 Nov 2026 (decision card recVkxhoYY0BrTSJU).
            or agent_rent_late_sender_problem(task_name, parsed)
            or property_signoff_problem(parsed, task_name)
+           or hop_signoff_problem(parsed)
+           or first_person_problem(parsed)
            or multi_company_quote_problem(parsed))
     if bad:
         raise EmailFormatError(bad)

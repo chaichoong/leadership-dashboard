@@ -2192,15 +2192,34 @@ PROPERTY_LANE_RE = re.compile(r"^\s*(COMPLIANCE|CORRESPONDENCE|MAINTENANCE)\s*:"
 # words (subject and body) ask for no price and arrange no visit. Any price word, any booking or access word, or
 # a trade named as someone who comes out keeps the coverage check. Back-tested on the 564 emails submitted in
 # the 60 days to 2 Dec 2026: see the PR for the numbers and every email that changed sides.
+#
+# NARROWED (the attack on PR 1066, finding 6): with only "no price word, no visit word", nine of ten disguised
+# contractor requests with a file attached escaped ("send your rate", "what would you need to renew it",
+# "service the boiler again next week", "reply with your figure", "do the annual test on 12 December", "send us
+# a proposal"). Now the email must ALSO be plainly a copy going to the person (COPY_PHRASE_RE: "your copy",
+# "keep this copy", "for your records", "attached is your ... certificate", a resend of files that did not go
+# through) or go only to a tenant or the letting agent on the task's own record (task_copy_recipients). The
+# price and visit words still veto either way, and they read more of the shapes a request takes.
 COPY_PRICE_RE = re.compile(
     r"\bquot(?:e|es|ed|ation|ations|ing)\b|\bpric(?:e|es|ed|ing)\b|\bestimates?\b|\bcosts?\b|\bfees?\b"
-    r"|\bhow much\b|\bcharge[sd]?\b|\binvoices?\b", re.I)
+    r"|\bhow much\b|\bcharge[sd]?\b|\binvoices?\b|\brates?\b|\bfigures?\b|\bproposals?\b|\btotal\b|\btender\w*"
+    r"|\bbudget\w*", re.I)
 COPY_VISIT_RE = re.compile(
     r"\bbook(?:s|ed|ing|ings)?\b|\bappointments?\b|\bavailab(?:le|ility)\b|\bvisit(?:s|ed|ing)?\b"
     r"|\battend(?:s|ed|ing|ance)?\b|\baccess\b|\bkey ?safe\b|\block ?box\b|\bslots?\b|\barriv(?:e|es|al|ing)\b"
     r"|\bre-?schedul\w*|\bre-?arrang\w*|\barrang\w*|\bcome (?:out|round|in|back)\b|\bcarry out\b|\bon site\b"
     r"|\bengineers?\b|\belectricians?\b|\bplumbers?\b|\bassessors?\b|\bcontractors?\b|\btradesm[ae]n\b"
-    r"|\bwhen (?:can|could|would) you\b|\bwhat (?:date|day|time)s?\b", re.I)
+    r"|\bwhen (?:can|could|would) you\b|\bwhat (?:date|day|time)s?\b"
+    r"|\brenew(?:s|ed|al|ing)?\b|\bservic(?:e|ed|ing) (?:the|it|them)\b|\b(?:do|carry out|complete|produce) "
+    r"(?:the|a|an|it|them|this|that|our)\b|\bfix(?:es|ed|ing)?\b|\brepair(?:s|ed|ing)?\b|\breissu\w*"
+    r"|\bfree to\b|\bnext (?:week|month|time)\b|\bwould you need\b|\bneed from us\b|\bare you able\b"
+    r"|\bcan you\b|\bcould you (?!keep)|\bwould you\b|\bplease (?:do|carry|complete|fix|service|test|inspect|attend)\b",
+    re.I)
+COPY_PHRASE_RE = re.compile(
+    r"\byour (?:own )?cop(?:y|ies)\b|\bkeep (?:this|the|your) cop(?:y|ies)\b|\bfor your (?:own )?(?:records|file|files)\b"
+    r"|\b(?:attached is|attached are|please find attached|here is|here are) your\b"
+    r"|\bkeep (?:it|this|them) (?:with|for|safe)\b|\bre-?send(?:ing)?\b|\bsending (?:it|them|these) again\b"
+    r"|\b(?:did not|didn['’]t) go (?:with|through)\b", re.I)
 
 
 def postcode_district(text):
@@ -2292,9 +2311,10 @@ def quote_scope(output):
     return QUOTE_REF_RE.sub(" ", email)
 
 
-def record_copy_only(output):
-    """True when the email attaches a document and its own words ask for no price and arrange no visit: a copy
-    of a record sent to someone, never a quote request or a booking. An email that cannot be parsed, or carries
+def record_copy_only(output, copy_to=()):
+    """True when the email attaches a document, its own words ask for no price and arrange no visit, and it is
+    plainly a copy going to the person (COPY_PHRASE_RE) or goes only to addresses in `copy_to` (the tenants and
+    the letting agent on the task's own record, task_copy_recipients). An email that cannot be parsed, or carries
     no attachment, is never a copy."""
     text = strip_track_record(output or "")
     start = re.search(r"^\s*(?:TO|TO-EACH):", text, re.M | re.I)
@@ -2305,20 +2325,52 @@ def record_copy_only(output):
     if not mail.get("attach"):
         return False
     words = QUOTE_REF_RE.sub(" ", f"{mail.get('subject', '')}\n{mail.get('body', '')}")
-    return not (COPY_PRICE_RE.search(words) or COPY_VISIT_RE.search(words))
+    if COPY_PRICE_RE.search(words) or COPY_VISIT_RE.search(words):
+        return False
+    if COPY_PHRASE_RE.search(words):
+        return True
+    to = {a.strip().lower() for a in (mail.get("to") or []) + (mail.get("cc") or []) + (mail.get("toEach") or [])
+          if a and a.strip()}
+    known = {str(a).strip().lower() for a in (copy_to or ()) if a}
+    return bool(to) and bool(known) and to <= known
 
 
-def quote_request_signal(output):
+def quote_request_signal(output, copy_to=()):
     """True when the coverage check applies: the email names a trade's work (QUOTE_WORDS_RE) and is not only a
     copy of a record (record_copy_only)."""
-    return bool(QUOTE_WORDS_RE.search(quote_scope(output))) and not record_copy_only(output)
+    return bool(QUOTE_WORDS_RE.search(quote_scope(output))) and not record_copy_only(output, copy_to)
 
 
-def coverage_problem(coverage_text, output, task_name, task_type):
-    """Why a quote-related email may not go, or '' when every property is covered."""
+def task_copy_recipients(task_fields):
+    """(addresses, unread) for record_copy_only: the email of every tenant the task links, and the letting agent
+    (Properties: manager email) of every property the task links. Read only; a read that fails is named in
+    `unread` and adds nothing, so the email keeps its coverage check."""
+    out, unread = set(), []
+    ids = [t for t in links((task_fields or {}).get(TASK_TENANTS)) if re.fullmatch(r"rec[A-Za-z0-9]{14}", t)]
+    if ids:
+        try:
+            formula = "OR(" + ",".join(f"RECORD_ID()='{t}'" for t in ids) + ")"
+            rows = query_records(TENANTS_TABLE, formula, [TENANT_EMAIL])
+            out |= {str((r.get("fields") or {}).get(TENANT_EMAIL) or "").strip().lower() for r in rows}
+        except (Exception, SystemExit) as exc:               # noqa: BLE001 — said, never a pass
+            unread.append(f"the task's tenants ({type(exc).__name__})")
+    props = links((task_fields or {}).get(TASK_PROPERTIES_FIELD))
+    if props:
+        try:
+            for p in fetch_properties():
+                if p["id"] in props:
+                    out |= {a.lower() for a in re.split(r"[,;\s]+", str(p.get("managerEmail") or "")) if "@" in a}
+        except (Exception, SystemExit) as exc:               # noqa: BLE001
+            unread.append(f"the task's properties ({type(exc).__name__})")
+    return out - {""} - set(RULE_OWN_ADDRESSES), unread
+
+
+def coverage_problem(coverage_text, output, task_name, task_type, copy_to=()):
+    """Why a quote-related email may not go, or '' when every property is covered. `copy_to` is
+    task_copy_recipients()'s addresses, read only when the email could be a copy."""
     if task_type != "Correspondence" or not PROPERTY_LANE_RE.match(task_name or ""):
         return ""
-    if not quote_request_signal(output):
+    if not quote_request_signal(output, copy_to):
         return ""
     props, contractors = coverage_parse(coverage_text)
     if not props or not contractors:
@@ -8370,7 +8422,13 @@ def cmd_submit(args):
     if cpath:
         with open(cpath) as fh:
             coverage_text = fh.read()
-    cov = coverage_problem(coverage_text, output, tf_early.get(AF["name"], "") or "", args.type)
+    copy_to = ()
+    if (args.type == "Correspondence" and PROPERTY_LANE_RE.match(tf_early.get(AF["name"], "") or "")
+            and re.search(r"^\s*ATTACH\s*:", output or "", re.M | re.I) and QUOTE_WORDS_RE.search(quote_scope(output))):
+        copy_to, unread = task_copy_recipients(tf_early)
+        for gap in unread:
+            note_not_checked(f"coverage copy check: could not read {gap}, so an email to them kept its coverage check")
+    cov = coverage_problem(coverage_text, output, tf_early.get(AF["name"], "") or "", args.type, copy_to)
     if cov:
         sys.exit(f"ERROR: refusing to submit {args.task} — {cov}.")
     # THE DESIGNATED CONTRACTOR (Kevin, 16 Nov 2026, decision card recinoFWz6fQ6JVVB, ruling 3): a gas or EICR
