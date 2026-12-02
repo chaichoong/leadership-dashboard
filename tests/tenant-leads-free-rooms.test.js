@@ -63,6 +63,11 @@ from datetime import date, timedelta
 sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 spec = importlib.util.spec_from_file_location("tl", ${JSON.stringify(TL_SCRIPT)})
 tl = importlib.util.module_from_spec(spec); spec.loader.exec_module(tl)
+class _NoSend:   # no test may reach a real sender or Roy's mobile (see tests/tenant-leads.test.js)
+    SEND_URL = "blocked-in-tests"
+    def worker_call(self, *a, **k): raise AssertionError("a test reached the real email sender")
+tl._MODS["se"] = _NoSend()
+tl.ROY_MOBILE_FILE, tl.TEXT_SWITCH = "/nonexistent/roy-mobile", "/nonexistent/text-sending-on"
 tl._pat = _no_network                     # no case may read the Airtable token
 L, R, U, TY, TN, P, G, TK = tl.L, tl.R, tl.U, tl.TY, tl.TN, tl.P, tl.G, tl.TK
 DAY = date(2026, 11, 16)
