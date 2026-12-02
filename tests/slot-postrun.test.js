@@ -491,7 +491,11 @@ print(json.dumps({"who": a[a.index("--who") + 1], "args": a[2:], "serving": os.e
     expect(existsSync(join(wa, 'requests', qname))).toBe(false);
     const res = JSON.parse(readFileSync(join(wa, 'results', qname), 'utf8'));
     expect(res.who).toBe('Pat Example');
-    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60', '--limit', '40']);
+    // 300 is whatsapp-sweep.py's LOOKUP_DEFAULT_MESSAGES, raised from 40 on 1 Dec 2026 (finding
+    // 20261119-agent-dispatch-1367: a newest-40 cap turned a 90-day window into 9 days of one busy chat).
+    // A request queued before that change carries limit 40 and no longer matches a new call, so it is
+    // asked once more rather than answered from the old read, which is the safe direction.
+    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60', '--limit', '300']);
     expect(res.serving).toBe('1');          // the refusal of the post-run's own read is final, never re-queued
     expect(res.claudecode).toBe(false);
 
