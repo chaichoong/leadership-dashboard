@@ -96,9 +96,12 @@ describe('the chase text can never go out inside the first email', () => {
   ];
   for (const marker of nearMisses) {
     it(`refuses the near-miss marker ${JSON.stringify(marker)}`, () => {
-      const [r] = parse([card({ marker })]);
-      expect(r.ok).toBe(false);
-      expect(r.error).toMatch(/chase/i);
+      // With the CHASE AFTER line, and without it: a stray marker on a plain card is the case that would
+      // otherwise be sent, because a card with no chase block is otherwise left exactly as it was.
+      for (const r of parse([card({ marker }), card({ marker, after: '' })])) {
+        expect(r.ok).toBe(false);
+        expect(r.error).toMatch(/chase/i);
+      }
     });
   }
 

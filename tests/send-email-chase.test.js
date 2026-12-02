@@ -107,7 +107,10 @@ base = datetime.fromisoformat(sent_ts.replace("Z", "+00:00")) if sent_ts else da
 m.utc_now = lambda: base + timedelta(days=a.get("laterDays", 8))
 res["firstSentCalls"] = len(calls)
 res["chase"] = go(m.cmd_chase, argparse.Namespace(task="${TASK}", dry_run=bool(a.get("dryRun"))))
-if a.get("sendAfter"):
+if a.get("sendAfterCard"):
+    F[m.AF["agentOutput"]] = a["sendAfterCard"]
+    F[m.AF["approvedAt"]] = (m.utc_now() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+if a.get("sendAfter") or a.get("sendAfterCard"):
     res["sendAfter"] = go(m.cmd_send, argparse.Namespace(task="${TASK}", dry_run=False, rule=None))
 res["notes"] = F[m.AF["notes"]]
 res["sha"] = sha
@@ -342,6 +345,15 @@ describe('a chase is an email on the task for every later send', () => {
     const r = run({ sendAfter: true });
     expect(r.chase.exit).toBe(0);
     expect(r.sendAfter.message).toMatch(/already sent at .* nothing has been approved since/);
+    expect(r.calls).toHaveLength(2);
+  });
+
+  it('a later card repeating the chase word for word is refused, under a new approval and a new subject', () => {
+    const again = 'TO: office@example-plumbing.test\nSUBJECT: Boiler service, a second note\n---\n'
+      + 'Hello,\n\nJust following up on my email below about the boiler service.\n\nKind regards,\nKevin';
+    const r = run({ sendAfterCard: again });
+    expect(r.chase.exit).toBe(0);
+    expect(r.sendAfter.message).toMatch(/this exact email already went/);
     expect(r.calls).toHaveLength(2);
   });
 });
