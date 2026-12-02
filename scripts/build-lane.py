@@ -497,6 +497,12 @@ def stands_checks(rows, plans, state, commits, marks=None, approved=None):
             y = lane_rows[yid]
             ystatus = y.get("status")
             if ystatus in LIVE_STATES:
+                # A reader already settled this pair (2 Dec 2026): `stands`, written after the older
+                # build was approved, says this build is built on its own. Without it `next --apply`
+                # deferred a build Kevin approved LATER as its own pull request into an older bundle
+                # that only named its task, every morning, with nobody reading either plan.
+                if marks(fid) > (approved.get(yid) or "~"):
+                    continue
                 hit = {"kind": "inside", "other": yid, "otherTask": y.get("build_task"),
                        "why": "the approved plan of build %s (task %s, approved earlier) carries this build, "
                               "so it is built there" % (yid, y.get("build_task"))}
@@ -830,7 +836,9 @@ def cmd_next(a):
 
 def cmd_stands(a):
     """The slot read a CHECK FIRST build and it still stands: the reason goes on the finding (a recur
-    note the brief prints), and commits older than it never flag the build again."""
+    note the brief prints), and commits older than it never flag the build again. It also settles an
+    "inside another build" lead: a build marked after the older build's approval is built on its own
+    and `next --apply` no longer defers it."""
     state = findings.current_state()
     r = state.get(a.finding)
     if not r or not r.get("build_task"):
