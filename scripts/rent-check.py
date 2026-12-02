@@ -125,6 +125,10 @@ from agent_email_format import (NIL_STATEMENT_SENTENCE, NIL_WITHDRAWN_SENTENCE, 
 LONDON = ZoneInfo("Europe/London")
 BASE = "appnqjDpqDniH3IRl"
 PAT_PATH = os.path.expanduser("~/.config/od/airtable_pat")
+# Overridable ONLY so a test can point the same code at a local stub server (as scripts/check-data-invariants.py does).
+# Nothing else may set it: it defaults to the real API on every real run, and the PAT never goes anywhere else.
+AIRTABLE_ROOT = "https://api.airtable.com"
+API_ROOT = (os.environ.get("AIRTABLE_API_BASE") or AIRTABLE_ROOT).rstrip("/")
 HISTORY = os.path.expanduser("~/knowledge-os/logs/rent-check/history.jsonl")
 
 # ─── tables and fields (ids, so a rename in Airtable cannot silently blank a read) ───
@@ -327,13 +331,14 @@ def field_choices(table, field_id):
 
 def api(method, path, payload=None, params=None):
     # A schema read ("meta/...") sits outside the base's own path.
-    url = f"https://api.airtable.com/v0/{path if path.startswith('meta/') else BASE + '/' + path}"
+    url = f"{API_ROOT}/v0/{path if path.startswith('meta/') else BASE + '/' + path}"
+    token = _pat() if API_ROOT == AIRTABLE_ROOT else "stub-server-token"
     if params:
         url += "?" + urllib.parse.urlencode(params, doseq=True)
     data = json.dumps(payload).encode() if payload is not None else None
     for attempt in range(4):
         req = urllib.request.Request(url, data=data, method=method, headers={
-            "Authorization": f"Bearer {_pat()}", "Content-Type": "application/json"})
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read())

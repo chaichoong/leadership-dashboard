@@ -45,7 +45,7 @@ WHAT IT NEVER DOES
   Edit a rent (a rent change is a NEW tenancy: Kevin, 5 Oct 2026), or write any field not listed here.
   Payment Status takes only In Payment, CFV or CFV Actioned: a Void goes through move-out below, which runs
   the six-question gate (airtable-tenancy-ender skill) in code. It ends a tenancy, voids a unit, creates a
-  tenancy or a tenant, or touches a tenant record ONLY in move-out, onboard and rent-change below.
+  tenancy or a tenant, or touches a tenant record ONLY in move-out, reinstate, onboard and rent-change below.
 
 THE MOVE-OUT DOOR (move-out; finding 20261118-agent-dispatch-1345)
   On 18 Nov 2026 Kevin approved a move-out as-is and there was no door for it: no command here, a rule
@@ -58,6 +58,29 @@ THE MOVE-OUT DOOR (move-out; finding 20261118-agent-dispatch-1345)
   each one back before the next: the tenancy End Date, its Payment Status cleared, the tenant Former and
   off the unit, the unit Void. A write or read-back that fails stops everything and says exactly what
   landed and what did not. The ledger keys it on the tenancy, so a re-run writes nothing twice.
+
+THE REINSTATE DOOR (reinstate; finding 20261120-agent-dispatch-1388)
+  The reverse of a move-out, for a tenant who turns out not to have gone. It undoes a MOVE-OUT ON RECORD and nothing
+  else, reading what that move-out changed from what it wrote: the Cash Flow Voids page's own lines in its comment on
+  the tenancy, or this door's ledger row for a move-out done here. Only that is put back: the unit Occupied if it voided
+  it, each tenant it marked Former Active again and back on the unit if it took them off, the Payment Status it cleared,
+  and the End Date removed LAST, so a run that stops part way leaves a tenancy that still reads ended and the same
+  command finishes the job. A formal end, or a tenancy ended any other way, left no such record and is refused; so is a
+  move-out that stopped and was pressed again (its record no longer says what it found). Both are Kevin's, on a card.
+  It needs Kevin's approval NEWER than the move-out: a card he approved AS-IS (the marks of a real approval,
+  scripts/approval_evidence.py) carrying exactly (the dry run prints it)
+      RECORD CHANGE: <tenancy> Reinstate = unit <rental unit> (<its Rental Unit name>), <status>, move-out <YYYY-MM-DD> undone
+  It is a DRY RUN unless --apply: every field it would change, by name, old and new, and whether the approval is there.
+  Every read is strict: a reply with no records list, a read that fails, or a record that is not in its own table
+  refuses with nothing written (rc.fetch_all would read those as zero rows, and zero rows is "nobody else lives there").
+  It refuses when the tenancy is not ended, links no unit (or two), another live tenancy sits on the unit through EITHER
+  of its links, anyone else is on the unit, the tenant has a different current unit or another live tenancy, or a field
+  no longer reads what the move-out left. A read-back after a write that differs stops the run (exit 1) and says what
+  landed. It leaves rent chasing alone: the daily rent check judges the tenancy again on its next run.
+  The unit's `Tenancies copy` link points at the dead legacy table (Kevin's rule, 31 Oct 2026): an id PROVED to be a row
+  of that table is not a live tenancy; an id in neither table is a doubt and refuses. Tasks the move-out cancelled are
+  listed, never reopened. A unit that was blank or a tenant who was Pending before the move-out comes back Occupied and
+  Active: that is what a live tenancy reads.
 
 THE MOVE-IN AND RENT-CHANGE DOORS (onboard, rent-change; Kevin's rulings of 2, 5 and 9 Oct 2026)
   Only on the `TENANCY RECORD:` task the rent check raised (scripts/rent_signed_check.py), approved by Kevin
@@ -88,6 +111,9 @@ USAGE
                                                           the tenant has gone: ends the tenancy, clears its
                                                           payment status, makes the tenant Former and off the
                                                           unit, and voids the unit (six questions first)
+  tenancy-record.py reinstate TENANCY --task T --evidence "..." [--apply]
+                                                          the tenant has NOT gone: undoes the move-out on record
+                                                          (a dry run unless --apply)
   tenancy-record.py nil-statement TENANCY --due D --task T --evidence "<sender, date, payout 0.00 line>"
                                                           a letting agent's statement shows no payout for the
                                                           rent due on D (Agent-Managed only; no approval, a
@@ -95,7 +121,7 @@ USAGE
   tenancy-record.py onboard --task T --unit RU --due-day N --type "Universal Credit" --email E [--replace TENANCY]
                                                           a NEW tenant from a signed agreement
   tenancy-record.py rent-change OLD --task T              a continuing tenant's new rent = a NEW tenancy
-  add --dry-run to any write to see the gate's answer and change nothing.
+  add --dry-run to any other write to see the gate's answer and change nothing.
 """
 import argparse
 import importlib.util
@@ -103,11 +129,11 @@ import json
 import os
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from approval_evidence import approval_evidence_problem  # noqa: E402
+from approval_evidence import APPROVED_AT, _ts, approval_evidence_problem  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("rent_check_for_tenancy_record", os.path.join(HERE, "rent-check.py"))
 rc = importlib.util.module_from_spec(_spec)
@@ -134,7 +160,7 @@ REC_RE = re.compile(r"rec[A-Za-z0-9]{14}")
 # Your step text is cut off before this runs by approved_original().
 CHANGE_BULLET = r"[ \t]*(?:[-*•–][ \t]+|\d+[.)][ \t]+)?"
 CHANGE_RE = re.compile(rf"^{CHANGE_BULLET}RECORD CHANGE:\s*(?P<tenancy>rec[A-Za-z0-9]{{14}}|[0-9a-f]{{12,24}})\s+"
-                       r"(?P<label>Payment Status|Due Day|Set-off|Move-out|Onboard|Rent change)\s*=\s*(?P<value>[^\n]+?)\s*$", re.M)
+                       r"(?P<label>Payment Status|Due Day|Set-off|Move-out|Reinstate|Onboard|Rent change)\s*=\s*(?P<value>[^\n]+?)\s*$", re.M)
 # Kept identical to scripts/agent-dispatch.py (tests/tenancy-record.test.js reads both). `block --kind KEVIN --steps`
 # puts agent-written steps ON TOP of an approved card's Agent Output and keeps the approval (review round 3,
 # 9 Oct 2026): only the original below the LAST divider is what Kevin approved.
@@ -303,6 +329,9 @@ def cmd_comment(a):
         raise Refused("a NIL STATEMENT line is written by `tenancy-record.py nil-statement`, never as a comment")
     _, task = gate(a.tenancy, a.task)
     body = f"{stamp()}: {text} (task {task['id']}: {task_label(task)})"
+    if MOVE_OUT_DOOR_RE.match(body) or REINSTATED_RE.match(body):
+        # reinstate reads those records to know what to put back, so only their doors write them (finding 1388).
+        raise Refused("that wording is the record the move-out and reinstate doors write; say it in your own words")
     if a.dry_run:
         return {"tenancy": a.tenancy, "comment": body, "dryRun": True}
     c = post_comment(a.tenancy, body)
@@ -1035,6 +1064,24 @@ def payments_after(tenancy_id, end):
     return out
 
 
+def move_outs_standing(tenancy_id, undone):
+    """This door's move-outs of the tenancy that no later reinstatement undid, in order."""
+    since = undone if undone else datetime.min.replace(tzinfo=timezone.utc)
+    return [r for r in ledger_rows() if r.get("kind") == "move-out" and r.get("tenancy") == tenancy_id
+            and (_ts(r.get("at")) or datetime.max.replace(tzinfo=timezone.utc)) > since]
+
+
+def reinstated_at(tenancy_id, comments):
+    """When the tenancy was last reinstated, or None. Its comment OR the ledger row says so: either can fail to be
+    written, and one of them is enough."""
+    times = [_ts(r.get("at")) for r in ledger_rows() if r.get("kind") == "reinstate" and r.get("tenancy") == tenancy_id]
+    times += [_ts(c.get("createdTime")) for c in comments if REINSTATED_RE.match(str(c.get("text") or ""))]
+    if None in times:
+        raise Refused(f"a reinstatement of tenancy {tenancy_id} has no readable time, so what came last cannot be told; "
+                      "nothing is written")
+    return max(times, default=None)
+
+
 def move_out_gate(tenancy, end, today):
     """The airtable-tenancy-ender skill's six questions, in code, before anything is written. Returns
     (what to write, what to say) or raises Refused naming the question that failed."""
@@ -1113,16 +1160,32 @@ def move_out_gate(tenancy, end, today):
     return plan
 
 
+def log_stop(row):
+    """The ledger row for a run that stopped part way. What landed is said by the error either way, so a ledger that
+    cannot be written must not take that error's place."""
+    try:
+        ledger(row)
+    except OSError as e:
+        print(f"WARN: the ledger row for this stop was not written ({e.__class__.__name__})", file=sys.stderr)
+
+
 def _patch_and_read(table, rec_id, fields, want, what, done, out):
     """One write, read back from its own table before the next one runs. A read-back that disagrees stops the
     whole move-out and says exactly what landed and what did not."""
-    rc.api("PATCH", f"{table}/{rec_id}", {"fields": fields})
-    row = _one(table, rec_id, list(want))
+    try:
+        rc.api("PATCH", f"{table}/{rec_id}", {"fields": fields})
+        row = _one(table, rec_id, list(want))
+        if not row:
+            raise RuntimeError("the record did not read back")
+    except Exception as e:                                   # noqa: BLE001 — said with what landed, never retried here
+        log_stop(dict(out, kind="partial", done=done, stoppedAt=what, read=str(e)[:200]))
+        raise RuntimeError(f"{what} did not land: {str(e)[:200]}. Landed before it: " + ("; ".join(done) if done else "nothing")
+                           + f". NOT confirmed: {what}. Not done after it: see the declared order")
     got = {k: rc.sel((row.get("fields") or {}).get(k)) if not isinstance(v, list) else list((row.get("fields") or {}).get(k) or [])
            for k, v in want.items()}
     wanted = {k: (v if isinstance(v, list) else rc.sel(v)) for k, v in want.items()}
     if got != wanted:
-        ledger(dict(out, kind="partial", done=done, stoppedAt=what, read=got))
+        log_stop(dict(out, kind="partial", done=done, stoppedAt=what, read=got))
         raise RuntimeError(f"{what} did not land: it reads {got} after writing {wanted}. Landed before it: "
                            + ("; ".join(done) if done else "nothing")
                            + f". NOT confirmed: {what}. Not done after it: see the declared order")
@@ -1144,8 +1207,13 @@ def cmd_move_out(a):
     # Kevin's approval OF THIS MOVE-OUT, on the card he approved as-is: the line names this tenancy and this
     # date, so a card approved for something else can never move a tenant out.
     tenancy, task = gate(a.tenancy, a.task, ("Move-out", end.isoformat()))
-    rows = ledger_rows()
-    done_before = [r for r in rows if r.get("kind") == "move-out" and r.get("tenancy") == a.tenancy]
+    undone = reinstated_at(a.tenancy, rc.read_comments(a.tenancy))
+    approved_at = _ts((task.get("fields") or {}).get(APPROVED_AT))
+    if undone and (not approved_at or approved_at <= undone):
+        # The approval of the move-out that was undone still stands on its card: it must never carry it out again.
+        raise Refused(f"Kevin approved task {a.task} before tenancy {a.tenancy} was reinstated, so it is not an approval of "
+                      "a move-out since: put the move-out on a fresh card")
+    done_before = move_outs_standing(a.tenancy, undone)
     if done_before:
         raise Refused(f"tenancy {a.tenancy} was moved out already on {done_before[-1].get('end')} "
                       f"(task {done_before[-1].get('task')}): nothing is written twice")
@@ -1193,6 +1261,369 @@ def cmd_move_out(a):
     comment_or_say(out, a.tenancy, text)
     return out
 
+# ─── reinstate: the reverse of a move-out (finding 20261120-agent-dispatch-1388) ───
+# In Nov 2026 a tenancy was ended as a move-out, Kevin ruled two days later that the tenant had not gone, and nothing
+# could put it back: no command here, no undo on the Cash Flow Voids page, and the rules forbid a hand PATCH on a unit's
+# Void state. The task sat on that wall for twelve days.
+# Rental Units' `Tenancies copy` links to this table (read off the schema, 2 Dec 2026): "Tenancies (Accounts Statement)
+# Legacy", dead (Kevin, 31 Oct 2026; airtable-tenancy-ender skill, "The button does this now").
+T_TENANCIES_LEGACY = "tblCGmeUTyx1N7LNe"
+UNIT_TENANTS = "fldQO09UAFRf07V7q"          # Rental Units: Tenants, the other side of the tenant's Current Unit
+TENANT_TENANCIES = "fldWijr5nOIcKJMP4"      # Tenants: Tenancies (js/config.js F.tenantTenancies)
+ACTIVE, OCCUPIED = "Active", "Occupied"
+# Every field this door writes, by the name Kevin sees, read off the live schema on 2 Dec 2026 (meta/bases tables).
+FIELD_NAMES = {END_DATE: "Tenancy End Date", PAY_STATUS: "Payment Status (Unified)",
+               TENANT_STATUS: "Tenant Status", TENANT_UNIT: "Current Unit", UNIT_STATUS: "Unit Status"}
+TABLE_NAMES = {rc.T_TENANCIES: "Tenancies", rc.T_TENANTS: "Tenants", T_UNITS: "Rental Units"}
+# What the two move-out routes write on the tenancy (js/cfv.js moRun; cmd_move_out above). A browser writes "Sept".
+_DAY = r"(\d{1,2} [A-Z][a-z]{2,8} \d{4})"
+MOVE_OUT_PAGE_RE = re.compile(rf"^{_DAY}: moved out on {_DAY}, ended from the Cash Flow Voids page\.")
+MOVE_OUT_DOOR_RE = re.compile(rf"^\d{{2}} [A-Z][a-z]{{2}} \d{{4}} \d{{2}}:\d{{2}}: moved out {_DAY}\. Tenancy ended and its payment "
+                              r"status cleared \(was ([^)\n]*)\)")
+REINSTATED_RE = re.compile(r"^\d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}: reinstated: the move-out of ")
+PAGE_STATUS_RE = re.compile(r"^End date (\d{4}-\d{2}-\d{2}), payment status cleared \(was ([^)]*)\)\.$")
+PAGE_TASK_RE = re.compile(r"^Task cancelled: .*\((rec[A-Za-z0-9]{14})\)\.$")
+
+
+def _strict(table, params, what):
+    """Every row of a paginated list on this table, or Refused. A reply with no `records` list is an error, never an
+    empty table (CLAUDE.md "Airtable queries", finding 20261104-phase-2-1187): rc.fetch_all reads it as zero rows,
+    and zero other tenancies on a unit is exactly the answer that would un-void a room someone lives in."""
+    out, offset = [], None
+    while True:
+        p = dict(params or {}, returnFieldsByFieldId="true", pageSize=100)
+        if p.get("fields[]") is None:
+            p.pop("fields[]", None)
+        if offset:
+            p["offset"] = offset
+        try:
+            page = rc.api("GET", table, params=p)
+        except (RuntimeError, OSError) as e:
+            raise Refused(f"the read of {what} failed ({str(e)[:150]}), so nothing is written")
+        if not isinstance(page, dict) or not isinstance(page.get("records"), list):
+            raise Refused(f"the read of {what} came back with no records list, so it cannot be trusted; nothing is written")
+        out += page["records"]
+        offset = page.get("offset")
+        if not offset:
+            return out
+
+
+def _strict_one(table, rec_id, fields, what):
+    """The one record with this id, read through a list on ITS OWN table, or Refused (blank is a stop, never a skip)."""
+    rows = [r for r in _strict(table, {"filterByFormula": f"RECORD_ID()='{rec_id}'", "fields[]": fields}, f"{what} {rec_id}")
+            if isinstance(r, dict) and r.get("id") == rec_id]
+    if len(rows) != 1:
+        raise Refused(f"{what} {rec_id} is not in the {TABLE_NAMES.get(table, table)} table (a list by RECORD_ID found "
+                      f"{len(rows)}), so nothing is written")
+    return rows[0]
+
+
+def _strict_ids(table, ids, fields, what):
+    """{id: row} for these ids, one list on this table. An id missing from the answer is not in that table."""
+    if not ids:
+        return {}
+    formula = "OR(" + ",".join(f"RECORD_ID()='{i}'" for i in ids) + ")"
+    return {r["id"]: r for r in _strict(table, {"filterByFormula": formula, "fields[]": fields}, what)
+            if isinstance(r, dict) and r.get("id") in ids}
+
+
+def one_line(text):
+    return " ".join(str(text or "").split())
+
+
+def long_day(text):
+    """'18 Nov 2026' (or '18 Sept 2026') as a date, or None."""
+    parts = str(text or "").split()
+    try:
+        return datetime.strptime(f"{parts[0]} {parts[1][:3]} {parts[2]}", "%d %b %Y").date()
+    except (IndexError, ValueError):
+        return None
+
+
+def long_text(d):
+    return f"{d.day} {d:%b %Y}"
+
+
+def move_outs_standing(tenancy_id, undone):
+    """This door's move-outs of the tenancy that no later reinstatement undid, in order."""
+    since = undone if undone else datetime.min.replace(tzinfo=timezone.utc)
+    return [r for r in ledger_rows() if r.get("kind") == "move-out" and r.get("tenancy") == tenancy_id
+            and (_ts(r.get("at")) or datetime.max.replace(tzinfo=timezone.utc)) > since]
+
+
+def reinstated_at(tenancy_id, comments):
+    """When the tenancy was last reinstated, or None. Its comment OR the ledger row says so: either can fail to be
+    written, and one of them is enough."""
+    times = [_ts(r.get("at")) for r in ledger_rows() if r.get("kind") == "reinstate" and r.get("tenancy") == tenancy_id]
+    times += [_ts(c.get("createdTime")) for c in comments if REINSTATED_RE.match(str(c.get("text") or ""))]
+    if None in times:
+        raise Refused(f"a reinstatement of tenancy {tenancy_id} has no readable time, so what came last cannot be told; "
+                      "nothing is written")
+    return max(times, default=None)
+
+
+def last_move_out(tenancy_id, comments):
+    """The newest move-out on record for this tenancy: {end, at, was, lines, row}. `lines` are the page's own lines, or
+    `row` the ledger row of a move-out done here (its comment is prose; the row says what was written and to whom).
+    Refuses when there is none, or when a reinstatement (its comment, or this door's ledger row) came after it."""
+    moved = None
+    undone = reinstated_at(tenancy_id, comments)
+    for c in comments:
+        text, at = str(c.get("text") or ""), _ts(c.get("createdTime"))
+        page, door = MOVE_OUT_PAGE_RE.match(text), MOVE_OUT_DOOR_RE.match(text)
+        if not (page or door):
+            continue
+        if at is None:
+            raise Refused(f"a move-out comment on tenancy {tenancy_id} has no readable time, so which came last cannot "
+                          "be told; nothing is written")
+        if moved is None or at > moved["at"]:
+            moved = {"at": at, "end": long_day(page.group(2) if page else door.group(1)), "row": None,
+                     "lines": [one_line(ln) for ln in text.split("\n")] if page else [],
+                     "was": door.group(2).strip() if door else ""}
+            if page:
+                said = [m for m in map(PAGE_STATUS_RE.match, moved["lines"]) if m]
+                if len(said) == 1 and rc.parse_day(said[0].group(1)) == moved["end"]:
+                    moved["was"] = said[0].group(2).strip()
+    if not moved:
+        raise Refused(f"tenancy {tenancy_id} has no move-out on record (no comment from the move-out door or the Cash Flow "
+                      "Voids page's Moved out button): this door undoes a move-out, never a formal end. It is Kevin's, on "
+                      "a card")
+    if undone and undone > moved["at"]:
+        raise Refused(f"the move-out of tenancy {tenancy_id} was undone already; nothing is undone twice")
+    if not moved["lines"]:
+        row = (move_outs_standing(tenancy_id, undone) or [None])[-1]
+        if not row or rc.parse_day(row.get("end")) != moved["end"]:
+            raise Refused(f"tenancy {tenancy_id} was moved out through this door, but the ledger has no row for it, so what "
+                          "it changed cannot be read; this is Kevin's, on a card")
+        moved["row"] = row
+    return moved
+
+
+def voided_by(moved, unit_id, unit_name):
+    """True when the move-out on record set this unit to Void."""
+    if moved["row"]:
+        return any(str(w).startswith(f"unit {unit_id} (") for w in moved["row"].get("written") or [])
+    return f"{unit_name}: {VOID}." in moved["lines"]
+
+
+def tenant_undo(moved, tenant_id, name, unit_id):
+    """(was marked Former, was taken off the unit) by the move-out on record, or None when it does not say."""
+    if moved["row"]:
+        was = next((t for t in moved["row"].get("tenants") or [] if t.get("id") == tenant_id), None)
+        if not was:
+            return None
+        if not any(str(w).startswith(f"tenant {tenant_id} (") for w in moved["row"].get("written") or []):
+            return False, False
+        return was.get("status") != FORMER, unit_id in (was.get("unit") or [])
+    # The page's own words for this tenant (js/cfv.js moRun), and one line of them only: two tenants of one name cannot be
+    # told apart. "Former" there means the page marked them Former: it never lists a tenancy with a Former tenant on it.
+    said = [ln[len(name) + 2:] for ln in moved["lines"] if ln.startswith(f"{name}: ")]
+    return {f"{FORMER}, unlinked from the unit.": (True, True), f"{FORMER}.": (True, False),
+            "no change needed.": (False, False)}.get(said[0] if len(said) == 1 else "")
+
+
+def other_live(ids, what, today):
+    """Refuses when any of these tenancy ids is live, or cannot be placed. `what` names where they were found. An id
+    proved to be a row of the dead legacy table is not a live tenancy; an id in neither table is a doubt."""
+    rows = _strict_ids(rc.T_TENANCIES, ids, [END_DATE, REF], f"the tenancies linked to {what}")
+    rest = [i for i in ids if i not in rows]
+    old = set(_strict_ids(T_TENANCIES_LEGACY, rest, None, f"the legacy tenancies linked to {what}"))
+    unknown = [i for i in rest if i not in old]
+    if unknown:
+        raise Refused(f"{what} links tenancy {', '.join(unknown)}, which is not in the Tenancies table or the legacy one, "
+                      "so whether it is live cannot be proved; nothing is written")
+    live = [i for i in ids if i in rows and is_live(rows[i], today)]
+    if live:
+        shown = ", ".join(f"{i} ({(rows[i].get('fields') or {}).get(REF) or 'no reference'})" for i in live)
+        raise Refused(f"{what} has another live tenancy, {shown}: two live tenancies would clash, so this is Kevin's, on "
+                      "a card. Nothing is written")
+
+
+def reinstate_plan(tenancy, moved, today):
+    """What to put back, or Refused naming what stops it. Reads only, and every read is strict."""
+    f, tenancy_id = tenancy.get("fields") or {}, tenancy["id"]
+    kevins = "this is Kevin's, on a card"
+    end = rc.parse_day(f.get(END_DATE))
+    if not end:
+        raise Refused(f"tenancy {tenancy_id} has no end date, so it is not ended: there is nothing to reinstate")
+    if end != moved["end"]:
+        raise Refused(f"tenancy {tenancy_id} ends on {end}, but the move-out on record ended it on {moved['end']}: it was "
+                      f"ended again some other way, so {kevins}")
+    if moved["was"] not in STATUSES:
+        raise Refused(f"the move-out on record does not say what the payment status was before it (it reads "
+                      f"{moved['was'] or 'nothing'!r}, not one of {', '.join(STATUSES)}), so it cannot be put back; {kevins}")
+    # A field may already read what it is being put back to ONLY when an earlier run of this door on this same move-out
+    # started: otherwise somebody else has changed it, and their reason is not ours to write over.
+    resuming = any(r.get("kind") == "reinstate-start" and r.get("tenancy") == tenancy_id
+                   and (_ts(r.get("at")) or moved["at"]) > moved["at"] for r in ledger_rows())
+    status = rc.sel(f.get(PAY_STATUS))
+    if status and not (resuming and status == moved["was"]):
+        raise Refused(f"tenancy {tenancy_id}'s Payment Status reads {status!r}: the move-out left it blank, so something "
+                      f"else has written it since; {kevins}")
+    unit_ids = [u for u in (f.get(TY_IN["unit"]) or []) if isinstance(u, str) and REC_RE.fullmatch(u)]
+    if len(unit_ids) != 1:
+        raise Refused(f"tenancy {tenancy_id} links {len(unit_ids)} rental units, not one: which room the tenant is in is "
+                      "Kevin's, on a card")
+    unit_id = unit_ids[0]
+    unit = _strict_one(T_UNITS, unit_id, [UNIT_NAME, UNIT_STATUS, UNIT_TENANCIES, UNIT_TENANCIES_COPY, UNIT_TENANTS],
+                       "rental unit")
+    uf = unit.get("fields") or {}
+    unit_name = one_line(uf.get(UNIT_NAME))
+    if not unit_name:
+        raise Refused(f"rental unit {unit_id} has no name, so the line Kevin approves cannot say which room it is")
+    unit_status = rc.sel(uf.get(UNIT_STATUS))
+    if not voided_by(moved, unit_id, unit_name):
+        raise Refused(f"the move-out on record does not say it set {unit_name} to Void, so there is nothing of its own "
+                      f"to undo there; {kevins}")
+    if unit_status != VOID and not (resuming and unit_status == OCCUPIED):
+        raise Refused(f"{unit_name} reads {unit_status or 'blank'!r}, not the Void the move-out left: someone has changed "
+                      f"it since, so {kevins}")
+    # BOTH of the unit's tenancy links (the airtable-tenancy-ender skill, question 3).
+    other_live(live_tenancy_ids_on(unit, tenancy_id), unit_name, today)
+    tenant_ids = [t for t in (f.get(CUSTOMERS) or []) if isinstance(t, str) and REC_RE.fullmatch(t)]
+    if not tenant_ids:
+        raise Refused(f"tenancy {tenancy_id} links no tenant, so nobody can be put back on the unit")
+    # Someone moving into the room may have no tenancy yet: the unit's own Tenants link says who is on it.
+    for tid in uf.get(UNIT_TENANTS) or []:
+        if tid in tenant_ids:
+            continue
+        row = _strict_one(rc.T_TENANTS, tid, [TENANT_NAME, TENANT_STATUS], "tenant on the unit")
+        if rc.sel((row.get("fields") or {}).get(TENANT_STATUS)) != FORMER:
+            raise Refused(f"another tenant ({tid}) is on {unit_name} and is not Former: the room has been given to "
+                          f"someone else, so {kevins}. Nothing is written")
+    changes = []
+    if unit_status != OCCUPIED:
+        changes.append({"table": "Rental Units", "record": unit_id, "field": FIELD_NAMES[UNIT_STATUS],
+                        "from": unit_status, "to": OCCUPIED})
+    tenants, left, names = [], [], []
+    for tid in tenant_ids:
+        row = _strict_one(rc.T_TENANTS, tid, [TENANT_NAME, TENANT_STATUS, TENANT_UNIT, TENANT_TENANCIES], "tenant")
+        tf = row.get("fields") or {}
+        name = one_line(tf.get(TENANT_NAME)) or tid
+        if name in names:
+            raise Refused(f"two tenants on tenancy {tenancy_id} are called {name}, so which of them the move-out changed "
+                          f"cannot be told; {kevins}")
+        names.append(name)
+        undo = tenant_undo(moved, tid, name, unit_id)
+        if undo is None:
+            raise Refused(f"the move-out on record does not say it marked {name} Former, so what to put back for them "
+                          f"cannot be told; {kevins}")
+        former, off = undo
+        if not former and not off:
+            left.append(name)                                # the move-out did not touch them: neither does this
+            continue
+        now, current = rc.sel(tf.get(TENANT_STATUS)), list(tf.get(TENANT_UNIT) or [])
+        if now != FORMER and not (resuming and now == ACTIVE):
+            raise Refused(f"tenant {tid} ({name}) reads {now or 'blank'!r}, not the Former the move-out left; {kevins}")
+        if current and not (resuming and current == [unit_id]):
+            raise Refused(f"tenant {tid} ({name}) has a different current unit now ({', '.join(map(str, current))}) and the "
+                          f"move-out left them on none, so putting them back would move them; {kevins}")
+        other_live([x for x in (tf.get(TENANT_TENANCIES) or []) if x != tenancy_id], f"tenant {tid} ({name})", today)
+        fields = {}
+        if former and now != ACTIVE:
+            fields[TENANT_STATUS] = ACTIVE
+            changes.append({"table": "Tenants", "record": tid, "field": FIELD_NAMES[TENANT_STATUS], "from": now,
+                            "to": ACTIVE})
+        if off and current != [unit_id]:
+            fields[TENANT_UNIT] = [unit_id]
+            changes.append({"table": "Tenants", "record": tid, "field": FIELD_NAMES[TENANT_UNIT], "from": current,
+                            "to": [unit_id]})
+        tenants.append({"id": tid, "name": name, "fields": fields,
+                        "what": (f"{ACTIVE} and on {unit_name}" if former and off else ACTIVE if former else f"on {unit_name}")})
+    if not tenants:
+        raise Refused(f"the move-out on record changed no tenant of tenancy {tenancy_id}, so nobody can be put back; {kevins}")
+    if status != moved["was"]:
+        changes.append({"table": "Tenancies", "record": tenancy_id, "field": FIELD_NAMES[PAY_STATUS],
+                        "from": status, "to": moved["was"]})
+    changes.append({"table": "Tenancies", "record": tenancy_id, "field": FIELD_NAMES[END_DATE],
+                    "from": end.isoformat(), "to": ""})
+    after = [tx["id"] for tx in _strict(rc.T_TX, {"fields[]": [TX_TENANCY, TX_DATE],
+                                                  "filterByFormula": f"IS_AFTER({{**Date}}, '{end.isoformat()}')"},
+                                        "the payments since the move-out")
+             if tenancy_id in ((tx.get("fields") or {}).get(TX_TENANCY) or [])]
+    return {"tenancy": tenancy_id, "moveOut": end.isoformat(), "unit": unit_id, "unitName": unit_name,
+            "unitStatus": unit_status, "tenants": tenants, "tenantsLeftAlone": left, "status": moved["was"],
+            "statusNow": status, "resuming": resuming, "changes": changes,
+            "cancelledTasks": [m.group(1) for m in map(PAGE_TASK_RE.match, moved["lines"]) if m],
+            "paymentsSince": after}
+
+
+def reinstate_value(plan):
+    """The value of the Reinstate line, word for word: the unit with its own name, the status, the move-out undone."""
+    return f"unit {plan['unit']} ({plan['unitName']}), {plan['status']}, move-out {plan['moveOut']} undone"
+
+
+def cmd_reinstate(a):
+    """Undo a move-out that was wrong: the unit Occupied, the tenants Active and on it, the Payment Status back, the
+    End Date removed. In that order, each read back before the next. A dry run unless --apply."""
+    for what, rid in (("tenancy", a.tenancy), ("--task", a.task)):
+        if not REC_RE.fullmatch(rid or ""):
+            raise Refused(f"{what} {rid!r} is not a record id")
+    today = rc.today_london()
+    tenancy = _strict_one(rc.T_TENANCIES, a.tenancy, None, "tenancy")
+    task = _strict_one(rc.T_TASKS, a.task, None, "task")
+    try:
+        comments = rc.read_comments(a.tenancy)
+    except (RuntimeError, OSError) as e:
+        raise Refused(f"the comments on tenancy {a.tenancy} could not be read ({str(e)[:150]}), so the move-out on record "
+                      "cannot be found; nothing is written")
+    moved = last_move_out(a.tenancy, comments)
+    plan = reinstate_plan(tenancy, moved, today)
+    line = f"RECORD CHANGE: {a.tenancy} Reinstate = {reinstate_value(plan)}"
+    why = change_problem(task, a.tenancy, "Reinstate", reinstate_value(plan))
+    if not why:
+        approved_at = _ts((task.get("fields") or {}).get(APPROVED_AT))
+        if not approved_at or approved_at <= moved["at"]:
+            why = (f"Kevin approved task {task['id']} before this move-out was recorded, so it was not an approval to "
+                   "undo it: put the reinstatement on a fresh card")
+    authority = f"the RECORD CHANGE line of the card Kevin approved, task {task['id']} ({task_label(task)})"
+    if not a.apply:
+        # The dry run answers every check and changes nothing. Without Kevin's approval it says what the card needs.
+        return dict(plan, task=task["id"], dryRun=True, approved=not why, cardLine=line,
+                    **({"approvalProblem": why} if why else {"authority": authority}))
+    if why:
+        raise Refused(f"{why}. The line, exactly: {line}")
+    out = dict(plan, task=task["id"], authority=authority, written=[], unchanged=[])
+    done = out["written"]
+    try:
+        ledger({"kind": "reinstate-start", "tenancy": a.tenancy, "moveOut": plan["moveOut"], "task": task["id"]})
+    except OSError as e:
+        raise RuntimeError(f"the ledger cannot be written ({e.__class__.__name__}), so nothing was changed")
+
+    def step(what, table, rec_id, fields, already):
+        if already:
+            out["unchanged"].append(what)
+            return
+        _patch_and_read(table, rec_id, fields, {k: "" if v is None else v for k, v in fields.items()}, what, done, out)
+        done.append(what)
+
+    # THE DECLARED ORDER, the move-out's own in reverse. The End Date goes last: until it does, the tenancy still reads
+    # ended, so a run that stopped part way is finished by running the same command again (`resuming` above).
+    step(f"unit {plan['unit']} ({plan['unitName']}) {OCCUPIED}", T_UNITS, plan["unit"], {UNIT_STATUS: OCCUPIED},
+         plan["unitStatus"] == OCCUPIED)
+    for t in plan["tenants"]:
+        step(f"tenant {t['id']} ({t['name']}) {t['what']}", rc.T_TENANTS, t["id"], t["fields"], not t["fields"])
+    step(f"tenancy {a.tenancy} Payment Status {plan['status']}", rc.T_TENANCIES, a.tenancy, {PAY_STATUS: plan["status"]},
+         plan["statusNow"] == plan["status"])
+    step(f"tenancy {a.tenancy} End Date removed", rc.T_TENANCIES, a.tenancy, {END_DATE: None}, False)
+    try:
+        ledger(dict(out, kind="reinstate", why=a.evidence))
+    except OSError as e:
+        out["commentProblems"] = [f"the ledger row was not written ({e.__class__.__name__}); every change above landed"]
+    comment_or_say(out, a.tenancy, (
+        f"{stamp()}: reinstated: the move-out of {long_text(rc.parse_day(plan['moveOut']))} is undone, on {authority}. End date "
+        f"removed (was {plan['moveOut']}); Payment Status back to {plan['status']}; "
+        + "; ".join(f"{t['name']} {t['what']}" for t in plan["tenants"])
+        + (f"; {', '.join(plan['tenantsLeftAlone'])} left alone (the move-out did not change them)"
+           if plan["tenantsLeftAlone"] else "")
+        + f"; {plan['unitName']} {OCCUPIED}. By the Accounts Receivable agent, task {task['id']}. Evidence: {a.evidence}"
+        + (f" Tasks the move-out cancelled, left cancelled: {', '.join(plan['cancelledTasks'])}."
+           if plan["cancelledTasks"] else "")
+        + (f" Payments on this tenancy dated after the move-out: {', '.join(plan['paymentsSince'])}."
+           if plan["paymentsSince"] else "")))
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1229,6 +1660,11 @@ def main(argv=None):
     mo.add_argument("--evidence", required=True, help="what proves the move-out, in a sentence")
     mo.add_argument("--dry-run", action="store_true")
 
+    ri = sub.add_parser("reinstate")
+    ri.add_argument("tenancy")
+    ri.add_argument("--task", required=True)
+    ri.add_argument("--evidence", required=True, help="what proves the tenant has not gone, in a sentence")
+    ri.add_argument("--apply", action="store_true", help="write; without it this is a dry run")
     ns = sub.add_parser("nil-statement")
     ns.add_argument("tenancy")
     ns.add_argument("--due", required=True)
@@ -1255,18 +1691,18 @@ def main(argv=None):
         print(json.dumps({"refused": "--why needs the reason in a sentence"}))
         return 2
     if getattr(a, "evidence", None) is not None and len(" ".join(a.evidence.split())) < 15:
-        print(json.dumps({"refused": "--evidence needs what proves the move-out, in a sentence"}))
+        print(json.dumps({"refused": "--evidence needs what proves it, in a sentence"}))
         return 2
     try:
         out = {"show": cmd_show, "comment": cmd_comment, "status": cmd_status, "due-day": cmd_due_day,
-               "set-off": cmd_set_off, "move-out": cmd_move_out, "nil-statement": cmd_nil_statement,
+               "set-off": cmd_set_off, "move-out": cmd_move_out, "reinstate": cmd_reinstate, "nil-statement": cmd_nil_statement,
                "onboard": cmd_onboard,
                "rent-change": cmd_rent_change}[a.cmd](a)
     except Refused as e:
         print(json.dumps({"refused": str(e)}))
         return 2
-    except RuntimeError as e:
-        print(json.dumps({"failed": str(e)[:400]}))
+    except (RuntimeError, OSError) as e:                     # OSError: Airtable, or the ledger, could not be reached
+        print(json.dumps({"failed": str(e)[:1200]}))
         return 1
     print(json.dumps(out, indent=2))
     return 1 if out.get("commentProblem") or out.get("commentProblems") else 0
