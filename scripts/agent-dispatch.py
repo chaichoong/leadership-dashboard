@@ -1984,7 +1984,7 @@ def idle_handback(t, last, now=None, fingerprint=None):
     a task still Approved with no keep-open mark in its Notes is NOT rested —
     that is an incomplete close and the run must look at it. A verdict on a
     Your step card is not one that moves (your_step_reapproved)."""
-    if t.get("outcome") not in APPROVED:
+    if t.get("outcome") not in APPROVED and not t.get("decidedVerdict"):
         return ""
     step_wait = your_step_reapproved(t)
     if step_wait:
@@ -4868,6 +4868,13 @@ def task_lane(t, ctx):
     # missing Sent For Approval By must still be carried out, not lost.
     if t["outcome"] in APPROVED and t["agentId"]:
         return "approvedHandbacks", {}
+    # KEVIN'S YES TO THE AGENT'S OWN QUESTION IS AN APPROVED CARRY-OUT (finding 20261119-agent-dispatch-1379).
+    # Closing an answered decision card archives his verdict (decision_carry_out_fields), so the task fell to
+    # new work under a prepare-only brief and the approved step was never taken. decided_carry_out says when
+    # it is owed; the card's text is not touched here or anywhere else.
+    decided_yes = decided_carry_out(t)
+    if decided_yes and t["agentId"]:
+        return "approvedHandbacks", {"decidedVerdict": decided_yes}
     if t["outcome"] == "Changes requested":
         return "changesRequested", {}
     if not t["outcome"] and held_lead_id(t) in ctx["open_leads"]:
@@ -5170,13 +5177,13 @@ def build_queue(args=None):
         print(f"WARNING: {e}; no task is marked mustLand in this queue", file=sys.stderr)
     for t in combined:
         sent = must_land.get(t["id"])
-        if isinstance(sent, dict) and t.get("outcome") not in APPROVED \
+        if isinstance(sent, dict) and t.get("outcome") not in APPROVED and not t.get("decidedVerdict") \
                 and not landed_since(t, _utc(sent.get("at"))):
             t["mustLand"] = ("Sent back once: this run must land it (submit its prepared work as its card, "
                              "block with the named wall, or complete it). Landing nothing again puts it in "
                              "Kevin's queue as a card.")
     for t in combined:
-        t["kind"] = ("carry_out" if t["outcome"] in APPROVED
+        t["kind"] = ("carry_out" if t["outcome"] in APPROVED or t.get("decidedVerdict")
                      else "redo" if t["outcome"] == "Changes requested"
                      else "new")
         # A previous run recorded intent to carry this out and never marked it
@@ -8884,6 +8891,9 @@ def cmd_submit(args):
     fields.update(plain_summary_fields(args))
     if signin_wait:
         fields[AF["deferredUntil"]] = tomorrow_london()
+    build_paused = build_pause_until(tf, args.type)
+    if build_paused:
+        fields[AF["deferredUntil"]] = build_paused
     if archived:
         fields[AF["feedbackHistory"]] = archived
     if tf.get("_receiptAdded"):
@@ -8955,7 +8965,41 @@ def cmd_submit(args):
                       # after the write.
                       "verified": {"storedChars": len(stored), "status": status},
                       # What a check let through without looking (also stamped on the Notes).
-                      **({"notChecked": unchecked} if unchecked else {})}))
+                      **({"notChecked": unchecked} if unchecked else {}),
+                      **({"deferredUntil": build_paused, "why": "new Build cards are paused until "
+                          f"{build_paused} (Kevin, 2 Dec 2026); it comes back to his queue that day"}
+                         if build_paused else {})}))
+
+
+# ─── NEW BUILD CARDS WAIT UNTIL 16 DEC 2026 (Kevin's approved plan, 2 Dec 2026, fix 4 item 8) ───
+# He approves Build cards faster than the one-a-morning build slot lands them (24 approved in 15 days,
+# 2 merged), so a new one waits out of his queue until this date and comes back by itself on it: every
+# approval surface hides a future Deferred Until and shows it again on the day. A card with a Hard
+# Deadline goes through as before, and so does a card already in his queue (a resubmission) or one he
+# sent back. On and after the date nothing is deferred: the pause ends by itself, no switch to undo.
+BUILD_PAUSE_UNTIL = "2026-12-16"
+
+
+def build_pause_until(tf, task_type, today=None):
+    """BUILD_PAUSE_UNTIL when this submit is a NEW Build card that waits, else ''. A Build card is told
+    apart exactly as scripts/build-lane.py is_build does it: Task Type Build, or a name starting BUILD:."""
+    name = str(tf.get(AF["name"]) or "").strip().upper()
+    if not (task_type == "Build" or name.startswith("BUILD:")):
+        return ""
+    today = today or today_london()
+    if today >= BUILD_PAUSE_UNTIL:
+        return ""
+    if tf.get(HARD_DEADLINE_FIELD):
+        return ""
+    if merge_card.is_merge_card(tf.get(AF["name"]) or ""):
+        return ""
+    status = sel(tf.get(AF["status"]))
+    deferred = str(tf.get(AF["deferredUntil"]) or "")[:10]
+    if status == "Approval" and not (deferred and deferred > today):
+        return ""          # already in his queue: a resubmission keeps its place
+    if sel(tf.get(AF["approvalOutcome"])) == "Changes requested":
+        return ""          # he sent it back: the redo is his answer coming back
+    return BUILD_PAUSE_UNTIL
 
 
 def cmd_annotate(args):
@@ -9093,14 +9137,20 @@ def due_move_problem(fields, new_due, today, quote, elsewhere=""):
         return "a robot holds the task In Progress; its own lane moves it"
     if new_due < today:
         if not elsewhere:
-            return f"{new_due.isoformat()} is in the past"
+            # Finding 20261124-agent-dispatch-1434: the approval of a past date sat on a DEADLINE FIX card
+            # and the agent never found the door, because this refusal named none.
+            return (f"{new_due.isoformat()} is in the past. A past due date is set only on a card Kevin "
+                    "approved that names this task and that exact day: due <this task> --date "
+                    f"{new_due.isoformat()} --approved-on <the approved card> --quote \"<the words on that "
+                    "card (its Agent Output counts on an as-is approval) naming this task's id and the day>\"")
         if not quote_names_exact_date(FEEDBACK_STAMP.sub(" ", quote or ""), new_due):
             return (f"{new_due.isoformat()} is in the past and Kevin's approved words do not name that day: a "
                     "past due date is set only to the date he actually said")
     q = _norm_words(FEEDBACK_STAMP.sub(" ", quote or ""))
     if not elsewhere and (len(q) < 12 or q not in _norm_words(kevins_newest_note(fields))):
         return ("--quote is not Kevin's own words in his NEWEST note on this task (Approval Feedback, else the last "
-                "entry of Feedback History), word for word; an agent never moves its own work")
+                "entry of Feedback History), word for word; an agent never moves its own work. If his "
+                "approval of this date is on another card, name it: --approved-on <that card>")
     if (new_due - today).days > DUE_FAR_DAYS and not quote_names_date(FEEDBACK_STAMP.sub(" ", quote), new_due):
         return (f"{new_due.isoformat()} is more than {DUE_FAR_DAYS} days out and Kevin's quoted words do not name its "
                 "month or date: quote the words that say when")
@@ -9556,6 +9606,39 @@ def cmd_restore_park(args):
     print(json.dumps({"parkRestored": args.task, "until": until, "was": t["status"]}))
 
 
+# ─── THE STAMPED LETTER DEADLINE FOLLOWS AN APPROVED MOVE (finding 20261202-agent-dispatch-1529) ───
+# The post robot stamps `DEADLINE FROM THE LETTER: <date>` into a task's Description, and the daily
+# invariant (check-data-invariants.py, stamped-letter-deadline-is-the-due-date) holds the Due Date to
+# it. When Kevin approves moving that Due Date on another card, the stamp kept the old date and the
+# invariant stayed red with no sanctioned write to clear it. `due --approved-on` now rewrites that ONE
+# line in the same write as the date: only when exactly one such line exists at a line start and the
+# phrase appears nowhere else, only on the --approved-on route, never off a blank read (28 Sep 2026),
+# and the Description must not have moved between the read and the write.
+LETTER_DEADLINE_PHRASE = "DEADLINE FROM THE LETTER:"
+LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b[^\n]*$", re.M)
+
+
+def letter_deadline_rewrite(description, new_iso, ruling_id):
+    """(new Description or None, what happened). None means: write nothing to the Description."""
+    text = str(description or "")
+    if not text.strip():
+        return None, "not touched: the Description reads blank, and a blank read is a STOP"
+    count = text.count(LETTER_DEADLINE_PHRASE)
+    if count == 0:
+        return None, "no letter-deadline line in the Description"
+    lines = list(LETTER_DEADLINE_LINE_RE.finditer(text))
+    if count != 1 or len(lines) != 1:
+        return None, (f"not touched: the letter-deadline phrase appears {count} times "
+                      f"({len(lines)} at a line start with a date), so which line rules is not certain")
+    m = lines[0]
+    old = m.group(1)
+    if old == new_iso:
+        return None, f"the letter-deadline line already reads {new_iso}"
+    new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso} (moved from {old} on Kevin's approval recorded on "
+                f"{ruling_id})")
+    return text[:m.start()] + new_line + text[m.end():], f"letter-deadline line {old} -> {new_iso}"
+
+
 def cmd_due(args):
     try:
         new_due = datetime.strptime(args.date, "%Y-%m-%d").date()
@@ -9606,14 +9689,49 @@ def cmd_due(args):
     }
     if not at_approval:
         write[AF["status"]] = status
+    # THE STAMPED LETTER LINE (finding 1529): --approved-on only, and only when the card Kevin approved
+    # itself speaks of the letter-deadline line, so an approval of a reminder date never rewrites what a
+    # letter said. Read and written by field id, like everything else here.
+    letter_desc, letter_said = None, ""
+    if elsewhere:
+        try:
+            ruling_text = approved_elsewhere_text((get_task(elsewhere).get("fields") or {}))
+        except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
+            ruling_text, letter_said = "", f"not touched: {elsewhere} could not be re-read ({str(exc)[:120]})"
+        if LETTER_DEADLINE_PHRASE.lower() in ruling_text.lower():
+            letter_desc, letter_said = letter_deadline_rewrite(fields.get(AF["description"]),
+                                                               new_due.isoformat(), elsewhere)
+        elif not letter_said and LETTER_DEADLINE_PHRASE in str(fields.get(AF["description"]) or ""):
+            letter_said = (f"not touched: the card approved on {elsewhere} does not speak of the "
+                           "letter-deadline line")
+        if letter_desc is not None:
+            # The Description must be exactly what was read: a write computed off an older read would
+            # put back whatever someone added in between.
+            now_desc = (get_task(args.task).get("fields") or {}).get(AF["description"])
+            if str(now_desc or "") != str(fields.get(AF["description"]) or ""):
+                print(json.dumps({"refused": args.task, "why": (
+                    "its Description changed between the read and the write, so the letter-deadline line "
+                    "is not rewritten off a stale copy. Nothing was written; run it again.")}))
+                return 2
+            write[AF["description"]] = letter_desc
+            # Before the DUE MOVED line, which stays the last note (see `added` above).
+            letter_note = (f"[{stamp} — agent-dispatch] LETTER LINE MOVED: {letter_said} in the Description, "
+                           f"with the due date, on Kevin's approval recorded on {elsewhere}.")
+            write[AF["notes"]] = cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + added.replace(
+                note, letter_note + "\n\n" + note)).strip(), task_id=args.task)
     patch_task(args.task, write)
     check = get_task(args.task).get("fields", {}) or {}
     if str(check.get(AF["dueDate"]) or "") != new_due.isoformat():
         sys.exit(f"ERROR: {args.task} reads due {check.get(AF['dueDate'])!r} after writing {new_due.isoformat()}")
+    if letter_desc is not None and str(check.get(AF["description"]) or "") != letter_desc:
+        sys.exit(f"ERROR: {args.task}'s Description does not read back as written after the letter-deadline "
+                 "line was moved; check it by hand.")
     print(json.dumps({"due": args.task, "from": old, "to": new_due.isoformat(),
                       "status": "Approval" if at_approval else status,
                       **({"leftAtApproval": True} if at_approval else {}),
-                      **({"approvedOn": elsewhere} if elsewhere else {})}))
+                      **({"approvedOn": elsewhere} if elsewhere else {}),
+                      **({"letterLine": letter_said, "letterLineMoved": letter_desc is not None}
+                         if letter_said else {})}))
     return 0
 
 
@@ -9656,6 +9774,66 @@ def cmd_hard_deadline_off(args):
     if check.get(HARD_DEADLINE_FIELD):
         sys.exit(f"ERROR: {args.task} still reads a Hard Deadline after unticking it")
     print(json.dumps({"hardDeadlineOff": args.task, "approvedOn": elsewhere}))
+    return 0
+
+
+# ─── A COMPLETION DATE ON AN OPEN TASK (finding 20261201-agent-dispatch-1519) ───
+# A task closed in error and reopened by hand kept its Completion Date, so it counted as November's
+# throughput for work not done, and the daily check flagged it. Kevin approved clearing it and no door
+# could: record-field holds only Tenants.Notes and a hand-rolled PATCH is forbidden. This door does one
+# thing: blank the Tasks Completion Date on a task that is NOT Completed, under an approved card that
+# names the task (the same --approved-on bar as `due` and `hard-deadline-off`) and whose quoted words
+# name the field. It never writes a date, never touches Status, and re-reads before and after the write.
+COMPLETION_FIELD_WORDS = "completion date"
+
+
+def cmd_clear_completion(args):
+    why = " ".join(str(args.why or "").split())
+    if len(why) < 10:
+        sys.exit("ERROR: --why needs Kevin's words or the reason, in a sentence")
+    elsewhere = str(getattr(args, "approved_on", "") or "").strip()
+    if not elsewhere:
+        sys.exit(f"ERROR: refusing to clear the Completion Date on {args.task}: only an approved card that names "
+                 "this task clears it (--approved-on <that card> --quote \"<his words naming it>\").")
+    rec = get_task(args.task)
+    fields = rec.get("fields") or {}
+    blocked = approved_elsewhere_problem(elsewhere, args.quote, args.task, fields)
+    if blocked:
+        print(json.dumps({"refused": args.task, "why": blocked}))
+        return 2
+    if COMPLETION_FIELD_WORDS not in _norm_words(FEEDBACK_STAMP.sub(" ", args.quote or "")):
+        print(json.dumps({"refused": args.task, "why": (
+            "Kevin's quoted words do not name the field: they must say 'Completion Date', so an approval "
+            "of some other change on this task is never spent on this one")}))
+        return 2
+    status = sel(fields.get(AF["status"]))
+    if status == "Completed":
+        print(json.dumps({"refused": args.task, "why": "the task is Completed: its Completion Date is right"}))
+        return 2
+    was = str(fields.get(AF["completion"]) or "")
+    if not was.strip():
+        print(json.dumps({"refused": args.task, "why": "its Completion Date is already blank; nothing to clear"}))
+        return 2
+    # Re-read just before the write: a task closed in between keeps the date its close wrote.
+    now_f = (get_task(args.task).get("fields") or {})
+    if sel(now_f.get(AF["status"])) == "Completed" or str(now_f.get(AF["completion"]) or "") != was:
+        print(json.dumps({"refused": args.task, "why": (
+            "its Status or Completion Date changed between the read and the write. Nothing was written; read "
+            "it again.")}))
+        return 2
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = approved_elsewhere_note(stamp, args.task, elsewhere, args.quote,
+                                   f"Completion Date {was} cleared on an open task ({status or 'no status'}; {why})")
+    patch_task(args.task, {
+        AF["completion"]: None,
+        AF["notes"]: cap_notes((str(now_f.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task),
+    })
+    check = get_task(args.task).get("fields", {}) or {}
+    if str(check.get(AF["completion"]) or "").strip():
+        sys.exit(f"ERROR: {args.task} still reads a Completion Date after clearing it")
+    if sel(check.get(AF["status"])) != status:
+        sys.exit(f"ERROR: {args.task} reads Status {sel(check.get(AF['status']))!r} after the clear, not {status!r}")
+    print(json.dumps({"completionCleared": args.task, "was": was, "status": status, "approvedOn": elsewhere}))
     return 0
 
 
@@ -10233,6 +10411,62 @@ def signature_watch_registered(task_id):
     except OSError:
         pass
     return False
+
+
+# ─── A SIGN TASK WHOSE DOCUMENT NEVER WENT OUT (findings 20261129-agent-dispatch-1491 and -1495) ───
+# An approved SIGN carry-out can go moot before it is sent: the other side confirmed the agreement
+# another way, or the tenant moved out and Kevin withdrew it. The signature-watch gate above then has
+# no honest door: arming a watch on an agreement that was never sent is a false record. `complete
+# --not-sent "<why>" --evidence "<what was checked>"` is that door, and it opens ONLY when nothing on
+# record says the document went: no watch row, no Adobe send row (intent, uncertain or sent: an intent
+# row means Send may have been pressed), no email send row, no robot signature row for the task, and no
+# SENT stamp written by a send script on its Notes. A ledger that cannot be read refuses, never "none".
+ADOBE_SENT_LEDGER = os.environ.get(
+    "ADOBE_SENT_LEDGER",
+    os.path.expanduser("~/knowledge-os/logs/agent-dispatch/sent-adobe.jsonl"))
+EMAIL_SENT_LEDGER = os.environ.get(
+    "EMAIL_SENT_LEDGER",
+    os.path.expanduser("~/knowledge-os/logs/agent-dispatch/sent-email.jsonl"))
+NOT_SENT_MARK = "NOT SENT, CLOSED WITHOUT A SIGNATURE REQUEST:"
+NOT_SENT_MIN = 20
+SEND_STAMP_RE = re.compile(r"^\[[^\]\n]*— (?:adobe-send|send-email|send-letter)\] SENT\b", re.M)
+
+
+def _ledger_rows_for_task(path, task_id):
+    """Every row of a JSONL ledger that names this task, or raises OSError when the file cannot be
+    read. A missing ledger is a refusal too: it proves nothing about what was sent."""
+    rows = []
+    with open(path) as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("task") == task_id:
+                rows.append(row)
+    return rows
+
+
+def sign_sent_trace(task_id, notes):
+    """Why the record says this SIGN task's document may have gone out, as a list ([] when nothing
+    does). Every source the send doors write is read; any row at all for the task counts."""
+    found = []
+    for what, path in (("a signature watch row", SIGNATURE_WATCH_LEDGER),
+                       ("an Adobe send row", ADOBE_SENT_LEDGER),
+                       ("an email send row", EMAIL_SENT_LEDGER),
+                       ("a robot signature row", SIGN_FOR_KEVIN_LEDGER)):
+        try:
+            rows = _ledger_rows_for_task(path, task_id)
+        except OSError as exc:
+            found.append(f"the ledger {path} could not be read ({exc.__class__.__name__}), so it cannot "
+                         "show the document never went")
+            continue
+        if rows:
+            kinds = sorted({str(r.get("cmd") or r.get("event") or "row") for r in rows})
+            found.append(f"{what} for this task in {path} ({', '.join(kinds)})")
+    if SEND_STAMP_RE.search(str(notes or "")):
+        found.append("a SENT stamp from a send script in its Notes")
+    return found
 
 
 # ─── SIGN AS KEVIN: the robot signs once Kevin approves (Kevin, 16 Oct 2026) ───
@@ -12411,6 +12645,43 @@ def decided_card_verdict(t):
     return marks[-1].group(1)
 
 
+ESCALATED_HOLDER_RE = re.compile(
+    r"^\[[^\]\n]*— agent-dispatch\] Escalated to Kevin as a decision card \(holder ([^)]*)\)", re.M)
+DECIDED_PARK_LINE_RE = re.compile(r"^\[[^\]\n]*— agent-dispatch\] Parked until \d{4}-\d{2}-\d{2} on Kevin's answer", re.M)
+
+
+def decided_carry_out(t):
+    """Kevin's verdict ('Approved as-is') when this is a decision card the dispatcher closed whose answer
+    is still owed as a carry-out by the agent that asked it, else ''.
+
+    Finding 20261119-agent-dispatch-1379: Kevin approved option A on a decision card, the card was closed
+    (Approval Outcome cleared, the verdict archived on top of the Agent Output), and the next dispatch
+    queued the task as kind new under a prepare-only brief, so the approved filing never happened.
+    NARROW ON PURPOSE. All of these, read off stamps only code writes:
+      - decided_card_verdict passes: the output opens 'DECIDED (Kevin, ...): Approved...', the stamped
+        'Decision carried out' line is in Notes and no card was SUBMITTED after it;
+      - the verdict is Approved as-is (an answer with edits is his words to read, and stays new work);
+      - no park on his answer follows the mark (`decided --until`: his answer was to wait);
+      - the task is still held by exactly the holder the escalation stamp names (a route or a hand-over
+        to someone else carried the decision out by moving the work, and the new holder prepares);
+      - the task is live (not at Approval, Completed or Cancelled) and carries no verdict of its own."""
+    if t.get("outcome") or t.get("status") in ("Approval", "Completed", "Cancelled"):
+        return ""
+    if decided_card_verdict(t) != "Approved as-is":
+        return ""
+    notes = str(t.get("notes") or "")
+    marks = list(DECIDED_MARK_LINE_RE.finditer(notes))
+    if not marks or DECIDED_PARK_LINE_RE.search(notes[marks[-1].end():]):
+        return ""
+    holders = ESCALATED_HOLDER_RE.findall(notes[:marks[-1].start()])
+    if not holders:
+        return ""
+    held = sorted(h.strip() for h in holders[-1].split(",") if h.strip())
+    if not held or held != sorted(t.get("teamMemberIds") or []):
+        return ""
+    return "Approved as-is"
+
+
 def plan_repair_closable(t):
     """The card id when this is a 'YOUR TURN PLAN REFUSED' task whose card's plan now passes the window's
     own check (a positive PLAN OK, never 'could not check'), or whose plan is gone while the card no longer
@@ -12483,7 +12754,30 @@ def cmd_complete(args):
     # and never watched — they sat as Adobe drafts for four days and the
     # watcher's ledger read "nothing registered and unsigned" the whole time.
     # Refusing HERE is the point: an unwatched agreement is invisible for ever.
-    if sign_output_needs_watch(t["agentOutput"]) and \
+    not_sent = " ".join(str(getattr(args, "not_sent", "") or "").split())
+    not_sent_note = ""
+    if not_sent:
+        # THE NEVER-SENT DOOR (findings 1491 and 1495). Narrow on purpose: a SIGN carry-out only, a close
+        # only, a reason and evidence in sentences, and nothing on record saying the document went.
+        if not sign_output_needs_watch(t["agentOutput"]):
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent is only for a SIGN carry-out (an "
+                     "approved output with a SIGNERS: line), and this output has none.")
+        if getattr(args, "keep_open", False):
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent closes the task and --keep-open "
+                     "leaves it open. Use one.")
+        evidence_said = " ".join(str(getattr(args, "evidence", "") or "").split())
+        if len(not_sent) < NOT_SENT_MIN or len(evidence_said) < NOT_SENT_MIN:
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent needs why it was never sent and "
+                     "--evidence needs what you checked to know it never went (Adobe's lists, the task's "
+                     f"trail), each in a sentence of at least {NOT_SENT_MIN} characters.")
+        trace = sign_sent_trace(args.task, t["notes"])
+        if trace:
+            sys.exit(f"ERROR: refusing to complete {args.task} as never sent: the record says the document "
+                     "may have gone out:\n" + "".join(f"       - {x}\n" for x in trace)
+                     + "       A sent agreement closes through the signature watch, not --not-sent.")
+        not_sent_note = (f"[{datetime.now(LONDON).strftime('%d %b %Y')} — agent] {NOT_SENT_MARK} "
+                         f"{not_sent[:600]}")
+    elif sign_output_needs_watch(t["agentOutput"]) and \
             not signature_watch_registered(args.task):
         sys.exit(
             f"ERROR: refusing to complete {args.task} — this is a SIGN "
@@ -12493,7 +12787,10 @@ def cmd_complete(args):
             f"{args.task} --agreement \"<Adobe agreement name>\" "
             "--then post|email\n"
             "       then complete. A signature request nobody is watching "
-            "is the 28 Aug 2026 four-drafts failure again.")
+            "is the 28 Aug 2026 four-drafts failure again.\n"
+            "       If the document was NEVER sent (the matter went moot or was withdrawn), close it as that:\n"
+            f"         python3 scripts/agent-dispatch.py complete {args.task} "
+            "--not-sent \"<why it was never sent>\" --evidence \"<what you checked>\"")
 
     # THE MINOR-EDITS GATE (Kevin's ruling, 26 Aug 2026). If he asked for an
     # edit, it must have been applied before the action. Refusing HERE rather
@@ -12608,6 +12905,8 @@ def cmd_complete(args):
                 "--not-signed \"<what happened instead>\"")
         sign_note = (f"[{datetime.now(LONDON).strftime('%d %b %Y')} — agent] {NOT_SIGNED_MARK} "
                      f"{not_signed[:600]}")
+    if not_sent_note:
+        sign_note = ((sign_note + "\n\n") if sign_note else "") + not_sent_note
 
     # THE DIARY GATE (Kevin, 18 Oct 2026). His yes on an "add to your diary?" card is the only way
     # an entry reaches his diary, so the card closes only on calendar-write.py's own ledger row for
@@ -13159,7 +13458,15 @@ def site_reachable(host, sites):
     """The allowlist entry that lets the robot sign in to HOST, or ''. Its own
     entry or the nearest parent, and it must hold a login with a sign-in page:
     TopCashback sat on the list from 7 Sep with no page, so no session check
-    or sign-in window could ever open it."""
+    or sign-in window could ever open it.
+
+    THE BROWSER'S OWN RULE, AND NOTHING LOOSER (finding 20261129-agent-dispatch-1496). A host is on the
+    list exactly when agent-browser.js hostAllowed says so: it IS an entry's key or one of the entry's
+    `hosts`, or a sub-domain of one. There used to be a fallback on the registrable domain (any listed
+    xero.com entry covered every *.xero.com host), so refund.xero.com read as reachable here while the
+    browser refused to open it: `block --kind SITE` was refused as "already on the list", SIGN-IN was
+    accepted for a site no sign-in could open, and the task sat on a TOOL wall with no card."""
+    host = str(host or "").strip().lower()
     best, matched = "", ""
     for h, entry in (sites or {}).items():
         # The longest MATCH decides, and the ENTRY is what comes back: a match on one of the entry's
@@ -13167,8 +13474,6 @@ def site_reachable(host, sites):
         for d in entry_hosts(h, entry):
             if (host == d or host.endswith("." + d)) and len(d) > len(matched):
                 best, matched = h, d
-    if not best:
-        best = signin_site_for("", "https://" + host + "/", sites) or ""
     v = sites.get(best) or {}
     # A site whose sign-ins live on separate profiles (Utilita's flats) has no
     # top-level page by design, and "Add a new site" treats it as covered, so
@@ -13622,6 +13927,32 @@ def without_done_marks(feedback):
     return out or None
 
 
+def wake_hold_problem(rec):
+    """Why a wake must write nothing on this fresh read of the task, or ''.
+
+    Two STOPs (Kevin, 2 Dec 2026, fix 4 item 7). A blank Notes read: the wall line lives in Notes, so a
+    blank read is a failed or wrong-keyed read, and writing "Notes + CLEARED line" over it would wipe the
+    trail (the 28 Sep 2026 Description wipe). And a task a PERSON holds: an Assignee, or a Team Member
+    that is not an AI agent this file works (ALL_AGENTS). Waking it would move a person's task to Today
+    and tell "the agent" to carry on. The one Assignee that is not a holder is the queue mark submit
+    writes on a card in Kevin's own queue (Status Approval, Assignee Kevin): a Your step card is woken
+    from there by his own "done", and refusing it would strand every KEVIN wall."""
+    f = (rec or {}).get("fields") or {}
+    if not str(f.get(AF["notes"]) or "").strip():
+        return ("its Notes read blank on the fresh read before the write, and a blank read is a STOP: "
+                "nothing was written")
+    people = [x for x in links(f.get(AF["teamMember"])) if x not in ALL_AGENTS]
+    if people:
+        return (f"a person holds it (Team Member {', '.join(people)} is not an AI agent), so it is theirs to "
+                "pick up: nothing was written")
+    who = f.get(AF["assignee"])
+    if who:
+        email = str((who.get("email") if isinstance(who, dict) else "") or "").strip().lower()
+        if not (sel(f.get(AF["status"])) == "Approval" and email == str(KEVIN_AIRTABLE_EMAIL).lower()):
+            return "a person is assigned it (Assignee is set), so it is theirs to pick up: nothing was written"
+    return ""
+
+
 def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     """Clear the wall and hand the task back to its agent, keeping Kevin's
     verdict. The ledger's `unblocked` event ends the idle rest at once, so an
@@ -13632,6 +13963,10 @@ def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     KEVIN STEP DONE lines out of Approval Feedback, in the same write, so one
     "done" can never clear a later wall."""
     rec = get_task(task_id)
+    held = wake_hold_problem(rec)
+    if held:
+        print(f"NOT WOKEN: {task_id}: {held}.", file=sys.stderr)
+        return None
     t = task_view(rec)
     cur = task_blocker(t["notes"])
     if cur and not same_wall(cur, b):
@@ -14171,7 +14506,9 @@ def cmd_unblock(args):
         sys.exit(f"ERROR: {args.task} has no open blocker.")
     woke = wake_blocked(args.task, b, f"evidence: {evidence[:400]}", by="agent")
     if not woke:
-        sys.exit(f"ERROR: {args.task}'s wall changed while this ran. Read the task again and retry.")
+        held = wake_hold_problem(get_task(args.task))
+        sys.exit(f"ERROR: {args.task} was not unblocked: "
+                 + (held if held else "its wall changed while this ran. Read the task again and retry") + ".")
     print(json.dumps({"unblocked": woke}))
 
 
@@ -18557,6 +18894,16 @@ def main():
                     help="the task his approval of the untick is recorded on (there is no other route)")
     hd.add_argument("--quote", required=True, help="his own words on that task, verbatim, naming this task")
 
+    cc = sub.add_parser("clear-completion",
+                        help="blank the Completion Date on an OPEN task (not Completed), on Kevin's approval "
+                             "recorded on a card that names the task and the field")
+    cc.add_argument("task")
+    cc.add_argument("--why", required=True, help="the reason, in a sentence")
+    cc.add_argument("--approved-on", required=True, metavar="RULINGTASKID",
+                    help="the card his approval of the clear is recorded on (there is no other route)")
+    cc.add_argument("--quote", required=True,
+                    help="his approved words on that card, verbatim, naming this task and 'Completion Date'")
+
     dr = sub.add_parser("delete-rows",
                         help="delete rows Kevin approved deleting, from a table on the DELETE_ALLOWED "
                              "allowlist in this file")
@@ -18632,6 +18979,9 @@ def main():
     c.add_argument("--not-signed", default="", metavar="REASON",
                    help="a SIGN AS KEVIN task the robot did not sign: say what happened instead; "
                         "recorded in Notes")
+    c.add_argument("--not-sent", dest="not_sent", default="", metavar="REASON",
+                   help="an approved SIGN carry-out whose document was NEVER sent (moot or withdrawn): say "
+                        "why, with --evidence; refused when any ledger or a SENT stamp shows it went")
     c.add_argument("--diary-not-written", default="", metavar="REASON",
                    help="an approved diary card calendar-write.py did not write: say why; "
                         "recorded in Notes")
@@ -18810,7 +19160,7 @@ def main():
             "handover": cmd_handover, "submit": cmd_submit_group, "roy-followups": cmd_roy_followups,
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,
-            "hard-deadline-off": cmd_hard_deadline_off,
+            "hard-deadline-off": cmd_hard_deadline_off, "clear-completion": cmd_clear_completion,
             "delete-rows": cmd_delete_rows, "record-field": cmd_record_field,
             "complete": cmd_complete, "verify": cmd_verify,
             "score": cmd_score, "reconcile": cmd_reconcile,

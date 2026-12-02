@@ -154,7 +154,7 @@ err, out = due(PAST, f"put {TARGET} back to {PAST}")
 print(json.dumps({"err": err, "out": out, "due": fields(TARGET).get(AF["dueDate"]),
                   "untouched": (TODAY + timedelta(days=1)).isoformat(), "notes": notes(TARGET)}))`);
     expect(r.err).toBe(null);
-    expect(r.out.why).toMatch(/is in the past$/);
+    expect(r.out.why).toMatch(/is in the past\. A past due date is set only on a card Kevin approved/);
     expect(r.out.refused).toBe('recBPOCOLLECT001');
     expect(r.due).toBe(r.untouched);       // nothing was written
     expect(r.notes).toBe('');
