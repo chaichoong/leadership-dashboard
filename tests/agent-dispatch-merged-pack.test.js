@@ -359,6 +359,16 @@ w._root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"
                                                             NameObject("/NeedAppearances"): BooleanObject(True)})
 form = os.path.join(INB, "filled-form.pdf"); w.write(open(form, "wb"))
 r = build([S1, form])`, /filled-form\.pdf has fillable form fields that a merged pack would not carry.*Attach it as its own file, or raise it/],
+    ['a signed source, and says why in plain words', `
+w = PdfWriter(); page = w.add_blank_page(*A4)
+sig = DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+                        NameObject("/FT"): NameObject("/Sig"), NameObject("/T"): TextStringObject("Signature1"),
+                        NameObject("/Rect"): RectangleObject([60, 100, 160, 120])})
+sref = w._add_object(sig)
+page[NameObject("/Annots")] = ArrayObject([sref])
+w._root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): ArrayObject([sref])})
+signed = os.path.join(INB, "signed.pdf"); w.write(open(signed, "wb"))
+r = build([S1, signed])`, /signed\.pdf is signed\. A merged pack would keep the visible mark, but the digital signature would stop verifying, so it is not sent inside a pack\. Send it as the email's own ATTACH \(one email, one file\), or raise it/],
     ['a name a pack already has (a card may name it)', `
 first = built()
 first_sha = aef.file_sha256(first)
@@ -436,5 +446,51 @@ print(json.dumps(submit(email(pack), [os.path.join(OURS, "gone", "documents-as-r
     expect(r.err).toMatch(/names no file here, and it has the name of the email's ATTACH file/);
     expect(r.err).not.toMatch(/Traceback/);
     expect(r.status).toBe('Today');
+  });
+
+  // Round 3 of the attack: the email reader kept the LAST of two ATTACH lines and document_action_problem
+  // read the FIRST with its own pattern, so an impostor under the first name passed both checks.
+  it('two ATTACH lines with an impostor under the first name are refused at submit', () => {
+    const r = py(`
+pack = built()
+os.makedirs(os.path.join(OURS, "other"))
+impostor = make_pdf(os.path.join(OURS, "other", "documents-as-received.pdf"), [("text", "Invented figure [approx.] 999,999 GBP.", A4)])
+second = make_pdf(os.path.join(OURS, "second.pdf"), [("text", "Another clean file.", A4)])
+out = email(pack).replace("\\nATTACH: " + pack, "\\nATTACH: " + pack + "\\nATTACH: " + second)
+assert out.count("ATTACH:") == 2
+print(json.dumps(submit(out, [impostor])))`);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/an email carries one ATTACH line; this one has two/);
+    expect(r.status).toBe('Today');
+  });
+
+  it('two identical ATTACH lines are refused too (one rule, no special case)', () => {
+    const r = py(`
+pack = built()
+out = email(pack).replace("\\nATTACH: " + pack, "\\nATTACH: " + pack + "\\nATTACH: " + pack)
+print(json.dumps(submit(out, [pack])))`);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/an email carries one ATTACH line; this one has two/);
+  });
+
+  it('document_action_problem sees the ATTACH file when the header is written "Attach:"', () => {
+    const r = py(`
+pack = built()
+out = email(pack).replace("\\nATTACH:", "\\nAttach:")
+print(json.dumps({"direct": M.document_action_problem(out, "Correspondence", "", set()),
+                  "control": M.document_action_problem(email(pack), "Correspondence", "", set()),
+                  "submit": submit(out, [])}))`);
+    expect(r.direct).toMatch(/the email's ATTACH header names 'documents-as-received\.pdf' but that file is not on the task/);
+    expect(r.control).toBe(r.direct);
+    expect(r.submit.code).toBe(1);
+    expect(r.submit.err).toMatch(/ATTACH header names 'documents-as-received\.pdf'/);
+  });
+
+  it('CONTROL: a single ATTACH card passes as before', () => {
+    const r = py(`
+pack = built()
+print(json.dumps(submit(email(pack), [pack])))`);
+    expect(r.code).toBe(0);
+    expect(r.status).toBe('Approval');
   });
 });

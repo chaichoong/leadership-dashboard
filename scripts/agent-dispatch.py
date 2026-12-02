@@ -9804,7 +9804,20 @@ def cmd_due(args):
 # of a pack: it copies the pages of PDFs that are as received, unchanged and in order, into
 # <inbound>/_packs/<task id>/<name>.pdf, with a sidecar of sha256 sums that agent_email_format.as_received checks.
 PACK_NAME_RE = re.compile(r"[A-Za-z0-9 _-]+\.pdf")      # used with fullmatch: no trailing newline
-TASK_ID_RE = re.compile(r"rec[A-Za-z0-9]{14}")         # used with fullmatch
+TASK_ID_RE = re.compile(r"rec[A-Za-z0-9]{14}")
+
+
+def _is_signature_field(field, depth=0):
+    """True when a PDF form field is a signature field (its own /FT, or every kid's, is /Sig)."""
+    try:
+        obj = field.get_object()
+        if obj.get("/FT") == "/Sig":
+            return True
+        kids = obj.get("/Kids")
+        kids = kids.get_object() if kids is not None and hasattr(kids, "get_object") else kids
+        return bool(kids) and depth < 8 and all(_is_signature_field(k, depth + 1) for k in kids)
+    except Exception:  # unreadable: not proved a signature, so the general refusal applies
+        return False         # used with fullmatch
 
 
 def _write_replacing(path, data):
@@ -9866,6 +9879,10 @@ def cmd_merge_received(args):
             fields = fields.get_object() if hasattr(fields, "get_object") else fields
         except Exception as exc:  # a PDF nobody can read never goes into a pack
             sys.exit(f"ERROR: {os.path.basename(real)} could not be read as a PDF ({type(exc).__name__}).")
+        if len(fields) and all(_is_signature_field(f) for f in fields):
+            sys.exit(f"ERROR: {os.path.basename(real)} is signed. A merged pack would keep the visible mark, but the "
+                     "digital signature would stop verifying, so it is not sent inside a pack. Send it as the "
+                     "email's own ATTACH (one email, one file), or raise it. Nothing was written.")
         if len(fields):
             # A pack drops the document's form settings, so a filled field can print blank (round 2 of the attack).
             sys.exit(f"ERROR: {os.path.basename(real)} has fillable form fields that a merged pack would not carry, "
@@ -11452,9 +11469,20 @@ def document_action_problem(output, task_type, notes, attached_now):
     count: that is the "old attachment still on the card" Kevin described.
     """
     fresh = set(attached_now or set()) | files_this_round(notes)
-    m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(output or ""), re.M)
-    if m:
-        name = os.path.basename(m.group(1).strip())
+    # The ATTACH path is the email reader's own, as in email_attach_copy_problem: a pattern of its
+    # own read the first of two ATTACH lines and missed "Attach:" (attack on PR 1078). Output that
+    # does not parse as an email keeps the pattern it always had.
+    try:
+        parsed = parse_email_output(output) if detect_kind(output) == "email" else None
+    except EmailFormatError:
+        parsed = None
+    if parsed is not None:
+        doc = str(parsed.get("attach") or "").strip()
+    else:
+        m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(output or ""), re.M)
+        doc = m.group(1).strip() if m else ""
+    if doc:
+        name = os.path.basename(doc)
         if name not in fresh:
             return (f"the email's ATTACH header names {name!r} but that file is not on the task "
                     f"from this round (on the task this round: {sorted(fresh) or 'nothing'}). "

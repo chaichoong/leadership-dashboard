@@ -547,6 +547,11 @@ def parse_output(output):
             )
         if key.strip().upper() in TEXT_HEADERS or key.strip().upper() in (PLAN_HEADER, PLAN_FOR_HEADER, FOLLOW_UP_HEADER):
             continue                                   # the text's, plan's and follow-up lines: never part of the email
+        if key.strip().upper() == "ATTACH" and "ATTACH" in headers:
+            # Kept the last and a check elsewhere read the first, so an impostor passed (attack on PR 1078).
+            raise EmailFormatError(
+                f"an email carries one ATTACH line; this one has two: {headers['ATTACH']!r} and "
+                f"{val.strip()!r}. Keep the one file the email sends")
         headers[key.strip().upper()] = val.strip()
 
     unknown = set(headers) - ALLOWED_HEADERS
