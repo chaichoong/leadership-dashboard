@@ -26,6 +26,14 @@ the reference tokens the creation-time TRACK RECORD uses. A same-house note in K
 and says "same house". This sheet only informs: nothing here refuses a submit or a send (a same-matter
 refusal at submit was built and removed on 2 Dec 2026).
 
+IMPROVEMENT ROUND (2 Dec 2026, general rules only): a team relayer's address (our mailboxes and the dispatcher's
+HUMANS roster) is never an identity; on a bill, invoice or payable task the payee joins other tasks naming it in
+their Task Name ("same payee") and the bank's payments to it (the PAID CHECK's own read and payee_words) are
+listed; a tenant named in a task with no links brings their live tenancy and house; the house is read from the
+Description too (and a street with only one of our houses on it places that house); a task the Description names
+by record id joins the matter; WHAT WE HOLD and THE MATTER SO FAR each keep about a quarter of the room; and the
+queue reuses a sheet under CACHE_HOURS old while the task and everything it matched are unchanged.
+
 Pure where it can be. Every Airtable and Gmail call goes through the dispatcher module handed in as `d`,
 read late, so a test that replaces `d._request` or `d.history_gmail` drives this code unchanged.
 """
@@ -33,6 +41,7 @@ read late, so a test that replaces `d._request` or `d.history_gmail` drives this
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -67,6 +76,41 @@ TASK_TENANCIES = "fldmne4RYJU22ICub"
 
 # A managing agent shared by this share of the houses or more is us (self-managed), not an identity.
 MANAGER_SHARED_SHARE = 0.4
+
+# SIZE SHARES (improvement round, 2 Dec 2026). WHAT WE HOLD and THE MATTER SO FAR are each guaranteed about a
+# quarter of the room; KEVIN SAID BEFORE takes the rest and whatever the other two leave unused.
+HOLD_SHARE = 0.25
+MATTER_SHARE = 0.25
+CUT_RESERVE = 600               # room for the cut lines themselves
+
+# THE BANK ON MONEY TASKS: payments to the payee in this many days, read with the PAID CHECK's own read.
+BANK_DAYS = 120
+BANK_LINES_MAX = 15
+# Tenants and Tenancies (js/config.js tenantName, tenantTenancies, tenProperty, tenStartDate, tenEndDate,
+# tenUnitRef). The Property lookup gives the house's short name.
+TENANT_NAME = "fldxBKW7QnujSDWqA"
+TENANT_TENANCIES = "fldWijr5nOIcKJMP4"
+TENANCY_PROPERTY = "fldxfIa0W1nqCbLo2"
+TENANCY_START = "fld2rPXwwV8dXb1zF"
+TENANCY_END = "fldwHhhKAq4f1nY9e"
+TENANCY_UNIT = "fldql2nyQlPfkPP4p"
+TX_ACCOUNT_ALIAS = "fldBrjlbeaKFm3WzQ"   # Transactions: account alias (js/config.js txAccountAlias)
+# Task ids a Description names ("CHILD OF recX", a digest of tasks): an explicit reference is identity.
+REC_ID_RE = re.compile(r"(?<![A-Za-z0-9])rec[A-Za-z0-9]{14}(?![A-Za-z0-9])")
+REF_TASKS_MAX = 20
+
+# THE CACHE (improvement round): a sheet built less than CACHE_HOURS ago is reused by the queue when the task's
+# own Description, Notes and Approval Outcome and every task it matched are as they were.
+CACHE_ENV = "MATTER_SHEET_CACHE"
+DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), "knowledge-os", "logs", "matter-sheet", "cache")
+CACHE_HOURS = 6
+
+# A bill, invoice or payable task: its payee is the counterparty (rule 2 of the improvement round).
+MONEY_PREFIX_RE = re.compile(r"^\s*(?:[A-Z][A-Z +&/()-]*:\s*)*(?:PAYABLE|PAY|BILL|INVOICE)\s*:")
+CAPS_BEFORE_BILL_RE = re.compile(r"((?:[A-Z][\w&'.-]*\s+){1,4})(?:invoices?|bills?)\b")
+PAYEE_PREFIX_RE = re.compile(r"^\s*(?:[A-Z][A-Z +&/()-]*:\s*)+")
+PAYEE_LEAD_RE = re.compile(r"^(?:pay(?:ing)?|paid)\s+(?:the\s+)?", re.I)
+PAYEE_END_RE = re.compile(r"\s(?:invoices?|inv|bills?|statement|for|re|ref|due|of)\b|\s[-–—]\s|[,:;(£#]|\d", re.I)
 
 NOT_CHECKED = "NOT CHECKED:"
 NOT_BUILT = "NOT BUILT:"
@@ -162,6 +206,36 @@ def display_name(sender):
     return " ".join(s.split())
 
 
+def relayers(d):
+    """Addresses that relay other people's matters: our own mailboxes and the team roster the dispatcher hands
+    work to (HUMANS). A relayer is never an identity: one team member forwards dozens of unrelated matters."""
+    own = {str(a).lower() for a in (getattr(d, "OWN_ADDRESSES", None) or set())}
+    return own | {str(a).lower() for a in (getattr(d, "HUMANS", None) or {})}
+
+
+def identity_sender(d, f):
+    """The task's sender address when it identifies a matter, else '' (no sender, or a relayer)."""
+    sender = email_of(f.get(d.AF["inboundSender"]))
+    return "" if sender in relayers(d) else sender
+
+
+def payee_of(name):
+    """The payee a bill, invoice or payable task names, or '' (rule 2). The words after the lane prefix, up to
+    the first invoice word, dash, comma, number or amount: "PAYABLE: Acme Drains invoice 12 GBP 90" -> "Acme Drains"."""
+    name = str(name or "")
+    if MONEY_PREFIX_RE.match(name):
+        rest = PAYEE_LEAD_RE.sub("", PAYEE_PREFIX_RE.sub("", name).strip())
+        cut = PAYEE_END_RE.search(rest)
+        phrase = rest[:cut.start()] if cut else rest
+    else:
+        # No money prefix: only a run of capitalised words directly before "invoice" or "bill" is a payee
+        # ("pay Acme Drains invoice 12"); "the gas engineer invoices" names nobody.
+        mm = CAPS_BEFORE_BILL_RE.search(name)
+        phrase = mm.group(1) if mm else ""
+    phrase = _company_core(" ".join(PAYEE_LEAD_RE.sub("", phrase.strip()).split()))
+    return phrase if len(phrase) >= 4 else ""
+
+
 def kevin_notes(fh, approval_feedback="", as_at=None):
     """His notes on one task, oldest first: each Feedback History stamp with ALL its words up to the next
     stamp (a note can run over several lines), plus a live Approval Feedback not archived yet. Snooze-only
@@ -252,6 +326,39 @@ class Context:
         self._book = None
         self._book_error = ""
         self._vault = None
+        self._tenants = None
+        self._tenants_error = ""
+        self._bank = {}
+
+    def tenants(self):
+        """Every Tenants row (name, tenancies), read once per queue."""
+        if self._tenants is None and not self._tenants_error:
+            try:
+                self._tenants = read_all(self.d, self.d.TENANTS_TABLE, None, [TENANT_NAME, TENANT_TENANCIES])
+            except ReadError as exc:
+                self._tenants_error = str(exc)
+        return self._tenants or [], self._tenants_error
+
+    def bank(self, since):
+        """Bank lines after `since`, through the PAID CHECK's own read (fetch_bank_lines), once per queue and
+        start date. Returns (lines, error). The reader adds the account alias to the same read."""
+        if since not in self._bank:
+            d, raw = self.d, {}
+
+            def reader(table, formula=None, fields=None):
+                rows = read_all(d, table, formula, list(fields or []) + [TX_ACCOUNT_ALIAS])
+                for r in rows:
+                    raw[r.get("id")] = r
+                return rows
+            try:
+                lines = d.fetch_bank_lines(since, records=reader)
+                for b in lines:
+                    acc = ((raw.get(b["id"]) or {}).get("fields") or {}).get(TX_ACCOUNT_ALIAS)
+                    b["account"] = ", ".join(str(a) for a in acc) if isinstance(acc, list) else str(acc or "")
+                self._bank[since] = (lines, "")
+            except Exception as exc:                                 # noqa: BLE001
+                self._bank[since] = ([], f"the bank read failed ({str(exc)[:120]})")
+        return self._bank[since]
 
     def out_of_time(self):
         return self.clock() - self.start > self.budget
@@ -334,16 +441,161 @@ def place_houses(d, rec, book):
     if not book:
         return [], "the Properties read failed"
     pid, how = d.place_task_house(f.get(d.AF["name"]) or "", book, f)
-    return ([pid] if pid else []), how
+    if pid:
+        return [pid], how
+    # Item 5 of the improvement round: the house was read from the task NAME only, so a task whose
+    # Description names the house ("the room in the shared house on <street>, <town>") placed none and its
+    # same-house notes never reached the sheet. The Description is read the same way, then a street named
+    # with no number places the one house on that street (two houses on it place none).
+    desc = str(f.get(d.AF["description"]) or "")[:4000]
+    pid = d.task_property_id(desc, book)
+    if pid:
+        return [pid], "the task's Description"
+    pid = street_house(str(f.get(d.AF["name"]) or "") + " " + desc, book)
+    if pid:
+        return [pid], "the street named in the task (the only house on it)"
+    return [], how
 
 
-def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
-    """KEVIN SAID BEFORE: lines (newest first) and the NOT CHECKED lines."""
+def street_house(text, book):
+    """The one house whose street (its short name without the number, two words or more) the text names
+    whole-word, or ''. A street with two of our houses on it names neither."""
+    streets = {}
+    for p in book:
+        street = re.sub(r"^\s*\d+[A-Za-z]?\s+", "", str(p.get("short") or "")).strip()
+        if street != str(p.get("short") or "").strip() and len(street.split()) >= 2:
+            streets.setdefault(street.lower(), []).append(p.get("id"))
+    hits = {s: ids for s, ids in streets.items() if whole_phrase(s, text)}
+    if len(hits) == 1:
+        ids = next(iter(hits.values()))
+        return ids[0] if len(ids) == 1 else ""
+    return ""
+
+
+def named_tenant(d, ctx, rec, book, ref_time):
+    """Rule 4: a task with no Properties, Tenants or Tenancies link that names a person matching exactly one
+    Tenants row by full name brings that tenant's live tenancy and its house. Returns (lines, checks, house ids)."""
+    f = rec.get("fields", {}) or {}
+    if _links(f.get(TASK_PROPERTIES)) or _links(f.get(TASK_TENANTS)) or _links(f.get(TASK_TENANCIES)):
+        return [], [], []
+    text = " ".join(str(f.get(d.AF[k]) or "") for k in ("name", "description"))[:4000]
+    rows, err = ctx.tenants()
+    if err:
+        return [], [f"{NOT_CHECKED} the Tenants table could not be read to match a name in the task: {err}"], []
+    hits = []
+    for r in rows:
+        nm = " ".join(str((r.get("fields") or {}).get(TENANT_NAME) or "").split())
+        if len(nm.split()) >= 2 and whole_phrase(nm, text):
+            hits.append((nm, r))
+    if not hits:
+        return [], [], []
+    if len({r.get("id") for _n, r in hits}) > 1:
+        return [f"- tenant: {len(hits)} Tenants rows match names in the task ("
+                + ", ".join(sorted({n for n, _r in hits})) + "), so none is used"], [], []
+    nm, r = hits[0]
+    tlink = f"https://airtable.com/{d.BASE_ID}/{d.TENANTS_TABLE}/{r.get('id')}"
+    lines = [f"- tenant {nm} ({r.get('id')}, matched by full name in the task) [{tlink}]"]
+    live, house_ids = [], []
+    for ty in _links((r.get("fields") or {}).get(TENANT_TENANCIES)):
+        try:
+            got = d._request("GET", f"/{d.TENANCIES_TABLE}/{ty}?returnFieldsByFieldId=true")
+        except Exception as exc:                                     # noqa: BLE001
+            return lines, [f"{NOT_CHECKED} tenancy {ty} could not be read ({str(exc)[:100]})"], []
+        tf = (got or {}).get("fields") if isinstance(got, dict) else None
+        if not isinstance(tf, dict):
+            return lines, [f"{NOT_CHECKED} tenancy {ty} read returned no record"], []
+        start, end = str(tf.get(TENANCY_START) or "")[:10], str(tf.get(TENANCY_END) or "")[:10]
+        day = ref_time.astimezone(LONDON).date().isoformat()
+        if (start and start > day) or (end and end < day):
+            continue
+        prop = tf.get(TENANCY_PROPERTY)
+        prop = str(prop[0] if isinstance(prop, list) and prop else prop or "").strip()
+        unit = tf.get(TENANCY_UNIT)
+        unit = str(unit[0] if isinstance(unit, list) and unit else unit or "")
+        hid = next((p.get("id") for p in book if prop and prop.lower() in (str(p.get("short") or "").strip().lower(),
+                                                                            str(p.get("name") or "").strip().lower())), "")
+        if hid and hid not in house_ids:
+            house_ids.append(hid)
+        live.append(f"    live tenancy {ty}: {unit or 'unit not set'}, from {start or 'start not set'} to "
+                    f"{end or 'no end date'}, house {prop or 'not set'}"
+                    + (f" ({hid})" if hid else " (not matched to a Properties row)")
+                    + f" [https://airtable.com/{d.BASE_ID}/{d.TENANCIES_TABLE}/{ty}]")
+    lines += live or ["    no live tenancy on this tenant"]
+    return lines, [], house_ids
+
+
+def ref_tasks(d, rec):
+    """Tasks the Description names by record id (an explicit reference is the same matter). (records, checks)."""
     f = rec.get("fields", {}) or {}
     me = rec.get("id")
-    sender = email_of(f.get(d.AF["inboundSender"]))
-    if sender in getattr(d, "OWN_ADDRESSES", set()):
-        sender = ""
+    ids = []
+    for i in REC_ID_RE.findall(str(f.get(d.AF["description"]) or "")):
+        if i != me and i not in ids:
+            ids.append(i)
+    ids = ids[:REF_TASKS_MAX]
+    if not ids:
+        return [], []
+    formula = "OR(" + ",".join(f"RECORD_ID()='{i}'" for i in ids) + ")"
+    try:
+        got = read_all(d, d.TASKS, formula)
+    except ReadError as exc:
+        return [], [f"{NOT_CHECKED} the tasks this one names by id could not be read: {exc}"]
+    return [t for t in got if t.get("id") in ids], []
+
+
+def payee_tasks(d, rec, payee):
+    """Rule 2: other tasks whose Task Name names the payee, whole-word. (records, checks)."""
+    if not payee:
+        return [], []
+    q = "'" + payee.lower().replace("\\", "\\\\").replace("'", "\\'") + "'"
+    try:
+        got = read_all(d, d.TASKS, f"FIND({q}, LOWER({{Task Name}}&''))", max_records=MATTER_TASKS_MAX)
+    except ReadError as exc:
+        return [], [f"{NOT_CHECKED} the task board could not be searched for the payee {payee}: {exc}"]
+    me = rec.get("id")
+    return [t for t in got if t.get("id") != me
+            and whole_phrase(payee, (t.get("fields") or {}).get(d.AF["name"]) or "")], []
+
+
+def bank_lines(d, ctx, payee, ref_time, as_at):
+    """Rule 3: payments to the payee in the BANK_DAYS days to the sheet's moment, newest first, read with the
+    PAID CHECK's own read and matched with its own payee_words. (lines, checks)."""
+    words = d.payee_words(payee)
+    if not words:
+        return [], [f"{NOT_CHECKED} the bank: the payee \"{payee}\" has no word the PAID CHECK can match on"]
+    since = (ref_time.astimezone(LONDON).date() - timedelta(days=BANK_DAYS)).isoformat()
+    rows, err = ctx.bank(since)
+    if err:
+        return [], [f"{NOT_CHECKED} {err}, so payments to {payee} are not listed"]
+    day = ref_time.astimezone(LONDON).date().isoformat()
+    hits = [b for b in rows if b["amount"] < 0 and words <= d.payee_words(b["name"], bank=True)
+            and (as_at is None or b["date"] < day)]
+    hits.sort(key=lambda b: b["date"], reverse=True)
+    head = (f"- bank: payments to {payee} (words {', '.join(sorted(words))}) from {since} to {day}, "
+            "the PAID CHECK's own read")
+    if not hits:
+        return [head + ": none found"], []
+    out = [head + ":"]
+    for b in hits[:BANK_LINES_MAX]:
+        out.append(f"    {b['date']} £{abs(b['amount']):,.2f} from {b.get('account') or 'account not set'} "
+                   f"\"{b['name'][:60]}\" ({b['id']})")
+    if len(hits) > BANK_LINES_MAX:
+        out.append(f"    and {len(hits) - BANK_LINES_MAX} older payment(s) not listed")
+    return out, []
+
+
+TIER_FIRST = ("same matter", "same payee", "same contact")
+
+
+def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at, payee_ids=()):
+    """KEVIN SAID BEFORE: (lines, NOT CHECKED lines, searched line, sources). Same-matter, same-payee and
+    same-contact notes come first, then same-house and same-agent ones; newest first within each.
+    `sources` names every task whose notes were used, with the size of its notes, for the cache key."""
+    f = rec.get("fields", {}) or {}
+    me = rec.get("id")
+    sender = identity_sender(d, f)
+    relay = relayers(d)
+    payee_ids = set(payee_ids or ())
     tenants = set(_links(f.get(TASK_TENANTS)))
     tenancies = set(_links(f.get(TASK_TENANCIES)))
     by_id = {p.get("id"): p for p in book}
@@ -358,7 +610,7 @@ def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
     checks = []
     if err:
         checks.append(f"{NOT_CHECKED} Kevin's notes on other tasks could not be read: {err}")
-    found = []
+    found, sources = [], []
     for t in notes:
         tid = t.get("id")
         if tid == me:
@@ -368,6 +620,8 @@ def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
         why = []
         if tid in matter_ids:
             why.append("same matter")
+        if tid in payee_ids:
+            why.append("same payee")
         t_houses = set(_links(tf.get(TASK_PROPERTIES)))
         if not t_houses and book:
             placed = d.task_property_id(tname, book)
@@ -380,16 +634,22 @@ def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
                          or any(e and email_of(tf.get(d.AF["inboundSender"])) == e for _m, e in managers.values())):
             why.append("same managing agent")
         t_sender = email_of(tf.get(d.AF["inboundSender"]))
+        if t_sender in relay:
+            t_sender = ""
         if ((sender and t_sender == sender) or (tenants & set(_links(tf.get(TASK_TENANTS))))
                 or (tenancies & set(_links(tf.get(TASK_TENANCIES))))):
             why.append("same contact")
         if not why:
             continue
+        sources.append((tid, len(str(tf.get(d.AF["feedbackHistory"]) or "")),
+                        len(str(tf.get(d.AF["approvalFeedback"]) or ""))))
         for n in kevin_notes(tf.get(d.AF["feedbackHistory"]), tf.get(d.AF["approvalFeedback"]), as_at):
             found.append((n, tid, tname, why))
     found.sort(key=lambda x: (x[0]["when"] is not None, x[0]["when"] or datetime.min.replace(tzinfo=timezone.utc)),
                reverse=True)
-    # The live box (undated) is the newest of all, so it sorts first.
+    # The live box (undated) is the newest of all, so it sorts first; then same-matter notes before same-house
+    # ones (stable sorts, so newest first holds inside each group).
+    found.sort(key=lambda x: 0 if any(w in TIER_FIRST for w in x[3]) else 1)
     found.sort(key=lambda x: 0 if x[0].get("live") else 1)
     lines = []
     for n, tid, tname, why in found:
@@ -397,6 +657,8 @@ def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
         lines.append(f"- {when}, on {tid} \"{tname[:90]}\" ({'; '.join(why)}) [{_task_link(d, tid)}]:\n"
                      + "\n".join("    " + ln for ln in n["text"].splitlines()))
     looked = ["other tasks of this matter"]
+    if payee_ids:
+        looked.append(f"{len(payee_ids)} other task(s) naming the payee")
     if houses:
         looked.append("the same house (" + ", ".join(str((by_id.get(h) or {}).get("short") or h) for h in houses) + ")")
     else:
@@ -407,39 +669,55 @@ def section_kevin(d, ctx, rec, matter_ids, houses, book, as_at):
         sender and f"sender {sender}", tenants and f"{len(tenants)} tenant link(s)",
         tenancies and f"{len(tenancies)} tenancy link(s)") if x) + ")" if (sender or tenants or tenancies)
                   else "no contact (no sender, tenant or tenancy)")
-    return lines, checks, "searched: " + "; ".join(looked)
+    raw_sender = email_of(f.get(d.AF["inboundSender"]))
+    if raw_sender and raw_sender in relay:
+        looked.append(f"the sender {raw_sender} relays for the team, so it is not used as an identity")
+    return lines, checks, "searched: " + "; ".join(looked), sources
 
 
 def matter_terms(d, rec):
     """The creation-time TRACK RECORD's own terms: the sender's address and the reference tokens in the name
     and description (create-agent-task.py track_record_for). Never an address word."""
     f = rec.get("fields", {}) or {}
-    sender = email_of(f.get(d.AF["inboundSender"]))
+    sender = identity_sender(d, f)
     text = " ".join(str(f.get(d.AF[k]) or "") for k in ("name", "description"))[:2000]
     return d.history_terms([sender] if sender else [], d.reference_tokens(text))
 
 
-def section_matter(d, ctx, rec, terms, as_at):
-    """THE MATTER SO FAR: (lines oldest first, NOT CHECKED lines, matter task ids, searched line)."""
+def matter_tasks(d, rec, terms):
+    """Other tasks on the matter's terms, the formula's own test applied again in Python. (records, checks)."""
+    me = rec.get("id")
+    if not terms:
+        return [], []
+    try:
+        got = read_all(d, d.TASKS, matter_formula(d, terms), max_records=MATTER_TASKS_MAX)
+    except ReadError as exc:
+        return [], [f"{NOT_CHECKED} the task board could not be searched for this matter: {exc}"]
+    checks = ([f"{NOT_CHECKED} more than {MATTER_TASKS_MAX} tasks matched; only {MATTER_TASKS_MAX} were read"]
+              if len(got) >= MATTER_TASKS_MAX else [])
+    return [t for t in got if t.get("id") != me and _matches_terms(t, terms, d)], checks
+
+
+def section_matter(d, ctx, rec, terms, as_at, joined=None, gmail=True):
+    """THE MATTER SO FAR: (lines oldest first, NOT CHECKED lines, matter task ids, searched line).
+    `joined` is [(task record, label)] found by the board searches (the matter's terms, a task named by id,
+    the payee); gmail=False leaves the mailbox out (the cache check needs only the ids)."""
     me = rec.get("id")
     checks, events, ids = [], [], {me}
-    tasks = [rec]
-    if terms:
-        try:
-            got = read_all(d, d.TASKS, matter_formula(d, terms), max_records=MATTER_TASKS_MAX)
-            tasks += [t for t in got if t.get("id") != me and _matches_terms(t, terms, d)]
-            if len(got) >= MATTER_TASKS_MAX:
-                checks.append(f"{NOT_CHECKED} more than {MATTER_TASKS_MAX} tasks matched; only {MATTER_TASKS_MAX} were read")
-        except ReadError as exc:
-            checks.append(f"{NOT_CHECKED} the task board could not be searched for this matter: {exc}")
-    for t in tasks:
+    tasks = [(rec, "")]
+    seen = {me}
+    for t, label in joined or []:
+        if t.get("id") not in seen:
+            seen.add(t.get("id"))
+            tasks.append((t, label))
+    for t, label in tasks:
         tid = t.get("id")
         ids.add(tid)
         tf = t.get("fields", {}) or {}
         name = str(tf.get(d.AF["name"]) or "").strip()[:90]
         status = d.sel(tf.get(d.AF["status"]))
         link = _task_link(d, tid)
-        mine = " (this task)" if tid == me else ""
+        mine = " (this task)" if tid == me else (f" ({label})" if label else "")
         try:
             opened = datetime.fromisoformat(str(t.get("createdTime") or "").replace("Z", "+00:00"))
         except ValueError:
@@ -459,7 +737,9 @@ def section_matter(d, ctx, rec, terms, as_at):
             if before(when, as_at):
                 events.append((when, f"{tid}{mine} {status.lower()}: \"{name}\"", link))
     searched = "searched: tasks"
-    if terms:
+    if not gmail:
+        pass
+    elif terms:
         try:
             mail, note = d.history_gmail(terms, GMAIL_DAYS, max_pages=GMAIL_PAGES)
         except Exception as exc:                                     # noqa: BLE001
@@ -494,11 +774,13 @@ def _brain_terms(d, rec, houses, book):
             if v and v not in terms:
                 terms.append(v)
     sender = str(f.get(d.AF["inboundSender"]) or "")
+    addr = email_of(sender)
+    if addr in relayers(d):
+        return terms                     # a team relayer's own page is not this matter's
     dn = display_name(sender)
     if dn and len(dn) >= 4:
         terms.append(dn)
-    addr = email_of(sender)
-    if addr and addr not in getattr(d, "OWN_ADDRESSES", set()):
+    if addr:
         org = addr.split("@", 1)[1].split(".")[0]
         if len(org) >= 4 and org not in ("gmail", "googlemail", "hotmail", "outlook", "yahoo", "icloud", "live"):
             terms.append(org)
@@ -625,25 +907,37 @@ def house_lines(d, houses, how, book, book_err):
     return out, []
 
 
-def section_hold(d, ctx, rec, houses, how, book, book_err):
-    lines, checks = [], []
+def section_hold(d, ctx, rec, houses, how, book, book_err, extra_blocks=()):
+    """WHAT WE HOLD as (blocks, checks, page flags). A block is one unit for the size cut: the house lines, each
+    extra block (the named tenant, the bank), the form facts, then each brain page. The size cut drops whole
+    blocks from the end, so the brain pages go first and the house row last."""
+    blocks, checks = [], []
     h_lines, h_checks = house_lines(d, houses, how, book, book_err)
-    lines += h_lines
     checks += h_checks
+    if h_lines:
+        blocks.append(h_lines)
+    for b in extra_blocks:
+        if b:
+            blocks.append(list(b))
     hits, b_checks = brain_pages(d, ctx, rec, houses, book)
     checks += b_checks
     root = ctx.vault()[0]
     shown = hits[:PAGES_MAX]
-    pages = [page_block(p, why, root) for p, why in shown]
     if len(hits) > PAGES_MAX:
         checks.append(f"{NOT_CHECKED} {len(hits) - PAGES_MAX} more brain pages matched and are not printed: "
                       + "; ".join(os.path.relpath(p, root) for p, _w in hits[PAGES_MAX:]))
     if not hits and not b_checks:
-        lines.append("- brain pages: none whose file name names this house, its managing agent, the sender "
-                     "or a person or organisation in the task")
+        blocks.append(["- brain pages: none whose file name names this house, its managing agent, the sender "
+                       "or a person or organisation in the task"])
     f_lines, f_checks = form_fact_lines(houses)
     checks += f_checks
-    return lines, pages, f_lines, checks
+    if f_lines:
+        blocks.append(f_lines)
+    is_page = [False] * len(blocks)
+    for p, why in shown:
+        blocks.append(page_block(p, why, root))
+        is_page.append(True)
+    return blocks, checks, is_page
 
 
 # ─── assembly ────────────────────────────────────────────────────────
@@ -653,71 +947,199 @@ def _section(title, searched, checks, lines, empty):
     return head + (lines if lines else [empty])
 
 
-def build_sheet(d, ctx, rec, as_at=None, now=None):
-    """The sheet's text for one task record (read by id, fields by id)."""
+def _cost(lines):
+    return sum(len(x) + 1 for x in lines)
+
+
+def _fit_front(units, room):
+    """Keep units from the front while they fit (KEVIN SAID BEFORE is newest first; WHAT WE HOLD is in its
+    order of importance). Returns (kept, dropped)."""
+    kept, used = [], 0
+    for i, u in enumerate(units):
+        c = _cost(u)
+        if used + c > room:
+            return kept, units[i:]
+        kept.append(u)
+        used += c
+    return kept, []
+
+
+def share_out(budget, k_need, m_need, h_need):
+    """Rule 6: WHAT WE HOLD and THE MATTER SO FAR are each guaranteed about a quarter; KEVIN SAID BEFORE takes
+    the rest and any share left unused; what Kevin's notes leave goes back to the other two."""
+    budget = max(budget, 0)
+    h_alloc = min(h_need, int(budget * HOLD_SHARE))
+    m_alloc = min(m_need, int(budget * MATTER_SHARE))
+    k_alloc = budget - h_alloc - m_alloc
+    spare = max(0, k_alloc - k_need)
+    k_alloc -= spare
+    give = min(spare, h_need - h_alloc)
+    h_alloc += give
+    spare -= give
+    m_alloc += min(spare, m_need - m_alloc)
+    return k_alloc, m_alloc, h_alloc
+
+
+def assemble_sheet(header, k, m, h, max_chars=None):
+    """The sheet's text from its three sections, cut to the cap by rule 6. Each section is
+    (searched line, checks, units, empty line). Kevin's units are notes (newest and same-matter first), the
+    matter's are single lines (oldest first, so the newest win by cutting from the front), the hold's are
+    blocks in order of importance."""
+    max_chars = SHEET_MAX_CHARS if max_chars is None else max_chars
+    (k_s, k_c, k_u, k_e), (m_s, m_c, m_u, m_e), (h_s, h_c, h_u, h_e, is_page) = k, m, h
+
+    def render(kc, ku, mc, mu, hc, hu):
+        s1 = _section("KEVIN SAID BEFORE", k_s, kc, [ln for u in ku for ln in u], k_e)
+        s2 = _section("THE MATTER SO FAR", m_s, mc, [ln for u in mu for ln in u], m_e)
+        s3 = _section("WHAT WE HOLD", h_s, hc, [ln for u in hu for ln in u], h_e)
+        return "\n".join(header + s1 + [""] + s2 + [""] + s3) + "\n"
+
+    text = render(k_c, k_u, m_c, m_u, h_c, h_u)
+    if len(text) <= max_chars:
+        return text
+    fixed = len(render(k_c, [], m_c, [], h_c, []))
+    budget = max_chars - fixed - CUT_RESERVE
+    k_alloc, m_alloc, h_alloc = share_out(budget, _cost([ln for u in k_u for ln in u]),
+                                          _cost([ln for u in m_u for ln in u]), _cost([ln for u in h_u for ln in u]))
+    k_keep, k_drop = _fit_front(k_u, k_alloc)
+    m_rev, m_drop = _fit_front(list(reversed(m_u)), m_alloc)
+    m_keep = list(reversed(m_rev))
+    h_pairs = list(zip(h_u, is_page))
+    kept_pairs, dropped_pairs = [], []
+    used = 0
+    for u, pg in h_pairs:
+        c = _cost(u)
+        if used + c <= h_alloc:
+            kept_pairs.append((u, pg))
+            used += c
+        else:
+            dropped_pairs.append((u, pg))
+    kc, mc, hc = list(k_c), list(m_c), list(h_c)
+    if m_drop:
+        mc.insert(0, f"{NOT_CHECKED} cut for size: the {len(m_drop)} oldest line(s) of the matter are left out; "
+                  "open the tasks named here for the rest")
+    pages_out = [u for u, pg in dropped_pairs if pg]
+    other_out = [u for u, pg in dropped_pairs if not pg]
+    if other_out:
+        hc.insert(0, f"{NOT_CHECKED} cut for size: {len(other_out)} block(s) of records left out, the first lines: "
+                  + "; ".join(u[0][:80] for u in other_out))
+    if pages_out:
+        hc.insert(0, f"{NOT_CHECKED} cut for size: {len(pages_out)} brain page(s) left out, read them yourself: "
+                  + "; ".join(u[0].split(" [", 1)[-1].rstrip("]") for u in pages_out))
+    if k_drop:
+        kc.insert(0, f"{NOT_CHECKED} cut for size: Kevin's {len(k_drop)} oldest note(s) here are left out "
+                  "(same-house ones before same-matter ones)")
+    text = render(kc, k_keep, mc, m_keep, hc, [u for u, _pg in kept_pairs])
+    return text[:max_chars]
+
+
+def build_sheet(d, ctx, rec, as_at=None, now=None, cache=False):
+    """The sheet's text for one task record (read by id, fields by id). With cache=True (the queue), a sheet
+    built under CACHE_HOURS ago is reused when the task and everything it matched are unchanged."""
     now = now or datetime.now(timezone.utc)
+    ref_time = as_at or now
     f = rec.get("fields", {}) or {}
     tid = rec.get("id")
+    name = str(f.get(d.AF["name"]) or "")
     book, book_err = ctx.book()
     houses, how = place_houses(d, rec, book)
+    t_lines, t_checks, t_houses = named_tenant(d, ctx, rec, book, ref_time)
+    if not houses and t_houses:
+        houses, how = t_houses, "the named tenant's live tenancy"
     terms = matter_terms(d, rec)
-    m_lines, m_checks, matter_ids, m_searched = section_matter(d, ctx, rec, terms, as_at)
-    k_lines, k_checks, k_searched = section_kevin(d, ctx, rec, matter_ids, houses, book, as_at)
-    h_lines, pages, f_lines, h_checks = section_hold(d, ctx, rec, houses, how, book, book_err)
+    m_tasks, j_checks = matter_tasks(d, rec, terms)
+    r_tasks, r_checks = ref_tasks(d, rec)
+    payee = payee_of(name)
+    p_tasks, p_checks = payee_tasks(d, rec, payee)
+    joined = ([(t, "") for t in m_tasks] + [(t, "named by id in this task") for t in r_tasks]
+              + [(t, "same payee") for t in p_tasks])
+    matter_ids = {rec.get("id")} | {t.get("id") for t in m_tasks} | {t.get("id") for t in r_tasks}
+    payee_ids = {t.get("id") for t in p_tasks}
+    k_lines, k_checks, k_searched, sources = section_kevin(d, ctx, rec, matter_ids, houses, book, as_at, payee_ids)
+    key = ""
+    if cache and as_at is None:
+        key = cache_key(d, rec, matter_ids | payee_ids, sources)
+        hit = cache_read(tid, key, now)
+        if hit:
+            return hit
+    m_lines, m_checks, _ids, m_searched = section_matter(d, ctx, rec, terms, as_at, joined)
+    m_checks = j_checks + r_checks + p_checks + m_checks
+    if payee:
+        m_searched += f"; other tasks naming the payee \"{payee}\" (whole words, Task Name only)"
+    extra = []
+    h_extra_checks = list(t_checks)
+    if t_lines:
+        extra.append(t_lines)
+    if payee:
+        b_lines, b_checks = bank_lines(d, ctx, payee, ref_time, as_at)
+        extra.append(b_lines)
+        h_extra_checks += b_checks
+    blocks, h_checks, is_page = section_hold(d, ctx, rec, houses, how, book, book_err, extra)
+    h_checks = h_extra_checks + h_checks
     if as_at is not None:
         m_checks.append(f"{NOT_CHECKED} built as at {show_time(as_at)}: events, notes and emails after it are left "
                         "out, but each task's status and the brain pages and records are as they stand now")
-    header = [f"MATTER SHEET for {tid} \"{str(f.get(d.AF['name']) or '')[:120]}\"",
-              f"Built {show_time(now)}" + (f", as at {show_time(as_at)}" if as_at else "")
-              + ". Read this before anything else. Use what it holds, never ask Kevin for something on it, "
+    built = f"built {show_time(now)}" + (f", as at {show_time(as_at)}" if as_at else "")
+    header = [f"MATTER SHEET for {tid} \"{name[:120]}\" ({built})",
+              "Read this before anything else. Use what it holds, never ask Kevin for something on it, "
               "and quote the line you relied on.", ""]
+    k_units = [[ln] if "\n" not in ln else ln.split("\n") for ln in k_lines]
+    h_searched = ("searched: the Properties row and compliance page, the brain vault's file names, the form facts file"
+                  + ("; the tenant the task names" if t_lines or t_checks else "")
+                  + ("; the bank (payments to the payee)" if payee else ""))
+    text = assemble_sheet(header,
+                          (k_searched, k_checks, k_units, "- none found"),
+                          (m_searched, m_checks, [[ln] for ln in m_lines], "- nothing found"),
+                          (h_searched, h_checks, blocks, "- nothing found", is_page))
+    if cache and key:
+        cache_write(tid, key, now, text)
+    return text
 
-    def assemble(kl, kc, ml, mc, pg, hc):
-        s1 = _section("KEVIN SAID BEFORE", k_searched, kc, kl, "- none found")
-        s2 = _section("THE MATTER SO FAR", m_searched, mc, ml, "- nothing found")
-        s3 = _section("WHAT WE HOLD", "searched: the Properties row and compliance page, the brain vault's "
-                      "file names, the form facts file", hc, h_lines + [ln for p in pg for ln in p] + f_lines,
-                      "- nothing found")
-        return "\n".join(header + s1 + [""] + s2 + [""] + s3) + "\n"
 
-    text = assemble(k_lines, k_checks, m_lines, m_checks, pages, h_checks)
-    if len(text) <= SHEET_MAX_CHARS:
-        return text
-    # Over the cap. KEVIN SAID BEFORE is cut last, and only after both other sections are. First THE MATTER
-    # SO FAR keeps its newest MATTER_KEEP_LINES lines; then WHAT WE HOLD gives up whole brain pages, last
-    # first; then the matter's remaining oldest lines; and only then Kevin's oldest notes. Each cut is said
-    # in a NOT CHECKED line at the top of its section.
-    ml, mc = list(m_lines), list(m_checks)
-    pages_kept, dropped_pages = list(pages), []
-    hc = list(h_checks)
-    kl, kc = list(k_lines), list(k_checks)
+# ─── the cache (rule 7) ──────────────────────────────────────────────
 
-    def size():
-        return len(assemble(kl, kc, ml, mc, pages_kept, hc)) + 600     # room for the cut lines themselves
+def cache_dir():
+    return os.environ.get(CACHE_ENV) or DEFAULT_CACHE
 
-    cut_m = 0
-    while len(ml) > MATTER_KEEP_LINES and size() > SHEET_MAX_CHARS:
-        ml.pop(0)
-        cut_m += 1
-    while pages_kept and size() > SHEET_MAX_CHARS:
-        dropped_pages.insert(0, pages_kept.pop())
-    while ml and size() > SHEET_MAX_CHARS:
-        ml.pop(0)
-        cut_m += 1
-    cut_k = 0
-    while kl and size() > SHEET_MAX_CHARS:
-        kl.pop()
-        cut_k += 1
-    if cut_m:
-        mc.insert(0, f"{NOT_CHECKED} cut for size: the {cut_m} oldest line(s) of the matter are left out; "
-                  "open the tasks named here for the rest")
-    if dropped_pages:
-        hc.insert(0, f"{NOT_CHECKED} cut for size: {len(dropped_pages)} brain page(s) left out, read them yourself: "
-                  + "; ".join(p[0].split(" [", 1)[-1].rstrip("]") for p in dropped_pages))
-    if cut_k:
-        kc.insert(0, f"{NOT_CHECKED} cut for size: Kevin's {cut_k} oldest note(s) here are left out")
-    text = assemble(kl, kc, ml, mc, pages_kept, hc)
-    return text[:SHEET_MAX_CHARS]
+
+def cache_key(d, rec, ids, sources):
+    """What must be unchanged for a cached sheet to stand: the task's own Description, Notes and Approval
+    Outcome, the set of tasks it matched, and the size of Kevin's notes on every task section 1 used."""
+    import hashlib
+    f = rec.get("fields", {}) or {}
+    blob = json.dumps([str(f.get(d.AF["description"]) or ""), str(f.get(d.AF["notes"]) or ""),
+                       str(f.get(d.AF["approvalOutcome"]) or ""), sorted(i for i in ids if i),
+                       sorted(sources)], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def cache_read(tid, key, now):
+    path = os.path.join(cache_dir(), f"{tid}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        built = datetime.fromisoformat(got["built"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if got.get("key") != key or not (timedelta(0) <= now - built < timedelta(hours=CACHE_HOURS)):
+        return ""
+    text = str(got.get("text") or "")
+    first, _, rest = text.partition("\n")
+    first = re.sub(r"\(built ([^)]*)\)$", lambda mm: f"(built {mm.group(1)}, reused {show_time(now)})", first)
+    return first + "\n" + rest
+
+
+def cache_write(tid, key, now, text):
+    folder = cache_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        final = os.path.join(folder, f"{tid}.json")
+        tmp = f"{final}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"key": key, "built": now.isoformat(), "text": text}, fh)
+        os.replace(tmp, final)
+    except OSError as exc:
+        print(f"matter sheet cache not written for {tid} ({exc.__class__.__name__})", file=sys.stderr)
 
 
 def not_built(tid, why):
@@ -725,14 +1147,14 @@ def not_built(tid, why):
             f"python3 scripts/agent-dispatch.py matter-sheet {tid}\n")
 
 
-def sheet_for_id(d, ctx, tid, as_at=None):
+def sheet_for_id(d, ctx, tid, as_at=None, cache=False):
     try:
         rec = d.get_task(tid)
     except Exception as exc:                                         # noqa: BLE001
         return not_built(tid, f"the task could not be read ({str(exc)[:120]})")
     if not isinstance(rec, dict) or rec.get("id") != tid:
         return not_built(tid, "the task read returned no record")
-    return build_sheet(d, ctx, rec, as_at=as_at)
+    return build_sheet(d, ctx, rec, as_at=as_at, cache=cache)
 
 
 def write_sheet_file(queue_path, tid, text):
@@ -752,7 +1174,7 @@ def attach_to_queue(q, d, queue_path="", ctx=None):
     one time budget. Returns the count line. Never raises: a sheet that fails says so on the item."""
     ctx = ctx or Context(d)
     work = q.get("worklist") or []
-    built = budget = failed = 0
+    built = budget = failed = reused = 0
     write_err = ""
     for item in work:
         tid = item.get("id")
@@ -761,13 +1183,14 @@ def attach_to_queue(q, d, queue_path="", ctx=None):
             budget += 1
         else:
             try:
-                text = sheet_for_id(d, ctx, tid)
+                text = sheet_for_id(d, ctx, tid, cache=True)
             except Exception as exc:                                 # noqa: BLE001
                 text = not_built(tid, f"the build failed ({exc.__class__.__name__}: {str(exc)[:120]})")
             if text.startswith(f"MATTER SHEET for {tid}\n{NOT_BUILT}"):
                 failed += 1
             else:
                 built += 1
+                reused += 1 if ", reused " in text.split("\n", 1)[0] else 0
         item["matterSheet"] = text
         if queue_path:
             try:
@@ -775,10 +1198,12 @@ def attach_to_queue(q, d, queue_path="", ctx=None):
             except OSError as exc:
                 write_err = f"; sheet files not written ({exc.__class__.__name__})"
     line = (f"matter sheets: {built} built of {len(work)} worklist items"
+            + (f" ({reused} reused from the cache)" if reused else "")
             + (f", {budget} not built (time budget)" if budget else "")
             + (f", {failed} not built (read failed)" if failed else "") + write_err)
     counts = q.setdefault("counts", {})
     counts["matterSheetsBuilt"] = built
     counts["matterSheetsNotBuilt"] = budget + failed
+    counts["matterSheetsReused"] = reused
     q["matterSheetSummary"] = line
     return line

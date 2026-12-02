@@ -5260,7 +5260,9 @@ def cmd_matter_sheet(args):
     except ValueError:
         sys.exit(f"ERROR: --as-at {args.as_at!r} is not an ISO date or time (2026-11-24T12:00:00Z)")
     ctx = matter_sheet.Context(_ThisModule())
-    print(matter_sheet.sheet_for_id(_ThisModule(), ctx, args.task, as_at=as_at), end="")
+    # The cache is read only when asked for, and never with --as-at (a past moment is never cached).
+    use_cache = bool(getattr(args, "cache", False)) and as_at is None
+    print(matter_sheet.sheet_for_id(_ThisModule(), ctx, args.task, as_at=as_at, cache=use_cache), end="")
     return 0
 
 
@@ -18288,6 +18290,9 @@ def main():
     ms.add_argument("task")
     ms.add_argument("--as-at", dest="as_at", default=None,
                     help="ISO moment: use only events, notes and emails dated strictly before it")
+    ms.add_argument("--cache", action="store_true",
+                    help="reuse a sheet the queue built under 6 hours ago when nothing on the task or its matter "
+                         "changed (never with --as-at)")
 
     sc = sub.add_parser("score",
                         help="compute the Customer Service 24h metric, "
