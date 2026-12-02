@@ -745,3 +745,47 @@ describe('R4 and R5: HMRC however written, and format characters in the question
       expect(r.calls).toHaveLength(0);
     });
 });
+
+// ─── PR 1073, ATTACK ROUND 3 ─────────────────────────────────────────────────────────────────────
+describe('F1a: a revise that changed only white space or an invisible character is no edit', () => {
+  it.each([
+    ['R3a: a doubled space', SOURCING.replace('Cheapest proven:', 'Cheapest  proven:')],
+    ['R3b: a zero-width space', SOURCING.replace('Cheapest proven:', 'Cheapest proven:​')],
+    ['a line separator for a space', SOURCING.replace('Cheapest proven:', 'Cheapest proven:')],
+  ])('%s is refused as never edited, and the pre-edit question does not go', (_, now) => {
+    const r = ask({ fields: qCard(now, { ...MINOR, notes: archived('09 Mar 2026 09:45', FEEDBACK, SOURCING) }),
+      outputChangedAt: '2026-03-09T09:45:20.000Z' });
+    expect(r.exit).not.toBe(0);
+    expect(r.message).toMatch(/the card was never edited/);
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it('the send script folds with the same helper the dispatcher\'s revise uses', () => {
+    const r = harness({ fields: {} }, '        res["same"] = m.fold_for_compare is m.dispatch_module().fold_for_compare');
+    expect(r.same).toBe(true);
+  });
+});
+
+describe('F3: an "about to send" row counts only when it is the address\'s last row', () => {
+  const single = (to, subject, body) => mailCard(
+    `FROM: info@agilelets.co.uk\nTO: ${to}\nSUBJECT: ${subject}\n---\n${body}\n\n**Carrying this out will involve:** the email goes to the firm.`,
+    { approvedAt: '2099-01-01T00:00:00.000Z' });
+  const BODY = REMINDER.split('---\n')[1].split('\n\n**Carrying')[0];
+  const rowsFor = (events) => {
+    const first = send({ fields: mailCard(REMINDER), ledgerRows: [] });
+    const hash = first.ledger.find((x) => x.bodyHash).bodyHash;
+    return events.map((event, i) => ({ task: 'recSHAPE0000000001', ts: `2026-03-09T09:0${i}:00.000Z`, event, recipient: FIRMS[0], subject: 'x', bodyHash: hash }));
+  };
+  it('intent then failed: the single email with the same words goes', () => {
+    const r = send({ fields: single(FIRMS[0], 'Same words', BODY), ledgerRows: rowsFor(['intent', 'failed']) });
+    expect(r.exit, r.message).toBe(0);
+    expect(r.calls).toHaveLength(1);
+  });
+  it.each([['intent as the last row', ['intent']], ['sent', ['intent', 'sent']], ['uncertain', ['intent', 'uncertain']]])(
+    '%s: refused', (_, events) => {
+      const r = send({ fields: single(FIRMS[0], 'Same words', BODY), ledgerRows: rowsFor(events) });
+      expect(r.exit).not.toBe(0);
+      expect(r.message).toMatch(/in this task's mail-out/);
+      expect(r.calls).toHaveLength(0);
+    });
+});

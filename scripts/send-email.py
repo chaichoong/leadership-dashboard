@@ -96,6 +96,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from adobe_audit import audit_problem  # noqa: E402
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
+    fold_for_compare,
     TRIAL_STAMP,
     FOLLOW_UP_HEADER,
     EmailFormatError,
@@ -401,21 +402,28 @@ def mailout_same_body_problem(task_id, mail):
     A row with no fingerprint is never read as a match (its body is unknown)."""
     wanted = {str(a).lower() for a in (mail.get("to") or []) + (mail.get("cc") or [])}
     whole = body_hash(mail.get("body"))
+    by_addr = {}
     try:
         with open(SENT_LEDGER) as fh:
             for line in fh:
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                if (row.get("task") == task_id and row.get("recipient") and row.get("event") in SENDISH
-                        and str(row["recipient"]).lower() in wanted and row.get("bodyHash") == whole):
-                    return (f"this exact email already went at {row.get('ts')} to {row['recipient']} in this task's "
-                            f"mail-out (subject \"{row.get('subject') or 'no subject recorded'}\"). If nothing new is "
-                            "needed, record that it already went and close the card. If it must go again, the email "
-                            "has to say in its own words what is different, on a card Kevin approves. Never change "
-                            "the subject to get past this")
+                if (row.get("task") == task_id and row.get("recipient")
+                        and str(row["recipient"]).lower() in wanted):
+                    by_addr.setdefault(str(row["recipient"]).lower(), []).append(row)
     except FileNotFoundError:
         return ""
+    # An "about to send" row counts only as an address's LAST row, as _sends_of reads it: an intent followed by
+    # `failed` never left, so it never "already went" (attack round 3, F3).
+    for rows in by_addr.values():
+        for row in _sends_of(rows):
+            if row.get("event") in SENDISH and row.get("bodyHash") == whole:
+                return (f"this exact email already went at {row.get('ts')} to {row['recipient']} in this task's "
+                        f"mail-out (subject \"{row.get('subject') or 'no subject recorded'}\"). If nothing new is "
+                        "needed, record that it already went and close the card. If it must go again, the email "
+                        "has to say in its own words what is different, on a card Kevin approves. Never change "
+                        "the subject to get past this")
     return ""
 
 
@@ -693,12 +701,13 @@ def revise_applied_at(notes, approved_at):
 
 
 def _archive_is(archive, output):
-    """True when the archived "text Kevin approved" is exactly `output`, as cmd_revise would store it."""
-    cur = str(output or "").strip()[:REVISE_ARCHIVE_MAX]
-    if not archive.startswith(cur):
-        return False
-    rest = archive[len(cur):]
-    return not rest.strip() or bool(NOTE_STAMP_START_RE.match(rest))
+    """True when the archived "text Kevin approved" is `output` once both are folded (fold_for_compare: white
+    space runs to one space, invisible characters out, case kept), so a revise that changed only a space or
+    added a zero-width character is no edit (attack round 3). The archive runs to the next dated Notes line;
+    every such line is tried as its end, so an original that itself holds one is still read whole."""
+    cur = fold_for_compare(str(output or "").strip()[:REVISE_ARCHIVE_MAX])
+    ends = [m.start() for m in NOTE_STAMP_START_RE.finditer(archive)] + [len(archive)]
+    return any(fold_for_compare(archive[:end]) == cur for end in ends)
 
 
 def card_changed_after(task_id, when):
@@ -744,6 +753,7 @@ def approved_card_problem(task_id, f):
                     f"(\"{feedback[:200]}\") are not answered on it. If they need no change to the wording, revise "
                     f"the card with one added line saying what was checked, with: {revise_cmd}, then run this "
                     "again. Nothing was sent")
+        # A real revise is trusted to carry Kevin's words, as the ordinary send trusts it: this door does not judge meaning.
         if block["note"] != feedback[:REVISE_NOTE_MAX]:
             return (f"the newest {EDITS_APPLIED_MARK} mark answers other words (\"{block['note'][:120]}\"), not "
                     f"Kevin's note on this approval (\"{feedback[:200]}\"). Apply his words with: {revise_cmd}, "

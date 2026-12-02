@@ -96,6 +96,7 @@ from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
+    fold_for_compare,
     CARRY_OUT_MARKER,
     CARRY_OUT_RE,
     CARRY_OUT_TAIL_MAX,
@@ -10317,10 +10318,11 @@ def cmd_revise(args):
     if not revised:
         sys.exit("ERROR: refusing to store an empty revision")
     original = str(t["agentOutput"] or "").strip()
-    if revised == original:
+    if revised == original or fold_for_compare(revised) == fold_for_compare(original):
         # An unchanged "revision" means the edit was not applied. Letting it
         # pass would tick the box while sending the text Kevin asked to change,
-        # which is the bug this command exists to end.
+        # which is the bug this command exists to end. A change of white space or
+        # an invisible character is no change (PR 1073, attack round 3).
         sys.exit(f"ERROR: refusing to revise {args.task} — the text is "
                  "identical to what was approved, so the edit was not applied. "
                  f"Kevin asked for: {str(t['feedback'])[:200]}")
@@ -11038,6 +11040,9 @@ def cmd_signed(args):
     them). Reopens the task for the agent that raised it, with the PDF
     path and the next step in Notes, and clears the gate-1 verdict so the
     gate-2 submission is judged on its own."""
+    # --agreement goes into Notes raw, line breaks and all: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement):
+        sys.exit(f"ERROR: refusing the --agreement on {args.task}: {typed_stamp_problem(args.agreement)}.")
     rec = get_task(args.task)
     tf = rec.get("fields", {}) or {}
     notes = str(tf.get(AF["notes"]) or "")
@@ -11102,6 +11107,10 @@ def cmd_signed_for_kevin(args):
     """The robot signed a SIGN AS KEVIN agreement (16 Oct 2026): one dated line on the task's trail,
     so the card shows what happened. Called by `agent-browser.js sign` after Adobe's own page stopped
     reading "Waiting For Me to Sign"; the robot's ledger row is the proof `complete` reads."""
+    # --agreement and --status go into Notes raw: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement, args.status):
+        sys.exit(f"ERROR: refusing the --agreement/--status on {args.task}: "
+                 f"{typed_stamp_problem(args.agreement, args.status)}.")
     if not robot_signed(args.task, args.agreement_id):
         sys.exit(f"ERROR: refusing to stamp {args.task} — the robot's ledger has no signature for "
                  f"{args.agreement_id}, so nothing says it was signed.")

@@ -73,6 +73,26 @@ from datetime import datetime, timezone
 
 EMAIL_RE = re.compile(r"^[^@\s,]+@[^@\s,]+\.[^@\s,]+$")
 
+
+def fold_for_compare(text):
+    """A card's text as "did the words change?" reads it (PR 1073, attack round 3): invisible format
+    characters (Unicode Cf) and control characters that are not white space are dropped, and every run of
+    white space, a line or paragraph separator included, becomes one space. Case is kept. agent-dispatch.py
+    cmd_revise refuses a revision that folds to the approved text, and send-email.py reads a revise whose
+    archive folds to the card as it stands as no edit at all, so a space or a zero-width character is never
+    Kevin's edit. One helper for both, so they cannot drift."""
+    import unicodedata
+    kept = []
+    for ch in str(text or ""):
+        cat = unicodedata.category(ch)
+        if ch.isspace() or cat in ("Zl", "Zp"):
+            kept.append(" ")
+        elif cat in ("Cf", "Cc"):
+            continue
+        else:
+            kept.append(ch)
+    return " ".join("".join(kept).split())
+
 ALLOWED_HEADERS = {"TO", "TO-EACH", "CC", "SUBJECT", "FROM", "ATTACH"}
 # A TEXT TO SEND WITH THE EMAIL (Accounts Receivable cut-over build, 3 Oct 2026). Two lines above the email's
 # headers, so Kevin approves the text's exact words on the same card. They are the TEXT's, never the
