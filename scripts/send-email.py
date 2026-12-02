@@ -378,7 +378,6 @@ def second_send_problem(task_id, mail):
     compared: a second email to the same people goes only when Kevin approved a card that told him the
     first one went."""
     rows = []
-    wanted = {str(a).lower() for a in (mail.get("to") or []) + (mail.get("cc") or [])}
     try:
         with open(SENT_LEDGER) as fh:
             for line in fh:
@@ -388,15 +387,36 @@ def second_send_problem(task_id, mail):
                 if (row.get("task") == task_id and not row.get("recipient") and ledger_kind(row) == "send"
                         and row.get("event") in ("sent", None)):
                     rows.append(row)
-                # A TO-EACH mail-out's own per-address send to one of these people is an earlier send too
-                # (PR 1073 review, S1): a mail-out and then a single email with the same words never reach
-                # one address twice. Only rows to these people, so nothing else on the task changes.
-                elif (row.get("task") == task_id and row.get("recipient") and row.get("event") == "sent"
-                        and str(row["recipient"]).lower() in wanted):
-                    rows.append({**row, "to": [row["recipient"]], "cc": []})
     except FileNotFoundError:
         return ""
     return second_send_verdict(task_id, mail, rows)
+
+
+def mailout_same_body_problem(task_id, mail):
+    """THE ONE ADDED REFUSAL ON THE SINGLE PATH (PR 1073, attack round 2, R2): a single email whose body is
+    the body a TO-EACH mail-out on this task already sent (or may have sent) to one of its TO or CC people,
+    by that row's fingerprint. Mail-out rows decide NOTHING else on the single path: not "nothing has been
+    approved since", not the subject rule, not which send a FOLLOW-UP TO line must name. Those stay exactly
+    as origin/main has them, so an approved reply in a mail-out's thread is never refused for the mail-out.
+    A row with no fingerprint is never read as a match (its body is unknown)."""
+    wanted = {str(a).lower() for a in (mail.get("to") or []) + (mail.get("cc") or [])}
+    whole = body_hash(mail.get("body"))
+    try:
+        with open(SENT_LEDGER) as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if (row.get("task") == task_id and row.get("recipient") and row.get("event") in SENDISH
+                        and str(row["recipient"]).lower() in wanted and row.get("bodyHash") == whole):
+                    return (f"this exact email already went at {row.get('ts')} to {row['recipient']} in this task's "
+                            f"mail-out (subject \"{row.get('subject') or 'no subject recorded'}\"). If nothing new is "
+                            "needed, record that it already went and close the card. If it must go again, the email "
+                            "has to say in its own words what is different, on a card Kevin approves. Never change "
+                            "the subject to get past this")
+    except FileNotFoundError:
+        return ""
+    return ""
 
 
 def subject_key(value):
@@ -560,6 +580,20 @@ def mailout_progress(task_id):
 # `bodyCompared: false`, and the run prints one plain line for the address. A missing subject counts as
 # the same subject. Every row this code writes carries a fingerprint, so the gap closes after one round.
 SENDISH = ("sent", "intent", "uncertain")
+# For the no-fingerprint rule ONLY (attack round 2, R3): the body is unknown, so "a different subject" must be
+# really different, not a full stop, a case change or a reply prefix in another language. subject_key and
+# the single path are untouched.
+STRICT_PREFIX_RE = re.compile(r"^(?:re|fw|fwd|aw|wg|sv|vs|tr|rv|antw)\s*(?:\[\d+\])?\s*:\s*", re.I)
+
+
+def strict_subject_key(value):
+    text = " ".join(str(value or "").split()).lower()
+    while True:
+        stripped = STRICT_PREFIX_RE.sub("", text, count=1)
+        if stripped == text:
+            break
+        text = stripped
+    return "".join(ch for ch in text if ch.isalnum())
 
 
 def _task_send_rows(task_id):
@@ -602,41 +636,69 @@ def _sends_of(rows):
     return out
 
 
-# ─── IS THIS THE CARD KEVIN APPROVED? (PR 1073 review, M2) ───────────────────────────────────────
+# ─── IS THIS THE CARD KEVIN APPROVED? (PR 1073 review, M2; round 2, R1) ────────────────────────────
 # The two new doors (a mail-out's second email, team-question) carry out a card only when it is the
 # card Kevin approved, or that card with HIS minor edit applied by `agent-dispatch.py revise`. This
 # mirrors the minor-edits gate in agent-dispatch.py cmd_complete (Kevin's ruling, 26 Aug 2026): an
 # "Approved with minor edits" with words of his and no EDITS APPLIED mark is refused, because carrying
-# it out would send the version he asked to change. Stricter than that gate in one way: the mark must
-# be dated at or after his approval (the same reading as cost-record.py text_before_edit), and nothing
-# may touch the card after the edit was applied. The stamp format is agent-dispatch.py cmd_revise's.
+# it out would send the version he asked to change. The stamp format is agent-dispatch.py cmd_revise's.
+#
+# A MARK IS NOT PROOF ON ITS OWN (attack round 2): an `annotate` note could carry a forged block
+# (annotate now refuses one), cost-record.py note-applied writes the same mark while the card stays as
+# it was, and a mark from an earlier round can sit in the approval's own minute. So the newest mark
+# dated at or after the approval counts only when ALL hold:
+#   * its quoted words are Kevin's CURRENT Approval Feedback, cut and spaced as cmd_revise writes them;
+#   * the Agent Output really changed: after the approval, at or after the stamp and no later than
+#     REVISE_SLACK after it (cmd_revise stamps the minute, then writes the card);
+#   * the text it archives as "what Kevin approved" is not the card as it stands now.
+# A note of his that needs no change to the wording is answered on the card: revise it with one added
+# line saying what was checked. Nothing else counts as the edit.
 EDITS_APPLIED_MARK = "EDITS APPLIED:"
 EDITS_ARCHIVE_HEAD = "--- TEXT KEVIN APPROVED, BEFORE THE EDIT ---"
 EDITS_BLOCK_RE = re.compile(r"^\[(?P<stamp>\d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2})[^\]\n]*\] "
-                            + re.escape(EDITS_APPLIED_MARK) + r"[^\n]*\n\n" + re.escape(EDITS_ARCHIVE_HEAD) + r"\n",
-                            re.M)
+                            + re.escape(EDITS_APPLIED_MARK) + r" ?(?P<note>[^\n]*)\n\n"
+                            + re.escape(EDITS_ARCHIVE_HEAD) + r"\n", re.M)
+NOTE_STAMP_START_RE = re.compile(r"\n\n\[\d{1,2} [A-Z][a-z]{2} \d{4}")
+REVISE_NOTE_MAX = 300           # cmd_revise: ' '.join(feedback.split())[:300]
+REVISE_ARCHIVE_MAX = 20000      # cmd_revise: original[:20000]
 # cmd_revise stamps the minute BEFORE it writes the card, so the card's own change time falls a moment
 # after the stamp's minute: this much slack, and no more, separates "the edit" from "a later change".
 REVISE_SLACK = timedelta(minutes=2)
 
 
-def revise_applied_at(notes, approved_at):
-    """The newest `revise` stamp dated at or after Kevin's approval, as an aware UTC time, or None."""
+def revise_block(notes, approved_at):
+    """The newest `revise` block dated at or after Kevin's approval: {stamped (aware UTC), note, archive},
+    where `archive` is the Notes text from the archived original onward; or None."""
     from zoneinfo import ZoneInfo
     when = _ts(approved_at)
     if when is None:
         return None
     when = when.replace(second=0, microsecond=0)
-    found = None
-    for m in EDITS_BLOCK_RE.finditer(str(notes or "")):
+    text, found = str(notes or ""), None
+    for m in EDITS_BLOCK_RE.finditer(text):
         try:
             stamped = datetime.strptime(m.group("stamp"), "%d %b %Y %H:%M").replace(
                 tzinfo=ZoneInfo("Europe/London")).astimezone(timezone.utc)
         except ValueError:
             continue
-        if stamped >= when and (found is None or stamped > found):
-            found = stamped
+        if stamped >= when and (found is None or stamped >= found["stamped"]):
+            found = {"stamped": stamped, "note": m.group("note").strip(), "archive": text[m.end():]}
     return found
+
+
+def revise_applied_at(notes, approved_at):
+    """The newest `revise` stamp dated at or after Kevin's approval, as an aware UTC time, or None."""
+    block = revise_block(notes, approved_at)
+    return block["stamped"] if block else None
+
+
+def _archive_is(archive, output):
+    """True when the archived "text Kevin approved" is exactly `output`, as cmd_revise would store it."""
+    cur = str(output or "").strip()[:REVISE_ARCHIVE_MAX]
+    if not archive.startswith(cur):
+        return False
+    rest = archive[len(cur):]
+    return not rest.strip() or bool(NOTE_STAMP_START_RE.match(rest))
 
 
 def card_changed_after(task_id, when):
@@ -660,27 +722,40 @@ def approved_card_problem(task_id, f):
     outcome = sel(f.get(AF["approvalOutcome"]))
     feedback = " ".join(str(f.get(AF["approvalFeedback"]) or "").split())
     edits = outcome == "Approved with minor edits" and bool(feedback)
-    revised = revise_applied_at(f.get(AF["notes"]), f.get(AF["approvedAt"])) if edits else None
-    if edits and revised is None:
-        return (f"Kevin approved it with words of his own (\"{feedback[:200]}\"). Read them, do what they ask, "
-                f"apply them to the card with: python3 scripts/agent-dispatch.py revise {task_id} --output-file "
-                "<file>, then run this again. Nothing was sent")
+    unproved = "it could not be proved the card is the one Kevin approved ({}). Nothing was sent; try again later"
+    revise_cmd = f"python3 scripts/agent-dispatch.py revise {task_id} --output-file <file>"
+    if edits:
+        block = revise_block(f.get(AF["notes"]), f.get(AF["approvedAt"]))
+        if block is None:
+            return (f"Kevin approved it with words of his own (\"{feedback[:200]}\"). Read them, do what they ask, "
+                    f"apply them to the card with: {revise_cmd}, then run this again. Nothing was sent")
+        stamped = block["stamped"]
+        try:
+            since_approval = card_changed_since_approval(task_id)
+            since_stamp = card_changed_after(task_id, stamped)
+            after_slack = card_changed_after(task_id, stamped + REVISE_SLACK)
+        except (RuntimeError, ValueError, SystemExit) as exc:
+            return unproved.format(exc)
+        if after_slack:
+            return ("the card text changed again after Kevin's edit was applied with revise, so he did not approve "
+                    "these words. The card must be submitted again for his approval")
+        if not (since_approval and since_stamp) or _archive_is(block["archive"], f.get(AF["agentOutput"])):
+            return (f"the {EDITS_APPLIED_MARK} mark is there but the card was never edited, so Kevin's words "
+                    f"(\"{feedback[:200]}\") are not answered on it. If they need no change to the wording, revise "
+                    f"the card with one added line saying what was checked, with: {revise_cmd}, then run this "
+                    "again. Nothing was sent")
+        if block["note"] != feedback[:REVISE_NOTE_MAX]:
+            return (f"the newest {EDITS_APPLIED_MARK} mark answers other words (\"{block['note'][:120]}\"), not "
+                    f"Kevin's note on this approval (\"{feedback[:200]}\"). Apply his words with: {revise_cmd}, "
+                    "then run this again. Nothing was sent")
+        return ""
     try:
         changed = card_changed_since_approval(task_id)
     except (RuntimeError, ValueError, SystemExit) as exc:
-        return f"it could not be proved the card is the one Kevin approved ({exc}). Nothing was sent; try again later"
-    if not changed:
-        return ""
-    if revised is None:
+        return unproved.format(exc)
+    if changed:
         return ("the card text changed after Kevin approved it, so he did not approve these words. The card "
                 "must be submitted again for his approval")
-    try:
-        again = card_changed_after(task_id, revised + REVISE_SLACK)
-    except (RuntimeError, ValueError, SystemExit) as exc:
-        return f"it could not be proved the card is the one Kevin approved ({exc}). Nothing was sent; try again later"
-    if again:
-        return ("the card text changed again after Kevin's edit was applied with revise, so he did not approve "
-                "these words. The card must be submitted again for his approval")
     return ""
 
 
@@ -754,8 +829,9 @@ def mailout_plan(task_id, mail):
             continue
         if any(not r.get("bodyHash") for r in before):
             # M1: the earlier body is unknown. Only a different subject from every earlier send may go.
-            mine_subject = subject_key(mail.get("subject"))
-            if any(not subject_key(r.get("subject")) or subject_key(r.get("subject")) == mine_subject for r in before):
+            mine_subject = strict_subject_key(mail.get("subject"))
+            if any(not strict_subject_key(r.get("subject")) or strict_subject_key(r.get("subject")) == mine_subject
+                   for r in before):
                 plan["refused"][addr] = (
                     "an earlier send to it predates body fingerprints, so its body cannot be compared with this "
                     "one, and it had the same subject (or none recorded). It may be the same email: a second email "
@@ -1181,13 +1257,16 @@ def _cmd_send(args):
     rent_landed = rent_landed_refusal(args.task, mail.get("taskName"), mail.get("fields"), mail.get("createdTime"))
     if rent_landed and not args.dry_run:
         sys.exit(f"REFUSED: task {args.task} ({mail['taskName']}): {rent_landed}.")
-    if prior or not mail.get("toEach"):
-        # Something already went on this task: only a new approval of a different email goes (716). A
-        # single email is also judged against the task's mail-out sends to its people (PR 1073 review, S1);
-        # with no earlier send at all, second_send_problem finds no rows and says nothing.
+    if prior:
+        # Something already went on this task: only a new approval of a different email goes (716).
         again = second_send_problem(args.task, mail)
         if again:
             sys.exit(f"REFUSED: task {args.task}: {again}.")
+    if not mail.get("toEach"):
+        # The same words a mail-out on this task already sent to one of these people (PR 1073, R2).
+        same = mailout_same_body_problem(args.task, mail)
+        if same:
+            sys.exit(f"REFUSED: task {args.task}: {same}.")
     sender_problem = business_identity_mismatch(
         mail["subject"], mail["body"], mail["from"])
 
@@ -1967,7 +2046,13 @@ QUESTION_LEAD = "The question the robot emails "
 QUESTION_MAX = 1500
 # Stricter than the dispatcher's tier-1 answer on this one door (PR 1073 review, M3): the HMRC matter is
 # private too, and its words never reach the team through a question.
-TEAM_QUESTION_REFUSE_RE = re.compile(r"\bHMRC\b|\bHM Revenue\b|\bRevenue (?:and|&) Customs\b", re.I)
+# HMRC however it is written (attack round 2, R4): H.M.R.C., HM Revenue, His or Her Majesty's Revenue, Revenue
+# and Customs, Revenue & Customs, any case and spacing.
+TEAM_QUESTION_REFUSE_RE = re.compile(
+    r"\bH[\s.]*M[\s.]*R[\s.]*C\b"
+    r"|\bH[\s.]*M[\s.]*Revenue\b"
+    r"|\b(?:His|Her)\s+Majesty['’]?s?\s+Revenue\b"
+    r"|\bRevenue\s*(?:and|&|\+)\s*Customs\b", re.I)
 
 
 def team_question(task_id, dry_run=False):
@@ -2045,9 +2130,10 @@ def team_question(task_id, dry_run=False):
                  f"emails {first}, so Kevin did not approve this email when he read it.")
     # No control or separator character: a line or paragraph separator, a vertical tab or a form feed would
     # read as a new line in the email and smuggle words past the one-line rule (PR 1073 review, S2).
-    bad = next((ch for ch in question if unicodedata.category(ch) in ("Cc", "Zl", "Zp")), None)
+    # Cf too (attack round 2, R5): zero-width characters and direction overrides hide or reorder words.
+    bad = next((ch for ch in question if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")), None)
     if bad is not None:
-        sys.exit(f"REFUSED: the question on {task_id} holds a control or separator character (U+{ord(bad):04X}); "
+        sys.exit(f"REFUSED: the question on {task_id} holds a control, format or separator character (U+{ord(bad):04X}); "
                  "a question is one plain line.")
     gap = placeholder_problem(question, "the question")
     if gap:

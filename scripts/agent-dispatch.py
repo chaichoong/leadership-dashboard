@@ -11233,6 +11233,17 @@ TYPED_STAMP_RE = re.compile(r"\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-em
 TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
 
 
+# A forged revise mark (attack on PR 1073, round 2, 2 Dec 2026). The send script carries out an "Approved with
+# minor edits" card only after `revise` wrote its EDITS APPLIED block, and annotate keeps line breaks, so a note
+# holding a second line "[<time> — agent] EDITS APPLIED: ..." with the archive heading under it passed for that
+# block and sent the words Kevin asked to change. A note may not open a line with an agent stamp of its own, and
+# may not carry the mark or the heading anywhere: only `revise` (and cost-record.py note-applied) write them.
+TYPED_AGENT_LINE_RE = re.compile(r"^[ \t]*\[[^\]\n]*[—–-][ \t]*agent[ \t]*\]", re.M | re.I)
+EDITS_ARCHIVE_HEAD = "--- TEXT KEVIN APPROVED, BEFORE THE EDIT ---"
+TYPED_REVISE_RE = re.compile(re.escape(EDITS_APPLIED_MARK.rstrip(":")) + r"[ \t]*:|"
+                             + r"TEXT[ \t]+KEVIN[ \t]+APPROVED,?[ \t]+BEFORE[ \t]+THE[ \t]+EDIT", re.I)
+
+
 def typed_stamp_problem(*texts):
     """Why an agent's own words may not go into Notes: they hold a line only code writes."""
     for text in texts:
@@ -11240,6 +11251,11 @@ def typed_stamp_problem(*texts):
             return (f"it writes a dispatcher stamp or a '{SUBMITTED_MARK} (round N)' line. Only submit and the "
                     "send scripts write those, and the approvals page reads Kevin's banners from them. Say it in "
                     "your own words")
+        if TYPED_AGENT_LINE_RE.search(str(text or "")) or TYPED_REVISE_RE.search(str(text or "")):
+            return (f"it writes a line opening with an '[... — agent]' stamp, the '{EDITS_APPLIED_MARK}' mark or the "
+                    f"'{EDITS_ARCHIVE_HEAD}' heading. Only `revise` writes those, and the send scripts read them as "
+                    "proof Kevin's edit was applied. To apply his edit, run `agent-dispatch.py revise TASKID "
+                    "--output-file <file>`; otherwise say it in your own words on one line")
     return ""
 
 
