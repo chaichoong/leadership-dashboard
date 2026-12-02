@@ -3,7 +3,9 @@
 // and its newest-40 cap cut a 90-day window back to 9 days of one busy chat. Now a media row comes back
 // with its type, kind and local file path, and the whole --days window is read, page by page.
 // 1417: a queued lookup was answered outside claude, but its task sat behind a TOOL wall nothing woke, and
-// the answer was deleted unread 72 hours later. Now the post-run clears that wall when the answer is filed.
+// the answer was deleted unread 72 hours later. Now the post-run clears that wall when the answer is filed, and
+// ONLY that wall: TOOL, subject exactly whatsapp-lookup, its finding the one `block` files by itself, on an
+// AI-held task that really queued the request (the attack on PR 1067 named three look-alike walls).
 // These run the REAL script against a throwaway database with WhatsApp's table layout. Invented names only.
 import { describe, it, expect } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -42,7 +44,9 @@ c.commit()
   return p;
 }
 function lookup(dbPath, ...args) {
-  const r = spawnSync('python3', [SCRIPT, 'lookup', ...args], { env: { ...process.env, WHATSAPP_DB_PATH: dbPath }, encoding: 'utf8' });
+  let env = { ...process.env, WHATSAPP_DB_PATH: dbPath };
+  if (typeof args[args.length - 1] === 'object') env = { ...env, ...args.pop() };
+  const r = spawnSync('python3', [SCRIPT, 'lookup', ...args], { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return { rc: r.status, ...JSON.parse(r.stdout) };
 }
 
@@ -70,6 +74,7 @@ describe('finding 1367: a WhatsApp lookup returns photos and videos, with their 
     expect(msgs[3]).toMatchObject({ type: 1, kind: 'image/jpeg', mediaPath: null });
     expect(msgs[3].mediaNote).toMatch(/no local copy/);
     expect(msgs[0]).toEqual({ from: 'Alex Example', at: msgs[0].at, text: 'Here is the damp patch' });
+    expect(r.mediaPathNote).toMatch(/for reference only.*cannot open or attach/);
   });
 
   it('a database with no media table still lists the media rows, and says the path was NOT CHECKED', () => {
@@ -101,53 +106,149 @@ describe('finding 1367: the --days window bounds a lookup, not a newest-N cap', 
     const r = lookup(db(SESSIONS, busy), '--who', 'Alex Example', '--days', '90', '--limit', '40');
     expect(r.chats[0].messages).toHaveLength(40);
     expect(r.chats[0].truncated).toBe(true);
-    expect(r.chats[0].truncatedNote).toMatch(/--before \d{4}-\d{2}-\d{2}/);
+    // The exact moment reached, not a date: a date skipped the rest of the boundary day.
+    expect(r.chats[0].continueWith).toMatch(/^--before \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+00:00$/);
+    expect(r.chats[0].truncatedNote).toContain(r.chats[0].continueWith);
   });
 
-  it('--before reads the stretch older than a date', () => {
+  it('attack: following continueWith reads every message, none lost at the boundary, even 22 on one day', () => {
+    // 22 messages on the same day, a minute apart: the old date-only --before made 12 of them unreachable.
+    const day = Array.from({ length: 22 }, (_, i) => [`same day ${i}`, 0, 3 + i / 1440, 1, 0, null, null]);
+    const p = db(SESSIONS, day);
+    const seen = new Set();
+    let args = ['--who', 'Alex Example', '--days', '30', '--limit', '5'];
+    for (let i = 0; i < 20; i++) {
+      const r = lookup(p, ...args);
+      for (const m of r.chats[0].messages) seen.add(m.text);
+      if (!r.chats[0].truncated) break;
+      args = ['--who', 'Alex Example', '--days', '30', '--limit', '5', ...r.chats[0].continueWith.split(' ')];
+    }
+    expect(seen.size).toBe(22);
+  });
+
+  it('attack: one answer is capped by size, says truncated and gives the exact --before to read on', () => {
+    const big = Array.from({ length: 400 }, (_, i) => [`${'x'.repeat(900)} ${i}`, 0, i / 10, 1, 0, null, null]);
+    const r = lookup(db(SESSIONS, big), '--who', 'Alex Example', '--days', '90', { WHATSAPP_LOOKUP_MAX_CHARS: '100000' });
+    const chat = r.chats[0];
+    expect(chat.truncated).toBe(true);
+    expect(chat.messages.length).toBeGreaterThan(50);
+    expect(chat.messages.length).toBeLessThan(400);
+    expect(JSON.stringify(r.chats).length).toBeLessThan(110000);
+    expect(chat.messages[chat.messages.length - 1].text).toMatch(/ 0$/);       // the newest are the ones kept
+    expect(chat.truncatedNote).toMatch(/size limit of 100 KB/);
+    expect(chat.continueWith).toBe(`--before ${chat.readBackTo}`);
+    expect(Date.parse(chat.messages[0].at)).toBe(Date.parse(chat.readBackTo)); // read back to exactly the oldest kept
+  });
+
+  it('--before reads the stretch older than a date, or up to and including a full timestamp', () => {
     const r = lookup(db(SESSIONS, [['new', 0, 1, 1, 0, null, null], ['older', 0, 20, 1, 0, null, null]]),
       '--who', 'Alex Example', '--days', '30', '--before', new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10));
     expect(r.chats[0].messages.map((m) => m.text)).toEqual(['older']);
     expect(lookup(db(SESSIONS, []), '--who', 'Alex Example', '--before', 'last week').rc).toBe(2);
+    const p = db(SESSIONS, [['new', 0, 1, 1, 0, null, null], ['edge', 0, 5, 1, 0, null, null], ['older', 0, 20, 1, 0, null, null]]);
+    const edge = lookup(p, '--who', 'Alex Example', '--days', '30').chats[0].messages.find((m) => m.text === 'edge').at;
+    const r2 = lookup(p, '--who', 'Alex Example', '--days', '30', '--before', edge);
+    expect(r2.chats[0].messages.map((m) => m.text)).toEqual(['older', 'edge']);   // the boundary message is repeated, never skipped
+    expect(lookup(p, '--who', 'Alex Example', '--before', '2026-11-30T10:00:00').rc).toBe(2);   // no zone: refused
   });
 });
 
 describe('finding 1417: an answered lookup clears its own wall, and no other', () => {
-  const wake = (blocker, woke = 'yes') => {
+  const AGENT = 'recAGENTxxxxxxxx1';
+  const TASK = 'recTEST0000000001';
+  const TRUE_WALL = { kind: 'TOOL', subject: 'whatsapp-lookup', why: 'WhatsApp lookup queued', finding: '20261122-agent-dispatch-9001' };
+  const AUTO = { title: 'Agent blocked: whatsapp-lookup', where: "the robot's own setup (blocks agent work)" };
+  // Runs the real lookup_wake against a fake dispatcher. o: blocker, second (the wall on the second read), notes2,
+  // team, assignee, details, detailsErr, result (the filed answer; null = none).
+  const wake = (o = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-wake-'));
+    const result = o.result === undefined ? { task: TASK, asked: '2026-11-22T13:05:00Z', answered: '2026-11-22T13:40:00Z', chats: [] } : o.result;
+    if (result) fs.writeFileSync(path.join(dir, 'abc.json'), JSON.stringify(result));
+    const cfg = { blocker: TRUE_WALL, notes2: 'notes', team: [AGENT], assignee: false, details: { [TRUE_WALL.finding]: AUTO }, ...o };
+    if (!('second' in o)) cfg.second = cfg.blocker;
     const r = spawnSync('python3', ['-c', `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("ws", ${JSON.stringify(SCRIPT)})
 ws = importlib.util.module_from_spec(spec); spec.loader.exec_module(ws)
-calls = []
+o = json.loads(sys.argv[1])
+calls, reads = [], [0]
 class AD:
-    def get_task(self, t): return {"id": t}
-    def task_view(self, rec): return {"notes": "n"}
-    def task_blocker(self, notes): return json.loads(sys.argv[1])
+    ALL_AGENTS = {${JSON.stringify(AGENT)}: {}}
+    def get_task(self, t):
+        reads[0] += 1; return {"id": t, "read": reads[0]}
+    def task_view(self, rec):
+        return {"notes": "notes" if rec["read"] == 1 else o["notes2"], "read": rec["read"],
+                "teamMemberIds": o["team"], "hasAssignee": o["assignee"]}
+    def task_blocker(self, notes):
+        return o["blocker"] if reads[0] == 1 else o["second"]
+    def same_wall(self, a, b): return a == b
+    def finding_details(self):
+        if o.get("detailsErr"): raise RuntimeError("queue unreadable")
+        return o["details"]
     def wake_blocked(self, task, b, reason, by=""):
-        calls.append([task, b["subject"], by]); return sys.argv[2] == "yes"
-rc = ws.lookup_wake("recTEST0000000001", "abc.json", ad=AD())
+        calls.append([task, b["subject"], by]); return True
+rc = ws.lookup_wake(${JSON.stringify(TASK)}, "abc.json", ad=AD(), results_dir=${JSON.stringify(dir)})
 print(json.dumps({"rc": rc, "calls": calls}))
-`, JSON.stringify(blocker), woke], { encoding: 'utf8' });
+`, JSON.stringify(cfg)], { encoding: 'utf8' });
     const lines = r.stdout.trim().split('\n');
-    return { said: JSON.parse(lines[0]), ...JSON.parse(lines[lines.length - 1]) };
+    return { said: JSON.parse(lines[0]), ...JSON.parse(lines[lines.length - 1]), err: r.stderr };
   };
 
-  it('a TOOL wall naming the WhatsApp lookup is cleared by the post-run that filed the answer', () => {
-    const r = wake({ kind: 'TOOL', subject: 'whatsapp-lookup', why: 'WhatsApp lookup queued' });
-    expect(r.calls).toEqual([['recTEST0000000001', 'whatsapp-lookup', 'whatsapp-lookup']]);
+  it('the true wall (TOOL, subject whatsapp-lookup, its own auto-filed finding) is cleared once the answer is filed', () => {
+    const r = wake();
+    expect(r.calls).toEqual([[TASK, 'whatsapp-lookup', 'whatsapp-lookup']]);
     expect(r.rc).toBe(0);
+    expect(r.said.woke).toBe(true);
   });
 
-  it('a sign-in, a Kevin step or another tool wall on the same task is never touched', () => {
-    for (const b of [{ kind: 'SIGN-IN', subject: 'example.com', why: 'whatsapp' }, { kind: 'KEVIN', subject: 'payment', why: '' },
-      { kind: 'TOOL', subject: 'gh', why: 'not on PATH' }, null]) {
-      const r = wake(b);
-      expect(r.calls).toEqual([]);
+  it('attack: three look-alike WhatsApp walls, and walls of other kinds, are never touched', () => {
+    for (const b of [
+      { kind: 'TOOL', subject: 'whatsapp-sweep', why: 'database closed', finding: '20261122-agent-dispatch-9002' },
+      { kind: 'TOOL', subject: 'agent-browser', why: 'WhatsApp Web will not load' },
+      { kind: 'TOOL', subject: 'twilio', why: 'the WhatsApp message template is not approved' },
+      { kind: 'SIGN-IN', subject: 'example.com', why: 'whatsapp' }, { kind: 'KEVIN', subject: 'payment', why: '' }, null]) {
+      const r = wake({ blocker: b });
+      expect(r.calls, JSON.stringify(b)).toEqual([]);
       expect(r.said.woke).toBe(false);
     }
   });
 
-  it('the post-run asks for no cap and hands each filed answer to lookup-wake once', () => {
+  it('attack: a lookup wall whose finding is a real filed fault is left for the fixer', () => {
+    const r = wake({ details: { [TRUE_WALL.finding]: { title: 'WhatsApp lookup crashes on a group chat', where: 'scripts/whatsapp-sweep.py' } } });
+    expect(r.calls).toEqual([]);
+    expect(r.said.why).toMatch(/is a filed fault/);
+    const unread = wake({ detailsErr: true });
+    expect(unread.calls).toEqual([]);
+    expect(unread.rc).toBe(1);
+    expect(unread.said.why).toMatch(/^NOT CHECKED/);
+  });
+
+  it('attack: a task a person holds is never woken from here', () => {
+    expect(wake({ assignee: true }).calls).toEqual([]);
+    expect(wake({ team: ['recPERSONxxxxxxx1'] }).calls).toEqual([]);
+    expect(wake({ team: [AGENT, 'recPERSONxxxxxxx1'] }).calls).toEqual([]);
+    expect(wake({ team: [] }).calls).toEqual([]);
+  });
+
+  it('attack: no wake without a request this task really queued', () => {
+    expect(wake({ result: null }).said.why).toMatch(/no filed answer/);
+    expect(wake({ result: { task: 'recOTHER00000001', asked: 'x', answered: 'y' } }).said.why).toMatch(/another task/);
+    expect(wake({ result: { task: TASK, chats: [] } }).said.why).toMatch(/no queued request/);
+    expect(wake({ result: { task: TASK, asked: 'x', answered: 'y', served: 'z' } }).said.why).toMatch(/already given/);
+    for (const o of [{ result: null }, { result: { task: TASK } }]) expect(wake(o).calls).toEqual([]);
+  });
+
+  it('attack: Notes that read blank on the second read, or a wall that moved, stop the write', () => {
+    const blank = wake({ notes2: '' });
+    expect(blank.calls).toEqual([]);
+    expect(blank.rc).toBe(1);
+    expect(blank.said.why).toMatch(/blank on the second read/);
+    const moved = wake({ second: { ...TRUE_WALL, why: 'something else now' } });
+    expect(moved.calls).toEqual([]);
+    expect(moved.said.why).toMatch(/wall changed/);
+  });
+
+  it('the post-run asks for no cap, hands each filed answer to lookup-wake once, and keeps the verdict', () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-postrun-'));
     const wa = path.join(repo, 'wa');
     fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
@@ -156,9 +257,9 @@ print(json.dumps({"rc": rc, "calls": calls}))
     const calls = path.join(repo, 'calls.jsonl');
     fs.writeFileSync(path.join(repo, 'scripts/whatsapp-sweep.py'), `import json, sys
 open(${JSON.stringify(calls)}, "a").write(json.dumps(sys.argv[1:]) + "\\n")
-print(json.dumps({"chats": [], "woke": True}))
+print(json.dumps({"woke": True, "task": "${TASK}", "why": "woken"}) if sys.argv[1] == "lookup-wake" else json.dumps({"chats": []}))
 `);
-    fs.writeFileSync(path.join(wa, 'requests', 'q1.json'), JSON.stringify({ task: 'recTEST0000000001', who: 'Alex Example', days: 90, limit: null }));
+    fs.writeFileSync(path.join(wa, 'requests', 'q1.json'), JSON.stringify({ task: TASK, who: 'Alex Example', days: 90, limit: null }));
     const log = path.join(repo, 'run.log');
     fs.writeFileSync(log, 'start\n');
     const marker = path.join(repo, 'marker');
@@ -172,8 +273,10 @@ print(json.dumps({"chats": [], "woke": True}))
     const argvs = fs.readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(argvs).toEqual([
       ['lookup', '--who', 'Alex Example', '--days', '90'],
-      ['lookup-wake', '--task', 'recTEST0000000001', '--result', 'q1.json'],
+      ['lookup-wake', '--task', TASK, '--result', 'q1.json', '--results-dir', path.join(wa, 'results')],
     ]);
-    expect(JSON.parse(fs.readFileSync(path.join(wa, 'results', 'q1.json'), 'utf8')).woken).toBeTruthy();
+    const filed = JSON.parse(fs.readFileSync(path.join(wa, 'results', 'q1.json'), 'utf8'));
+    expect(filed.woken).toBeTruthy();
+    expect(filed.wake).toMatchObject({ woke: true, why: 'woken' });
   });
 });

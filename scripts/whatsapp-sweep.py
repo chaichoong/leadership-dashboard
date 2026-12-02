@@ -425,6 +425,10 @@ LOOKUP_MAX_DAYS = 365
 # explicit cap an agent may ask for; nothing sets one by default.
 LOOKUP_PAGE = 250
 LOOKUP_MAX_MESSAGES = 1500
+# A ceiling on the whole answer, not only per chat (review of PR 1067): 1,500 messages x 3 chats x 1,000
+# characters is about 4.5 MB into a model's context and the session transcript. Past this the answer stops,
+# newest first, and the chat says `truncated` with the exact --before value that reads on.
+LOOKUP_MAX_ANSWER_CHARS = int(os.environ.get("WHATSAPP_LOOKUP_MAX_CHARS") or 200_000)
 # ZWAMESSAGE.ZMESSAGETYPE numbers read off the live database on 2 Dec 2026 against the mime type
 # ZWAMEDIAITEM holds for them (1 image/jpeg, 2 video/mp4, 3 audio, 8 application/pdf and other files). The
 # mime type, when there is one, is WhatsApp's own word and is preferred; an unmapped number is said as it is.
@@ -637,11 +641,21 @@ def lookup_message(frm, r, with_media):
 
 
 def lookup_until(before):
-    """The newest moment a lookup reads: now, or 00:00 UTC on `before` (YYYY-MM-DD), Apple seconds."""
+    """The newest moment a lookup reads, Apple seconds: now; 00:00 UTC on a bare date (YYYY-MM-DD); or the exact
+    moment of a full timestamp, INCLUDED, which is what a truncated answer prints. A date alone skipped the rest of
+    the boundary day (the review of PR 1067 found 12 of 22 messages on it unreachable); a timestamp read inclusive
+    repeats the boundary message(s) instead of losing any, and a millisecond of slack absorbs the round trip
+    through the printed form."""
     if not before:
         return now_apple_ts() + 1
-    t = datetime.strptime(str(before), "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    return t.timestamp() - APPLE_EPOCH_UNIX
+    text = str(before).strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        t = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return t.timestamp() - APPLE_EPOCH_UNIX - 1e-6
+    t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("a timestamp needs its zone")
+    return t.timestamp() - APPLE_EPOCH_UNIX + 1e-3
 
 
 def lookup(who, days=60, limit=None, task=None, before=None):
@@ -656,7 +670,8 @@ def lookup(who, days=60, limit=None, task=None, before=None):
     try:
         until = lookup_until(before)
     except ValueError:
-        print(json.dumps({"error": f"--before must be a date written YYYY-MM-DD, not {before!r}"}))
+        print(json.dumps({"error": f"--before must be a date (YYYY-MM-DD) or the full timestamp a truncated answer "
+                                   f"printed (e.g. 2026-11-30T14:05:09.123000+00:00), not {before!r}"}))
         return 2
     try:
         conn = open_db()
@@ -689,34 +704,54 @@ def lookup(who, days=60, limit=None, task=None, before=None):
     since = until - days * 86400
     sql, with_media = lookup_select(conn)
     cap = limit or LOOKUP_MAX_MESSAGES
+    budget = LOOKUP_MAX_ANSWER_CHARS
     out = []
     for c in chats:
-        rows, more = lookup_chat_rows(conn, sql, c["pk"], since, until, cap)
-        msgs = []
-        for r in reversed(rows):
+        rows, more = lookup_chat_rows(conn, sql, c["pk"], since, until, cap) if budget > 0 else ([], True)
+        kept, why = [], "cap"
+        for r in rows:                                   # newest first, so a cut keeps the most recent
             if r["from_me"]:
                 frm = "kevin"
             else:
                 jid, name = sender_identity(r)
                 frm = name or jid
-            msgs.append(lookup_message(frm, r, with_media))
+            m = lookup_message(frm, r, with_media)
+            size = len(json.dumps(m)) + 4
+            if size > budget:
+                more, why = True, "size"
+                break
+            budget -= size
+            kept.append((r, m))
+        msgs = [m for _r, m in reversed(kept)]
         chat = {"chat": c["name"], "jid": c["jid"], "group": jid_is_group(c["jid"]), "messages": msgs,
                 "media": sum(1 for m in msgs if "kind" in m)}
         if more:
-            # NOT the whole window: say so with the date reached and the exact way to read further back, so a
-            # partial read is never taken for "nothing was said".
-            back_to = apple_ts_to_iso(rows[-1]["date"])
+            # NOT the whole window: say so with the exact moment reached and the exact value that reads further
+            # back, so a partial read is never taken for "nothing was said".
             chat["truncated"] = True
-            chat["readBackTo"] = back_to
-            chat["truncatedNote"] = (f"the newest {len(rows)} messages only, back to {back_to[:10]}, not the whole "
-                                     f"{days} days. Read the older part with the same lookup plus --before "
-                                     f"{back_to[:10]} and --days for what is left of the window"
-                                     + ("" if limit is None else "; or drop --limit, which set this cap"))
+            if kept:
+                back_to = apple_ts_to_iso(kept[-1][0]["date"])
+                chat["readBackTo"] = back_to
+                chat["continueWith"] = "--before %s" % back_to
+                chat["truncatedNote"] = (
+                    f"the newest {len(kept)} messages only, back to {back_to}, not the whole {days} days"
+                    + (f" (this answer reached its size limit of {LOOKUP_MAX_ANSWER_CHARS // 1000} KB)" if why == "size"
+                       else "" if limit is None else " (--limit set this cap)")
+                    + f". Read the older part with the same lookup plus --before {back_to} (that message is "
+                    "repeated, none is skipped) and --days for what is left of the window")
+            else:
+                chat["readBackTo"] = None
+                chat["truncatedNote"] = (f"NOT READ: this answer reached its size limit of "
+                                         f"{LOOKUP_MAX_ANSWER_CHARS // 1000} KB before this chat; look it up on its own "
+                                         "with its number")
         out.append(chat)
     answer = {"who": who, "days": days, "chatsSearched": len(sessions), "chats": out,
               "note": "read-only; nothing was sent, drafted or marked"}
     if before:
         answer["before"] = before
+    if any("kind" in m for ch in out for m in ch["messages"]):
+        answer["mediaPathNote"] = ("each mediaPath is listed for reference only: WhatsApp's folder is closed to an "
+                                   "agent's run, so the agent cannot open or attach these files")
     if not with_media:
         answer["mediaNote"] = ("NOT CHECKED: this WhatsApp database has no media table, so a photo or video is "
                                "listed with its type and no file path")
@@ -724,12 +759,54 @@ def lookup(who, days=60, limit=None, task=None, before=None):
     return 0
 
 
+# The finding `block --kind TOOL` files on its own for a wall (agent-dispatch.py file_tool_finding) is titled
+# "Agent blocked: <subject>" with this `where`. A finding a person or the fixer filed for a REAL code fault and
+# passed with --finding carries its own title. Read off the live queue on 2 Dec 2026: finding
+# 20261122-agent-dispatch-1417, the wall of 22 Nov, is exactly "Agent blocked: whatsapp-lookup" with this where.
+AUTO_FINDING_TITLE = "Agent blocked: " + LOOKUP_WALL_SUBJECT
+AUTO_FINDING_WHERE = "the robot's own setup (blocks agent work)"
+
+
 def lookup_wall(b):
-    """True only for the wall a queued lookup asks the agent to record: TOOL, naming WhatsApp. Any other wall on
-    the task is someone else's to clear, and is never touched from here."""
-    if not b or b.get("kind") != "TOOL":
-        return False
-    return "whatsapp" in (str(b.get("subject") or "") + " " + str(b.get("why") or "")).lower()
+    """True only for the wall a queued lookup asks the agent to record: TOOL, subject EXACTLY the lookup subject.
+    A wall that merely mentions WhatsApp (the sweep, a browser step on WhatsApp Web, a message template) is
+    someone else's, and is never touched from here."""
+    return bool(b) and b.get("kind") == "TOOL" and str(b.get("subject") or "").strip() == LOOKUP_WALL_SUBJECT
+
+
+def auto_finding_problem(b, details):
+    """'' when the wall's finding is the one `block` filed by itself for the lookup wait; else why not."""
+    fid = str(b.get("finding") or "")
+    if not fid:
+        return ""
+    d = (details or {}).get(fid)
+    if d is None:
+        return "its finding %s is not in the findings queue, so it cannot be told from a real fault" % fid
+    if d.get("duplicate_root"):
+        d = details.get(d["duplicate_root"]) or d
+    if d.get("title") != AUTO_FINDING_TITLE or d.get("where") != AUTO_FINDING_WHERE:
+        return ("its finding %s (%r) is a filed fault, not the wait `block` records for a queued lookup; the fixer "
+                "clears that wall" % (fid, str(d.get("title") or "")[:80]))
+    return ""
+
+
+def answered_request(task, result_name, results_dir=None):
+    """The filed answer RESULT_NAME, only when it answers a request THIS task queued: a plain file name in the
+    results folder, written by the post-run (it carries the request's own `asked` stamp and an `answered` one),
+    naming this task, and not yet handed to the agent. Else (None, why)."""
+    name = str(result_name or "")
+    if not name or os.path.basename(name) != name or not name.endswith(".json"):
+        return None, "no answer file named"
+    out = _read_json(os.path.join(results_dir or os.path.join(LOOKUP_DIR, "results"), name))
+    if out is None:
+        return None, "no filed answer %s" % name
+    if out.get("task") != task:
+        return None, "the answer %s was asked for another task" % name
+    if not out.get("asked") or not out.get("answered"):
+        return None, "the answer %s carries no queued request (no asked/answered stamp)" % name
+    if out.get("served"):
+        return None, "the answer %s was already given to its agent" % name
+    return out, ""
 
 
 def _load_dispatch():
@@ -741,25 +818,47 @@ def _load_dispatch():
     return m
 
 
-def lookup_wake(task, result_name, ad=None):
-    """Called by the post-run step once it has filed the answer for TASK: clears the task's WhatsApp lookup wall,
-    and nothing else, so the task returns to its agent while the answer is fresh. Read-only on WhatsApp; the only
-    write is the dispatcher's own wake (one Notes line, the task back on the list), and only on that wall."""
+def lookup_wake(task, result_name, ad=None, results_dir=None):
+    """Called by the post-run step once it has filed the answer for TASK. Clears ONE wall: a TOOL wall whose
+    subject is exactly the lookup subject, carrying only the finding `block` filed for it, on an AI-held task
+    that queued the request this answer answers. Read-only on WhatsApp; the only write is the dispatcher's own
+    wake. Exit 0 when settled (woken, or refused for good: printed why), 1 when it should be tried again."""
+    def say(woke, why, rc):
+        print(json.dumps({"woke": woke, "task": task, "why": why}))
+        return rc
     if not TASK_RE.match(str(task or "")):
-        print(json.dumps({"woke": False, "why": "no task id on the answer"}))
-        return 2
+        return say(False, "no task id on the answer", 2)
+    _ans, why = answered_request(task, result_name, results_dir)
+    if why:
+        return say(False, why, 0)
     ad = ad or _load_dispatch()
     t = ad.task_view(ad.get_task(task))
+    team = list(t.get("teamMemberIds") or [])
+    if t.get("hasAssignee") or not team or any(i not in ad.ALL_AGENTS for i in team):
+        return say(False, "a person holds this task (Assignee, or a Team Member that is not an AI agent); "
+                          "its walls are theirs", 0)
     b = ad.task_blocker(t["notes"])
     if not lookup_wall(b):
-        print(json.dumps({"woke": False, "task": task,
-                          "why": "no open WhatsApp lookup wall on the task" if not b else
-                          "the open wall is not a WhatsApp lookup wall (%s %s); left alone" % (b.get("kind"), b.get("subject"))}))
-        return 0
+        return say(False, "no open WhatsApp lookup wall on the task" if not b else
+                   "the open wall is not the lookup wall (%s %s); left alone" % (b.get("kind"), b.get("subject")), 0)
+    try:
+        details = ad.finding_details() if b.get("finding") else {}
+    except Exception as ex:  # noqa: BLE001 — unreadable is NOT CHECKED, never a wake
+        return say(False, "NOT CHECKED: the findings queue could not be read (%s)" % str(ex)[:120], 1)
+    problem = auto_finding_problem(b, details)
+    if problem:
+        return say(False, problem, 0)
+    # Read again just before the write, and stop on a blank Notes (CLAUDE.md, 28 Sep 2026: a blank read
+    # followed by an append wiped three fields) or on a wall that moved since the first read.
+    fresh = ad.task_view(ad.get_task(task))
+    if not str(fresh.get("notes") or "").strip():
+        return say(False, "the task's Notes read blank on the second read; nothing written", 1)
+    again = ad.task_blocker(fresh["notes"])
+    if not again or not ad.same_wall(again, b):
+        return say(False, "the wall changed between the two reads; nothing written", 1)
     woke = ad.wake_blocked(task, b, "WhatsApp lookup answered outside claude (whatsapp-lookup/results/%s); run the "
                                     "same lookup command again to read it" % result_name, by="whatsapp-lookup")
-    print(json.dumps({"woke": bool(woke), "task": task}))
-    return 0 if woke else 1
+    return say(bool(woke), "woken" if woke else "the dispatcher did not wake it (the wall moved)", 0 if woke else 1)
 
 
 def main(argv):
@@ -795,7 +894,7 @@ def main(argv):
             return 2
         return lookup(who, opt("--days", "60"), opt("--limit"), opt("--task"), opt("--before"))
     if cmd == "lookup-wake":
-        return lookup_wake(opt("--task"), opt("--result", ""))
+        return lookup_wake(opt("--task"), opt("--result", ""), results_dir=opt("--results-dir"))
     print(f"unknown command {cmd}", file=sys.stderr)
     return 2
 

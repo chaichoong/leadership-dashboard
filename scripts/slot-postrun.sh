@@ -188,8 +188,9 @@ for n in names:
 if names: print("whatsapp lookups: %d of %d queued request(s) read outside claude" % (filed, len(names)), file=sys.stderr)
 # AN ANSWER WAKES ITS TASK (finding 20261122-agent-dispatch-1417). On 22 Nov 2026 a lookup was answered here at
 # 13:40, but its task sat behind a TOOL wall that only a closed finding wakes, and the answer was deleted unread
-# 72 hours later. Each filed answer not yet given to its agent now clears that task's WhatsApp lookup wall
-# (whatsapp-sweep.py lookup-wake touches no other wall). A wake that fails is tried again next slot, at most
+# 72 hours later. Each filed answer not yet given to its agent now asks whatsapp-sweep.py lookup-wake to clear
+# that task's lookup wall: only a TOOL wall whose subject is exactly whatsapp-lookup, on an AI-held task that
+# queued this request, never any other wall. A wake that should be retried (exit 1) is tried next slot, at most
 # five a run, and never fails the slot.
 woken = 0
 for n in sorted(os.listdir(results) if os.path.isdir(results) else [])[:50]:
@@ -198,12 +199,15 @@ for n in sorted(os.listdir(results) if os.path.isdir(results) else [])[:50]:
     try:
         with open(p) as fh: ans = json.load(fh)
         if not isinstance(ans, dict) or ans.get("served") or ans.get("woken") or not ans.get("task"): continue
-        w = subprocess.run([sys.executable, sweep, "lookup-wake", "--task", str(ans["task"]), "--result", n],
+        w = subprocess.run([sys.executable, sweep, "lookup-wake", "--task", str(ans["task"]), "--result", n,
+                            "--results-dir", results],
                            capture_output=True, text=True, timeout=120, env=env)
         if w.returncode != 0:
             print("whatsapp lookups: the wake for %s failed (rc=%s): %s" % (ans["task"], w.returncode, (w.stderr or w.stdout)[-300:]), file=sys.stderr)
             continue
-        ans["woken"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        ans["woken"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")   # settled: woken or refused for good
+        try: ans["wake"] = json.loads((w.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError): ans["wake"] = {"raw": (w.stdout or "")[-300:]}
         with open(p + ".tmp", "w") as fh: json.dump(ans, fh, indent=1)
         os.replace(p + ".tmp", p)
         woken += 1
