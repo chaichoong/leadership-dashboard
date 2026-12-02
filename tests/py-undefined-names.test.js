@@ -36,6 +36,7 @@ const ESTATE_SCRIPTS = [
   'scripts/agent-scorecard.py',
   // 15 Oct 2026: the "Is the AI team healthy?" verdict, judged on the estate-status pass
   'scripts/ai_team_health.py',
+  'scripts/first_time_approval.py',
   'scripts/session_handbacks.py',
   'scripts/key-register.py',
   // 21 Nov 2026: the sourcing search through eBay's Browse API (approved build recDPkv36UXe8QDD9)

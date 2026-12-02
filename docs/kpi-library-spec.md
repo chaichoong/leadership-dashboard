@@ -153,7 +153,17 @@ Can it keep going?
     Updated is not it: any edit moves it. A card with no stamp is aged from its creation and says so.
 38. **Drafts approved first time %** — T4 over 14 days, the accuracy report's own population (form
     cards left out), checked against the task board's read: a verdict the board shows that the
-    14-day read missed makes the line grey.
+    14-day read missed makes the line grey. Redefined 2 Dec 2026: the figure is the share of cards
+    whose FIRST verdict in the window was Approved as-is with no words asking for a change and that
+    were never sent back later (`scripts/first_time_approval.py`). Why: Approval Outcome holds one
+    verdict that every press overwrites, so a card sent back twice and then approved counted as
+    approved, and the line read 93% while the first-time rate was 74% (18 Nov to 2 Dec 2026,
+    392 of 422 final verdicts against 309 of 418 first verdicts). The history comes from Feedback History (Kevin's words at each press; a bare press leaves
+    none) and the FEEDBACK ANSWERED receipts in Notes; the record comments hold one line per press and
+    gave 73% (301 of 410) on the same fortnight, so the field rebuild is within a point. The old figure stays
+    beside it as "final verdict approved" and still sets the colour, the light and the trust gates
+    until Kevin moves them. The new figure keeps its own day history (`firsttimeFirst`), so it is
+    never trended against the old one.
 38a. **Agent hand-back score %** (Kevin, 16 Oct 2026) — T4 over 14 days. Kevin does four things
     only: approve, correct wrong work, pay and give access (a legal signature is an approval, after
     which the agent signs for him). The score is the share of the agents' cards that asked him for

@@ -34,7 +34,7 @@ const SPEC = [
   ['missed', 'broken', "Nothing's getting missed", 'amber', '1 thing missed', 1, '', null, null, false],
   ['ontop', 'keep', 'Agents are on top of their work', 'amber', '147 done, 153 new in 7 days', 96, '%', 90, 'better', false],
   ['queue', 'keep', 'Your queue is under control', 'green', '7 cards, oldest under a day', 7, '', null, null, false],
-  ['firsttime', 'keep', 'Drafts are right first time', 'green', '90% approved without changes', 90, '%', null, null, false],
+  ['firsttime', 'keep', 'Drafts are right first time', 'green', '72% approved first time (final verdict approved 90%)', 72, '%', null, null, false],
   ['allowance', 'keep', 'Enough allowance to finish the week', 'green', 'No pause this week', 0, 'h', null, null, false],
 ];
 
