@@ -51,6 +51,7 @@ render.release_hold = lambda d: None
 unblocked = []
 render.clear_block = lambda day, card, evidence, run=None, mark=None: unblocked.append(evidence) or True
 approval.load_state = lambda: {"${day}": {"task": "recFAKE000000${day}", "verdict": "changes", "feedback": note, "redo_blocked": {"code": "x"}}}
+approval.save_state = lambda st: None   # finding 20261203-phase-3-1559: this fixture reached the LIVE approvals.json
 sent = []
 approval.refresh_card = lambda day, receipt=None: sent.append(open(receipt).read())
 `;

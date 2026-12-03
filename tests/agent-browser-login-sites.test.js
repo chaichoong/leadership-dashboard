@@ -13,7 +13,11 @@ const { loadSites } = require_(join(ROOT, 'scripts', 'agent-browser.js'));
 describe('login sites on the allowlist', () => {
   const sites = loadSites();
   it.each(['app.pingen.com', 'dashboard.stripe.com', 'manage.gocardless.com', 'studio.youtube.com',
-           'www.linkedin.com', 'www.edfenergy.com', 'ewf.companieshouse.gov.uk', 'acrobat.adobe.com'])
+           'www.linkedin.com', 'www.edfenergy.com', 'ewf.companieshouse.gov.uk', 'acrobat.adobe.com',
+           // GoDaddy, 3 Dec 2026 (finding 20261201-agent-dispatch-1520): an approved step needed
+           // auto-renew switched off for socialhousingholdings.com and no session could even be
+           // checked, because neither godaddy.com nor account.godaddy.com was on any list.
+           'sso.godaddy.com'])
     ('%s is a login site with a sign-in URL on its own host family', (host) => {
       expect(sites[host] && sites[host].login).toBe(true);
       const u = new URL(sites[host].loginUrl);
@@ -40,6 +44,24 @@ describe('login sites on the allowlist', () => {
     // A permission left behind after the site is removed would silently widen
     // the guard for the next site that matches the pattern.
     for (const h of PERMITTED) expect(Object.keys(sites)).toContain(h);
+  });
+});
+
+describe('a sign-in door covers the app hosts the work happens on', () => {
+  const { hostAllowed } = require_(join(ROOT, 'scripts', 'agent-browser.js'));
+  // One site whose door and app pages sit on different hosts is ONE entry, under `hosts`. Finding
+  // 20261005-agent-dispatch-750 was Xero (door login.xero.com, reports on reporting.xero.com) and
+  // finding 20261201-agent-dispatch-1520 was GoDaddy (door sso.godaddy.com, every domain and
+  // renewal page on account.godaddy.com). An entry for the door alone leaves the task with no door.
+  it.each([
+    ['https://account.godaddy.com/products', true],
+    ['https://www.godaddy.com/', true],
+    ['https://sso.godaddy.com/?realm=idp', true],
+    ['https://reporting.xero.com/', true],
+    ['https://go.xero.com/Dashboard', true],
+    ['https://notgodaddy.example.com/', false],
+  ])('%s is allowed: %s', (url, allowed) => {
+    expect(hostAllowed(url)).toBe(allowed);
   });
 });
 

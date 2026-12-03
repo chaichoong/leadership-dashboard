@@ -30,7 +30,16 @@ Usage:
 import argparse, datetime as dt, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 RAW_ROOT = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-kevin@runpreneur.org.uk/Shared drives/Marketing/Runpreneur/Runpreneur - Raw Video")
-LEDGER = os.path.expanduser("~/knowledge-os/logs/content-engine/ledger.json")
+# CONTENT_ENGINE_DIR moves every state file this folder writes (finding 20261203-phase-3-1559).
+# On 3 Dec 2026 the fixture episode 2121 (task recFAKE0000002121) was found in the LIVE
+# approvals.json: tests/content-engine-note-time-wins.test.js stubs approval.load_state and not
+# approval.save_state, so mark() read the fixture and wrote it to the real file, where the hourly
+# sync read it as a sent-back card on every run. Stubbing the writer in each test is a list that is
+# always one test short, so the estate's own folder is moved instead, exactly as
+# AGENT_DISPATCH_DIR, MERGE_APPROVED_DIR and FIXER_REVIEW_DIR are: tests/setup-state-dirs.js points
+# this at a fresh temp folder for every test file, so no test can reach the live state at all.
+CE_DIR = os.environ.get("CONTENT_ENGINE_DIR") or os.path.expanduser("~/knowledge-os/logs/content-engine")
+LEDGER = os.path.join(CE_DIR, "ledger.json")
 AGENT_FILE = os.path.expanduser("~/.claude/agents/content-engine.md")   # the agent's definition; lessons land in it
 # A clip the night has decided is not part of its day's episode, on purpose: a second long recording that is not a
 # part, or the short recording that follows it (finding 20261020-agent-dispatch-1016). It is settled, not failed, so
@@ -48,7 +57,7 @@ def kevin_lessons(path=None):
     m = re.search(r"^## Lessons from Kevin[ \t]*\n(.*?)(?=^## |^<!-- |\Z)", text, re.S | re.M)
     body = (m.group(1) if m else "").strip()
     return ("Lessons Kevin has asked you to remember (apply every one):\n" + body) if body else ""
-WORK = os.path.expanduser("~/knowledge-os/logs/content-engine/work")
+WORK = os.path.join(CE_DIR, "work")
 PAT_FILE = os.path.expanduser("~/.config/od/airtable_pat")
 BASE = "appnqjDpqDniH3IRl"
 TABLE = "tblEPzZdwBZeSXFRB"

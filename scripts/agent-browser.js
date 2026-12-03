@@ -366,6 +366,20 @@ const BUILTIN_SITES = {
   'landlordaxainsurance.com':   { label: 'AXA landlord insurance', login: true,
                                   loginUrl: 'https://landlordaxainsurance.com/',
                                   checkUrl: 'https://www.landlordaxainsurance.com/AWE/Container.aspx?CurrentStep=MyAXA&CurrentWorkflow=Direct' },
+  // GoDaddy, where socialhousingholdings.com is registered (finding 20261201-agent-dispatch-1520).
+  // An approved step needed auto-renew switched off and the robot could not even check whether a
+  // session existed: godaddy.com and account.godaddy.com were on no list, so task recr7yXrylwtPCqjB
+  // stood with no door and the cost record could not be written either. The sign-in door is
+  // sso.godaddy.com and every page worth reading afterwards (the domain list, a domain's renewal
+  // settings, the receipts) is on account.godaddy.com, so they are ONE entry under `hosts`, exactly
+  // as Xero's are: the sign-in picker, the keep-alive and signinTargets still see one GoDaddy.
+  // The payment guards are unchanged, so the robot can turn auto-renew OFF and read a receipt, and
+  // can never buy, renew or change a card: `fill` refuses every card field in code, and a purchase
+  // is Kevin's own step whatever this list says.
+  'sso.godaddy.com':            { label: 'GoDaddy', login: true,
+                                  loginUrl: 'https://sso.godaddy.com/?realm=idp&app=account',
+                                  checkUrl: 'https://account.godaddy.com/products',
+                                  hosts: ['godaddy.com'] },
 };
 
 // ── Sites Kevin took off the robot (15 Nov 2026) ─────────────────────────────

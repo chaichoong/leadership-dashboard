@@ -43,7 +43,14 @@ FFMPEG = os.path.expanduser("~/tools/bin/ffmpeg"); FFPROBE = os.path.expanduser(
 KEY_FILE = os.path.expanduser("~/.config/od/ghl_social_key_runpreneur")
 LOC_FILE = os.path.expanduser("~/.config/od/ghl_location_id_runpreneur")
 USER_FILE = os.path.expanduser("~/.config/od/ghl_user_id_kevin")
+# Resolved at CALL time, never bound at import: the sibling of finding 20261203-phase-3-1559's
+# approval.py bug, found by the same sweep. STATE stays as the real default for anything reading
+# the constant; load_state and save_state ask _state_path().
 STATE = os.path.join(os.path.dirname(watch.LEDGER), "publishing.json")
+
+
+def _state_path():
+    return os.path.join(os.path.dirname(watch.LEDGER), "publishing.json")
 EDITED_ROOT = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-kevin@runpreneur.org.uk/Shared drives/Marketing/Runpreneur/Runpreneur Edited Video")
 UA = "Mozilla/5.0 od-content-engine"   # Cloudflare in front of GHL bans the default Python user agent
 
@@ -239,16 +246,18 @@ def stage_for(entry, youtube_connected):
 # ---------- state + GHL ----------
 
 def load_state():
-    if os.path.exists(STATE):
-        with open(STATE) as fh: return json.load(fh)
+    path = _state_path()
+    if os.path.exists(path):
+        with open(path) as fh: return json.load(fh)
     return {}
 
 
 def save_state(state):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + ".tmp"
+    path = _state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
     with open(tmp, "w") as fh: json.dump(state, fh, indent=1, sort_keys=True)
-    os.replace(tmp, STATE)
+    os.replace(tmp, path)
 
 
 # ---------- brands: one publisher, two brand profiles (Kevin's ruling, 2 Sep 2026) ----------

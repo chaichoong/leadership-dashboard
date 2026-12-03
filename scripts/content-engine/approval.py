@@ -42,7 +42,20 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 GATE = os.path.join(REPO, "scripts", "create-agent-task.py")
 DISPATCH = os.path.join(REPO, "scripts", "agent-dispatch.py")
 TASKS_API = "https://api.airtable.com/v0/%s/tblqB8b22hKBL4PF1" % watch.BASE
+# The state path is resolved at CALL time, never bound at import (finding 20261203-phase-3-1559).
+# Bound at import, a test that points `watch.LEDGER` at a temp folder still wrote the LIVE
+# ~/knowledge-os/logs/content-engine/approvals.json, because `STATE` had already been computed from
+# the real ledger. On 3 Dec 2026 that put the fixture episode 2121 (task recFAKE0000002121) into the
+# live state, where the hourly sync read it as a sent-back card on every run and recorded
+# redo_not_queued against an Airtable card id that does not exist. Harmless only because that day
+# carried a youtube_link, so content_report.py excluded it; a fixture day without one would have sat
+# in the stuck list for ever. `STATE` stays as the real default so nothing that reads the constant
+# breaks; load_state and save_state ask `_state_path()`, which follows watch.LEDGER wherever it points.
 STATE = os.path.join(os.path.dirname(watch.LEDGER), "approvals.json")
+
+
+def _state_path():
+    return os.path.join(os.path.dirname(watch.LEDGER), "approvals.json")
 
 AGENT_TM = "recRcy1Edas6rGaaF"          # Team Members row "AI Social Media Manager" (register row recNaC0N5KiTGBPNy)
 BUSINESS_PERSONAL = "reclAPC2vMx2Umuzb"  # every Runpreneur task on the board sits under Personal (read 3 Sep 2026)
@@ -198,16 +211,18 @@ def verdict_patch(outcome, feedback, when):
 # ---------- state ----------
 
 def load_state():
-    if os.path.exists(STATE):
-        with open(STATE) as fh: return json.load(fh)
+    path = _state_path()
+    if os.path.exists(path):
+        with open(path) as fh: return json.load(fh)
     return {}
 
 
 def save_state(state):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + ".tmp"
+    path = _state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
     with open(tmp, "w") as fh: json.dump(state, fh, indent=1, sort_keys=True)
-    os.replace(tmp, STATE)
+    os.replace(tmp, path)
 
 
 # ---------- Airtable ----------

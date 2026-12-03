@@ -335,6 +335,8 @@ led = {"VID_A.insv": {"day": 2121, "episode": 2121, "role": "episode", "status":
                       "lfmd_window": [276.74, 350.99], "lfmd_window_by": "operator"}}
 rp = os.path.join(tmp, "r.md"); open(rp, "w").write(render.sent_back_receipt(note))
 watch.save_ledger = lambda l: None
+watch.LEDGER = os.path.join(tmp, "ledger.json")   # finding 20261203-phase-3-1559: keeps the state write inside tmp
+approval.save_state = lambda st: None
 render.redo_day(2121, rp, "test", ledger=led, state=state, root=tmp, today=dt.date(2026, 10, 31), last_night=None, running=False)
 e = led["VID_A.insv"]
 res = {k: e.get(k) for k in ("lfmd_window_keep", "lfmd_window_doubted", "lfmd_at_keep")}`;
@@ -408,6 +410,8 @@ led = {"VID_A.insv": {"day": 2112, "episode": 2112, "role": "episode", "status":
                       "lfmd_window": [401.56, 454.4], "lfmd_window_by": "operator"}}
 rp = os.path.join(tmp, "r.md"); open(rp, "w").write(render.sent_back_receipt(note))
 watch.save_ledger = lambda l: None
+watch.LEDGER = os.path.join(tmp, "ledger.json")   # finding 20261203-phase-3-1559: keeps the state write inside tmp
+approval.save_state = lambda st: None
 render.redo_day(2112, rp, "test", ledger=led, state=state, root=tmp, today=dt.date(2026, 10, 26), last_night=None, running=False)
 e = led["VID_A.insv"]
 res = {k: e.get(k) for k in ("lfmd_at_keep", "lfmd_window_doubted")}`).res;
