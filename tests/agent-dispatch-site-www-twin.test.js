@@ -42,7 +42,16 @@ m.ledger_append = lambda t, e, *a, **k: LEDGER.append([t, e])
 SITES = {"www.example.com": {"label": "Example", "login": True, "loginUrl": "https://www.example.com/login"},
          "example.org": {"label": "Example Org", "login": True, "loginUrl": "https://example.org/signin"},
          "login.example.net": {"label": "Example Net", "login": True, "loginUrl": "https://login.example.net/"},
-         "www.example.info": {"label": "Example Info (no sign-in page)", "login": True}}
+         "www.example.info": {"label": "Example Info (no sign-in page)", "login": True},
+         # Reverse case: the www. spelling is listed with NO sign-in page, the bare host has one.
+         "www.example.biz": {"label": "Example Biz (no page)", "login": True},
+         "example.biz": {"label": "Example Biz", "login": True, "loginUrl": "https://example.biz/login"},
+         # A twin kept on per-profile sign-ins, with no top-level sign-in page.
+         "www.example.co": {"label": "Example Co", "login": True,
+                            "profiles": [{"profile": "flat-a", "loginUrl": "https://www.example.co/a/login"},
+                                         {"profile": "flat-b", "loginUrl": "https://www.example.co/b/login"}]},
+         # An internationalised www. entry, listed in its plain-letter xn-- spelling.
+         "www.xn--bcher-kva.example": {"label": "Buecher", "login": True, "loginUrl": "https://www.xn--bcher-kva.example/login"}}
 m.load_login_sites = lambda: SITES
 m.BROWSER_LEDGER = "/nonexistent/od-test-browser-ledger.jsonl"   # never the live robot's log
 m.ledger_last_events = lambda: {}   # never the live intent ledger
@@ -129,5 +138,80 @@ describe('www_twin is exactly one leading "www." on or off', () => {
     const r = py(`
 print(json.dumps([m.www_twin(h) for h in ["example.com", "WWW.Example.com", "www.com", "com", "", "www2.example.com"]]))`);
     expect(r).toEqual(['www.example.com', 'example.com', '', '', '', 'www.www2.example.com']);
+  });
+});
+
+describe('attack on PR 1079: the cases the first build left untested', () => {
+  it('the reverse case: www.example.biz listed with no sign-in page, example.biz with one, sends the wall to example.biz', () => {
+    const r = py(`
+rec("t1")
+res = ${SITE('www.example.biz')}
+print(json.dumps({"err": res["err"], "writes": WRITES}))`);
+    expect(r.err).toMatch(/refusing a SITE wall on www\.example\.biz: it is the same site as example\.biz/);
+    expect(r.err).toMatch(/--kind SIGN-IN --subject example\.biz --why/);
+    expect(r.writes).toEqual([]);
+  });
+
+  it('a twin kept on profiles (no top-level page) refuses, names each profile, and the SIGN-IN it prints is accepted', () => {
+    const r = py(`
+rec("t1")
+res = ${SITE('example.co')}
+nxt = run(m.cmd_block, {"task": "t1", "kind": "SIGN-IN", "subject": "www.example.co", "why": "Signed out when I looked.", "finding": None, "profile": "flat-a"})
+print(json.dumps({"err": res["err"], "next": nxt["err"], "b": m.task_blocker(notes("t1"))}))`);
+    expect(r.err).toMatch(/refusing a SITE wall on example\.co: it is the same site as www\.example\.co/);
+    expect(r.err).toMatch(/--kind SIGN-IN --subject www\.example\.co --profile <flat-a \| flat-b> --why/);
+    expect(r.next).toBeNull();                                   // the next step the refusal names goes through
+    expect(r.b).toMatchObject({ kind: 'SIGN-IN', subject: 'www.example.co', profile: 'flat-a' });
+  });
+
+  it('an internationalised name is judged in the spelling the wall is saved under, so raise and sweep agree', () => {
+    const r = py(`
+rec("t1")
+res = ${SITE('bücher.example')}
+saved = m.robot_step_host({"subject": "bücher.example"})
+sweep = m.blocker_clear_reason({"kind": "SITE", "subject": saved, "since": "2026-11-01T10:00:00Z"}, SITES, {})
+print(json.dumps({"err": res["err"], "writes": WRITES, "saved": saved, "sweep": sweep}))`);
+    expect(r.saved).toBe('xn--bcher-kva.example');
+    expect(r.sweep).toMatch(/^www\.xn--bcher-kva\.example \(the same site as xn--bcher-kva\.example\)/);
+    expect(r.err).toMatch(/refusing a SITE wall on xn--bcher-kva\.example: it is the same site as www\.xn--bcher-kva\.example/);
+    expect(r.writes).toEqual([]);                                // no wall the next sweep would clear
+  });
+
+  it('a trailing dot on the subject never prints a doubled dot', () => {
+    const r = py(`
+rec("t1")
+res = ${SITE('example.com.')}
+sweep = m.blocker_clear_reason({"kind": "SITE", "subject": "example.com.", "since": "2026-11-01T10:00:00Z"}, SITES, {})
+print(json.dumps({"err": res["err"], "sweep": sweep}))`);
+    expect(r.err).toMatch(/refusing a SITE wall on example\.com: /);
+    expect(r.err).not.toMatch(/example\.com\.\./);    // the "..." in --why is the placeholder
+    expect(r.sweep).toMatch(/the same site as example\.com\)/);
+    expect(r.sweep).not.toMatch(/example\.com\./);
+  });
+
+  it('the sweep wakes an open SITE wall whose twin is listed, through blockers_scan', () => {
+    const r = py(`
+NOW = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+def openline(kind, subj, since):
+    return f"[x — agent] BLOCKER OPEN ({kind} {subj}): why Fix: f [since {since}]"
+rec("twin", openline("SITE", "example.com", "2026-11-25T10:00:00.000Z"), outcome="Approved as-is", approved_at="2026-11-20T10:00:00.000Z")
+rec("sibling", openline("SITE", "refund.example.net", "2026-11-25T10:00:00.000Z"), status="Upcoming")
+def q(formula, max_records=None, minimal=False):
+    if formula.startswith("NOT("):
+        return []
+    want_done = formula.startswith("AND({Status}='Completed'")
+    return [json.loads(json.dumps(t)) for t in TASKS.values() if (t["fields"][AF["status"]] == "Completed") == want_done]
+m.query_tasks = q
+m.finding_states = lambda: {}
+res = m.blockers_scan(sweep=True, now=NOW)
+f = TASKS["twin"]["fields"]
+print(json.dumps({"woken": sorted(w["task"] for w in res["woken"]), "still": sorted(w["task"] for w in res["open"]),
+                  "b": m.task_blocker(f[AF["notes"]]), "outcome": f[AF["approvalOutcome"]],
+                  "note": f[AF["notes"]].split("\\n\\n")[-1]}))`);
+    expect(r.woken).toEqual(['twin']);
+    expect(r.still).toEqual(['sibling']);                         // a sibling sub-domain stays a true wall
+    expect(r.b).toBeNull();
+    expect(r.outcome).toBe('Approved as-is');                     // his verdict is kept
+    expect(r.note).toMatch(/BLOCKER CLEARED \(SITE example\.com\): www\.example\.com \(the same site as example\.com\) is on the robot's list/);
   });
 });

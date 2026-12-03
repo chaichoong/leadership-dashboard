@@ -13888,7 +13888,7 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         # The same site under its other spelling (fix 6, 3 Dec 2026): a wall on example.com stood for ever
         # while www.example.com was listed, because neither spelling is a sub-domain of the other.
         twin_entry, twin = site_reachable_www_twin(host, sites)
-        return (f"{twin} (the same site as {host}) is on the robot's list, with its sign-in page "
+        return (f"{twin} (the same site as {host.rstrip('.')}) is on the robot's list, with its sign-in page "
                 f"({sites[twin_entry].get('loginUrl') or 'per profile'}): do the work at {twin}"
                 if twin_entry else "")
     if b["kind"] == "SIGN-IN" and b.get("since"):
@@ -14741,17 +14741,24 @@ def cmd_block(args):
             sys.exit(f"ERROR: {host} IS on the robot's list with a sign-in page ({entry}). "
                      "If it is signed out, that is a SIGN-IN wall; check with "
                      f"`node scripts/agent-browser.js session --site {entry}` first.")
-        twin_entry, twin = site_reachable_www_twin(host, sites) if kind == "SITE" else ("", "")
+        # Judged on the spelling the wall is SAVED under (robot_step_host: an internationalised name in its
+        # xn-- form), which is what the sweep reads: judging the typed name let a wall the sweep clears be
+        # raised again every half hour (attack on PR 1079).
+        saved_host = (robot_step_host({"subject": host}) or host).rstrip(".") if kind == "SITE" else ""
+        twin_entry, twin = site_reachable_www_twin(saved_host, sites) if kind == "SITE" else ("", "")
         if twin_entry:
             # The same site under its other spelling is already on the list (fix 6, 3 Dec 2026): the
             # robot works there, and a new site is never added for it.
-            sys.exit(f"ERROR: refusing a SITE wall on {host}: it is the same site as {twin}, which IS on the "
-                     f"robot's list with a sign-in page (entry {twin_entry}). Do the work at {twin}, not {host}. "
-                     f"Check the session first: `node scripts/agent-browser.js session --site {twin_entry}`. If "
-                     "it is signed out, that is a SIGN-IN wall on that entry:\n"
+            profs = [p.get("profile") for p in (sites.get(twin_entry) or {}).get("profiles") or []
+                     if isinstance(p, dict) and p.get("profile")]
+            prof_arg = f" --profile <{' | '.join(profs)}>" if profs else ""
+            sys.exit(f"ERROR: refusing a SITE wall on {saved_host}: it is the same site as {twin}, which IS on "
+                     f"the robot's list with a sign-in page (entry {twin_entry}). Do the work at {twin}, not "
+                     f"{saved_host}. Check the session first: `node scripts/agent-browser.js session --site "
+                     f"{twin_entry}`. If it is signed out, that is a SIGN-IN wall on that entry:\n"
                      f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN "
-                     f"--subject {twin_entry} --why \"...\"")
-        site_hint =site_sibling_hint(host, sites) if kind == "SITE" else ""
+                     f"--subject {twin_entry}{prof_arg} --why \"...\"")
+        site_hint = site_sibling_hint(host, sites) if kind == "SITE" else ""
         if site_hint:
             print(site_hint, file=sys.stderr)
         subject = signin_door_host(entry, sites) if kind == "SIGN-IN" else (robot_step_host({"subject": host}) or host)
