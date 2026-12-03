@@ -13795,6 +13795,30 @@ def site_reachable(host, sites):
     return best if v.get("login") and (v.get("loginUrl") or v.get("profiles")) else ""
 
 
+def www_twin(host):
+    """HOST with its leading "www." taken off, or put on: example.com <-> www.example.com. '' for a
+    host with no dot (never a bare "www.com" twin of "com")."""
+    host = str(host or "").strip().lower().rstrip(".")
+    if host.startswith("www."):
+        rest = host[4:]
+        return rest if "." in rest else ""
+    return ("www." + host) if "." in host else ""
+
+
+def site_reachable_www_twin(host, sites):
+    """(entry, twin) when HOST itself is not reachable but the same host with or without its leading
+    "www." is (fix 6, 3 Dec 2026). A SITE wall on facebook.com was raised twice while www.facebook.com
+    sat on the list, signed in: the robot needed that entry's session, not a new site. ONE SITE, TWO
+    SPELLINGS, AND NOTHING WIDER: the registrable-domain fallback stays removed (finding 1496,
+    site_reachable above), so refund.xero.com is still a true SITE wall while login.xero.com is listed.
+    ("", "") otherwise."""
+    if not host or site_reachable(host, sites):
+        return "", ""
+    twin = www_twin(host)
+    entry = site_reachable(twin, sites) if twin else ""
+    return (entry, twin) if entry else ("", "")
+
+
 def site_sibling_hint(host, sites):
     """A one-line HINT, never a refusal, when HOST is not on the robot's list but another host on the
     same registrable domain is (attack on PR 1070): refund.xero.com is a true SITE wall while
@@ -13859,8 +13883,14 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
     if b["kind"] == "SITE":
         host = blocker_host(b["subject"])
         entry = site_reachable(host, sites) if host else ""
-        return (f"{host} is on the robot's list now, with its sign-in page ({sites[entry].get('loginUrl')})"
-                if entry else "")
+        if entry:
+            return f"{host} is on the robot's list now, with its sign-in page ({sites[entry].get('loginUrl')})"
+        # The same site under its other spelling (fix 6, 3 Dec 2026): a wall on example.com stood for ever
+        # while www.example.com was listed, because neither spelling is a sub-domain of the other.
+        twin_entry, twin = site_reachable_www_twin(host, sites)
+        return (f"{twin} (the same site as {host}) is on the robot's list, with its sign-in page "
+                f"({sites[twin_entry].get('loginUrl') or 'per profile'}): do the work at {twin}"
+                if twin_entry else "")
     if b["kind"] == "SIGN-IN" and b.get("since"):
         # Signed in some other way (the keep-alive, a sign-in for another task):
         # a session check newer than the wall that found it live.
@@ -14711,7 +14741,17 @@ def cmd_block(args):
             sys.exit(f"ERROR: {host} IS on the robot's list with a sign-in page ({entry}). "
                      "If it is signed out, that is a SIGN-IN wall; check with "
                      f"`node scripts/agent-browser.js session --site {entry}` first.")
-        site_hint = site_sibling_hint(host, sites) if kind == "SITE" else ""
+        twin_entry, twin = site_reachable_www_twin(host, sites) if kind == "SITE" else ("", "")
+        if twin_entry:
+            # The same site under its other spelling is already on the list (fix 6, 3 Dec 2026): the
+            # robot works there, and a new site is never added for it.
+            sys.exit(f"ERROR: refusing a SITE wall on {host}: it is the same site as {twin}, which IS on the "
+                     f"robot's list with a sign-in page (entry {twin_entry}). Do the work at {twin}, not {host}. "
+                     f"Check the session first: `node scripts/agent-browser.js session --site {twin_entry}`. If "
+                     "it is signed out, that is a SIGN-IN wall on that entry:\n"
+                     f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN "
+                     f"--subject {twin_entry} --why \"...\"")
+        site_hint =site_sibling_hint(host, sites) if kind == "SITE" else ""
         if site_hint:
             print(site_hint, file=sys.stderr)
         subject = signin_door_host(entry, sites) if kind == "SIGN-IN" else (robot_step_host({"subject": host}) or host)
