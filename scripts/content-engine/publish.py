@@ -46,7 +46,7 @@ USER_FILE = os.path.expanduser("~/.config/od/ghl_user_id_kevin")
 # Resolved at CALL time, never bound at import: the sibling of finding 20261203-phase-3-1559's
 # approval.py bug, found by the same sweep. STATE stays as the real default for anything reading
 # the constant; load_state and save_state ask _state_path().
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "publishing.json")
+STATE = os.path.join(watch.CE_DIR, "publishing.json")
 
 
 def _state_path():
@@ -860,7 +860,10 @@ def finish_extras(day, entry, recs, test, save):
     return done
 
 
-PUBLISH_CACHE = os.path.expanduser("~/knowledge-os/logs/content-engine/publish-cache")
+# Resolved from watch.CE_DIR, so CONTENT_ENGINE_DIR moves it with every other state file
+# (finding 20261203-phase-3-1559, round 2). Bound at import from the live folder, a test that
+# redirected the state still wrote the real one.
+PUBLISH_CACHE = os.path.join(watch.CE_DIR, "publish-cache")
 
 
 def readable(path, timeout=30):

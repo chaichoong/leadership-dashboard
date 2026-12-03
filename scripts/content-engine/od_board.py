@@ -381,7 +381,8 @@ def selftest():
 if __name__ == "__main__":
     import sys
     if len(sys.argv) > 2 and sys.argv[1] == "trial":
-        st = json.load(open(os.path.expanduser("~/knowledge-os/logs/content-engine/od-lane.json"))); p = st["posts"][sys.argv[2]]
+        import watch   # for CE_DIR only, inside __main__: od_board is imported by the lane, watch is not
+        st = json.load(open(os.path.join(watch.CE_DIR, "od-lane.json"))); p = st["posts"][sys.argv[2]]
         import od_prompts as P, od_compose as C
         tpl = P.SHAPES[p["day"]]["visual"]; out = sys.argv[3] if len(sys.argv) > 3 else "board-trial.png"
         print(render(tpl, p["visual"], p["text"], C.picture_source(p.get("source_line", "")), p["day"], out))

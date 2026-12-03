@@ -51,7 +51,7 @@ TASKS_API = "https://api.airtable.com/v0/%s/tblqB8b22hKBL4PF1" % watch.BASE
 # carried a youtube_link, so content_report.py excluded it; a fixture day without one would have sat
 # in the stuck list for ever. `STATE` stays as the real default so nothing that reads the constant
 # breaks; load_state and save_state ask `_state_path()`, which follows watch.LEDGER wherever it points.
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "approvals.json")
+STATE = os.path.join(watch.CE_DIR, "approvals.json")
 
 
 def _state_path():

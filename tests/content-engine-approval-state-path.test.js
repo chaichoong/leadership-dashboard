@@ -44,9 +44,19 @@ describe('the Content Engine state a test can reach', () => {
     expect(process.env.CONTENT_ENGINE_DIR).toBeTruthy();
     expect(process.env.CONTENT_ENGINE_DIR.startsWith(LIVE)).toBe(false);
     const r = py(String.raw`
+import render, platform_copy, content_report, performance, runpreneur_sync, runpreneur_map, od_lane, drive_api
 res = {"ledger": watch.LEDGER, "approvals": approval._state_path(), "publishing": publish._state_path(),
-       "work": watch.WORK}`);
-    for (const key of ['ledger', 'approvals', 'publishing', 'work']) {
+       "work": watch.WORK, "publishCache": publish.PUBLISH_CACHE, "driveIds": drive_api.IDS_FILE,
+       "intro": render.INTRO_LOCAL, "kmCache": platform_copy.KM_CACHE,
+       "publisherStamp": content_report.PUBLISHER_STAMP, "performance": performance.STATE,
+       "runpreneurSync": runpreneur_sync.STATE, "runpreneurMap": runpreneur_map.STATE_DIR,
+       "odBank": od_lane.BANK, "odLane": od_lane.STATE, "odPoints": od_lane.POINTS,
+       "odCards": od_lane.CARDS_DIR}`);
+    // Round 2 of finding 20261203-phase-3-1559: the second reviewer found five more state paths the
+    // first fix did not move. Every one this folder writes is named here, so the next one that is
+    // added hard-coded, or bound to the live folder, fails the gate rather than reaching Kevin's
+    // live state through a test. Keep this list complete.
+    for (const key of Object.keys(r)) {
       expect(r[key].startsWith(process.env.CONTENT_ENGINE_DIR), key).toBe(true);
       expect(r[key].startsWith(LIVE), key).toBe(false);
     }
