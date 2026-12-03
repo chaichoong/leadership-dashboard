@@ -16,3 +16,8 @@ import { join } from 'path';
 process.env.AGENT_DISPATCH_DIR = mkdtempSync(join(tmpdir(), 'od-test-agent-dispatch-'));
 process.env.MERGE_APPROVED_DIR = mkdtempSync(join(tmpdir(), 'od-test-merge-approved-'));
 process.env.FIXER_REVIEW_DIR = mkdtempSync(join(tmpdir(), 'od-test-fixer-review-'));
+// The Content Engine's ledger, approvals and publishing state (3 Dec 2026, finding
+// 20261203-phase-3-1559): a test stubbed approval.load_state and not approval.save_state, so its
+// fixture episode landed in the live approvals.json and the hourly sync worked it every run.
+// watch.py reads CONTENT_ENGINE_DIR at import and every other path there derives from it.
+process.env.CONTENT_ENGINE_DIR = mkdtempSync(join(tmpdir(), 'od-test-content-engine-'));

@@ -31,7 +31,10 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import watch  # noqa: E402
 
 CFG = os.path.expanduser("~/.config/od")
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "runpreneur_sync.json")
+# Resolved from watch.CE_DIR, so CONTENT_ENGINE_DIR moves it with every other state file
+# (finding 20261203-phase-3-1559, round 2). Bound at import from the live folder, a test that
+# redirected the state still wrote the real one.
+STATE = os.path.join(watch.CE_DIR, "runpreneur_sync.json")
 STREAK_START = dt.date(2020, 6, 1)
 GOAL_KM, GOAL_GBP, DAYS_TARGET = 40075, 1_000_000, 5000
 # No baseline constant: the first run records the site's live "Total raised" and Stripe's gross at that

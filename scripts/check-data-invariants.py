@@ -1161,6 +1161,14 @@ ACKNOWLEDGED_BRIEF_GAPS = {
                   "recGgA3Y5vYrHEBaT. Task rec9iW3NF1mCwJsZb.",
         "acknowledged": "2026-10-30",
     },
+    "2026-11-17": {
+        "record": "recw6bgggAZatdMD1",
+        "reason": "fallback stub only, 345 characters ('The CEO brief could not be written today. "
+                  "The money message was sent instead.'); the written brief was never stored, so "
+                  "the row cannot be rebuilt. Precedents 5 Oct and 27 Oct. Kevin acknowledged the "
+                  "day as lost: task recOglPE98O2FGffV completed 2026-11-18T15:32:58Z.",
+        "acknowledged": "2026-12-03",
+    },
 }
 
 

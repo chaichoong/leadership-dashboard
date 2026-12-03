@@ -44,10 +44,13 @@ import od_board           # noqa: E402
 
 LONDON = ZoneInfo("Europe/London")
 REPO = os.path.dirname(os.path.dirname(HERE))
-BANK = os.path.join(os.path.dirname(watch.LEDGER), "od-bank.json")
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "od-lane.json")
-POINTS = os.path.join(os.path.dirname(watch.LEDGER), "talking-points.md")
-CARDS_DIR = os.path.join(os.path.dirname(watch.LEDGER), "od-cards")
+# Resolved from watch.CE_DIR, so CONTENT_ENGINE_DIR moves it with every other state file
+# (finding 20261203-phase-3-1559, round 2). Bound at import from the live folder, a test that
+# redirected the state still wrote the real one.
+BANK = os.path.join(watch.CE_DIR, "od-bank.json")
+STATE = os.path.join(watch.CE_DIR, "od-lane.json")
+POINTS = os.path.join(watch.CE_DIR, "talking-points.md")
+CARDS_DIR = os.path.join(watch.CE_DIR, "od-cards")
 HOLD_FILE = os.path.expanduser("~/.config/od/content_engine_od_hold")
 BRAND = "Operations Director"
 BUSINESS_OD = "reca9ofzhuw13ZzGE"        # Tasks -> Business "Operations Director" (verified 6 Aug 2026, CLAUDE.md)
