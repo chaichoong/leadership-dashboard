@@ -13811,8 +13811,16 @@ def site_reachable_www_twin(host, sites):
     sat on the list, signed in: the robot needed that entry's session, not a new site. ONE SITE, TWO
     SPELLINGS, AND NOTHING WIDER: the registrable-domain fallback stays removed (finding 1496,
     site_reachable above), so refund.xero.com is still a true SITE wall while login.xero.com is listed.
-    ("", "") otherwise."""
+    ("", "") otherwise.
+
+    A SPELLING WITH ITS OWN ENTRY IS ITS OWN SITE. When HOST is itself an entry's key or one of its
+    `hosts`, the list names that spelling on purpose (www.x listed for public reads with no sign-in page,
+    x listed with one), so a wall on it is a true ask and stays one: tests/agent-dispatch-kevin-tried.test.js
+    has held that line since 8 Oct 2026, and the first build of this rule broke it at the merge gate."""
+    host = str(host or "").strip().lower().rstrip(".")
     if not host or site_reachable(host, sites):
+        return "", ""
+    if any(host == d for h, entry in (sites or {}).items() for d in entry_hosts(h, entry)):
         return "", ""
     twin = www_twin(host)
     entry = site_reachable(twin, sites) if twin else ""

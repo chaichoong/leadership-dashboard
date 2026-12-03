@@ -142,14 +142,20 @@ print(json.dumps([m.www_twin(h) for h in ["example.com", "WWW.Example.com", "www
 });
 
 describe('attack on PR 1079: the cases the first build left untested', () => {
-  it('the reverse case: www.example.biz listed with no sign-in page, example.biz with one, sends the wall to example.biz', () => {
+  // The merge gate caught this one (tests/agent-dispatch-kevin-tried.test.js, 8 Oct 2026): a spelling
+  // that has its OWN entry on the list was listed on purpose as its own site (public reads, no sign-in
+  // page), so a SITE wall on it is a true ask and the twin rule stays out of it, at the wall and at the sweep.
+  it('a spelling with its OWN entry on the list is its own site: the wall is recorded, and the sweep leaves it open', () => {
     const r = py(`
 rec("t1")
 res = ${SITE('www.example.biz')}
-print(json.dumps({"err": res["err"], "writes": WRITES}))`);
-    expect(r.err).toMatch(/refusing a SITE wall on www\.example\.biz: it is the same site as example\.biz/);
-    expect(r.err).toMatch(/--kind SIGN-IN --subject example\.biz --why/);
-    expect(r.writes).toEqual([]);
+twin = m.site_reachable_www_twin("www.example.biz", SITES)
+clear = m.blocker_clear_reason({"kind": "SITE", "subject": "www.example.biz"}, SITES, {})
+print(json.dumps({"err": res["err"], "wall": m.task_blocker(notes("t1")) is not None, "twin": list(twin), "clear": clear}))`);
+    expect(r.err).toBeNull();
+    expect(r.wall).toBe(true);
+    expect(r.twin).toEqual(['', '']);
+    expect(r.clear).toBe('');                                     // the sweep leaves it open
   });
 
   it('a twin kept on profiles (no top-level page) refuses, names each profile, and the SIGN-IN it prints is accepted', () => {
