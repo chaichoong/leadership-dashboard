@@ -336,14 +336,6 @@ Rules for the summary block:
   reads the region above it, and a non-item line there would be glued onto the last NEEDS YOU
   item. An unreadable log is never a zero, and the count is never put on NEEDS YOU — sorting the
   waiting room is the fixer's job, not Kevin's.
-- **The 09:00 brief now carries ONE waiting-room line, and only when the pile is GROWING**
-  (finding 20261110-queue-fixer-1264, built 4 Dec 2026). A count cannot say whether the pile is
-  being worked: 427 standing still and 427 climbing by 40 a week read the same. So
-  `overflow count --json` carries `growth7d` (distinct refusals now, less those still unsorted
-  7 days ago) and `topRoutine`; `waiting_room_row` in `scripts/estate-status.py` writes the
-  `findings-waiting-room` row, red past `WAITING_ROOM_GROWTH` = 25 a week (Kevin, 17 Nov 2026);
-  and `money-daily-worker.js` adds one line to the brief on red only, says NOT CHECKED in words
-  when the log could not be read, and says nothing at all on green.
 - **A slot that did not run is named on the "Everything else ran" line.** This is the half that cannot be seen from an arrivals list, and it is the reason phase 2 reads absence rather than successes.
 - Never present a partial run as a complete one.
 
