@@ -46,6 +46,7 @@ describe('the Content Engine state a test can reach', () => {
     const r = py(String.raw`
 import render, platform_copy, content_report, performance, runpreneur_sync, runpreneur_map, od_lane, drive_api
 res = {"ledger": watch.LEDGER, "approvals": approval._state_path(), "publishing": publish._state_path(),
+       "cardFailures": approval._failures_path(),
        "work": watch.WORK, "publishCache": publish.PUBLISH_CACHE, "driveIds": drive_api.IDS_FILE,
        "intro": render.INTRO_LOCAL, "kmCache": platform_copy.KM_CACHE,
        "publisherStamp": content_report.PUBLISHER_STAMP, "performance": performance.STATE,
