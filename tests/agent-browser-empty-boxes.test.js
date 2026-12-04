@@ -101,7 +101,7 @@ describe('the form robot lists boxes it left empty and tries them once more', ()
     expect(r.stuck.notes).toBeUndefined();
   });
 
-  it('a declaration item is never named as an empty box: its whole page is his anyway', async () => {
+  it('a declarations page carries no empty-box note: it is his whole, every question by name', async () => {
     const page = await browser.newPage();
     await page.setContent(`<!doctype html><html><body><form>
       <p><label for="tn">Town</label><input id="tn" name="tn" type="text"></p>
@@ -112,9 +112,11 @@ describe('the form robot lists boxes it left empty and tries them once more', ()
     </form></body></html>`);
     const r = await b.carryOn(page, PLAN, { standingFacts: [], settleMs: 10, skipKevin: true,
       planner: async () => ({ steps: [], next: null, unknown: [], done: 'no' }) });
-    const noted = (r.stuck.notes || []).join(' ');
-    expect(noted).toMatch(/boxes still empty: Town/);
-    expect(noted).not.toMatch(/claims/);
+    // The page asks a declaration, so every question on it is listed for him by name and he
+    // presses Next himself. Naming its empty boxes would tell him nothing he is not being shown,
+    // and would read as the robot asking him to fill in a declaration.
+    expect(r.stuck.unknown.join(' ')).toMatch(/declarations \("claims"\)/);
+    expect(JSON.stringify(r.stuck)).not.toMatch(/boxes still empty/);
     await page.close();
   });
 });

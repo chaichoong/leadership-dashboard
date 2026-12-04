@@ -3930,7 +3930,7 @@ async function carryOnPages(page, plan, opts, done) {
     return [...new Set(out)].slice(0, EMPTY_BOX_MAX);
   };
   const emptyLine = qs => `boxes still empty: ${qs.join(' | ')}`;
-  const his = async (p, questions, snapBefore, banner, notes, capture) => {
+  const his = async (p, questions, snapBefore, banner, notes, capture, hisWhole) => {
     // His turn, mid-form: he answers these and presses Next himself; the robot then carries on. A mapped
     // page brings its own BANNER, built so its first line can never be cut off, and its NOTES (lines that
     // are not questions), which a dry run lists apart so the card carries only real questions.
@@ -3938,9 +3938,13 @@ async function carryOnPages(page, plan, opts, done) {
     // is RECORDED for the agent (never answered from): { listed } the snapshot positions of the questions the
     // robot handed him, { skip } a mapped page's declaration questions. Any failure in it is noted on the
     // ledger line and never stops or delays his window.
-    // Every hand-over, dry run and live window alike, says which answerable boxes the robot left empty,
-    // as a NOTE and never as a question: he is never handed a page with blanks nobody mentioned.
-    const empties = await stillEmpty(snapBefore);
+    // Every hand-over of a page the robot was WORKING says which answerable boxes it left empty, as a
+    // NOTE and never as a question, in a dry run and in the live window alike: he is never handed a
+    // page with blanks nobody mentioned. A declarations page, mapped or not, is `hisWhole`: every
+    // question on it is already listed for him by name and he presses Next himself, so naming its
+    // empty boxes tells him nothing he is not being shown, and would read as the robot asking him to
+    // fill in a declaration.
+    const empties = hisWhole ? [] : await stillEmpty(snapBefore);
     const emptyNote = empties.length ? emptyLine(empties) : '';
     const list = emptyNote ? questions.concat([emptyNote]) : questions;
     const notes_ = emptyNote ? new Set([...(notes || []), emptyNote]) : notes;
@@ -3980,7 +3984,7 @@ async function carryOnPages(page, plan, opts, done) {
       .concat((i.options || []).map(o => (typeof o === 'string' ? o : o.label))).join(' '))).join(' | '));
     if (!word) return undefined;
     const qs = snap.items.map(i => i.question).filter(Boolean);
-    return his(p, [`this page asks your declarations ("${word}")`].concat(qs).slice(0, 12), snap);
+    return his(p, [`this page asks your declarations ("${word}")`].concat(qs).slice(0, 12), snap, undefined, undefined, undefined, true);
   };
   // ── A mapped declarations page (estate fix 3, Nov 2026) ──
   const decl = opts.declarationMaps || loadDeclarationMaps();
@@ -4032,7 +4036,7 @@ async function carryOnPages(page, plan, opts, done) {
     const said = alreadyLines(st).concat(triedLines(st));
     const rest = said.concat([head], qs);
     const list = (lead ? [lead] : []).concat(rest).slice(0, 12);
-    return his(p, list, now, mappedBanner(lead, rest), new Set((lead ? [lead] : []).concat(said)));
+    return his(p, list, now, mappedBanner(lead, rest), new Set((lead ? [lead] : []).concat(said)), undefined, true);
   };
   const mappedPage = async (p, snap, m, st) => {
     const targets = new Set([].concat(...m.questions.map(q => [q.yes, q.no])));
@@ -4109,7 +4113,7 @@ async function carryOnPages(page, plan, opts, done) {
         const lead = leadLine(st.answered.length);
         const rest = alreadyLines(st).concat(['the page moved to another address after the robot ticked No, so it stopped: go Back and check its answers']);
         const list = [lead].concat(rest);
-        return his(p, list, await snapOr(snap), mappedBanner(lead, rest), new Set(list));
+        return his(p, list, await snapOr(snap), mappedBanner(lead, rest), new Set(list), undefined, true);
       }
       await page.waitForTimeout(300);    // an answer can redraw the form
       const now = await snapOr(snap);
@@ -4126,7 +4130,7 @@ async function carryOnPages(page, plan, opts, done) {
     const rest = said.concat(asks, ['press Next when the page is right']);
     // What he answers on it may be kept, its mapped declaration questions never (forms round 2).
     return his(p, (lead ? [lead] : []).concat(rest), after, mappedBanner(lead, rest), new Set((lead ? [lead] : []).concat(said, ['press Next when the page is right'])),
-      { skip: mappedTexts, listed: listedItems(after, unknown) });
+      { skip: mappedTexts, listed: listedItems(after, unknown) }, true);
   };
   for (let p = 1; p <= maxPages; p++) {
     if (p > 1) pageFills = new Set();   // a new page visit: none of these boxes are the robot's yet
@@ -4153,7 +4157,7 @@ async function carryOnPages(page, plan, opts, done) {
       const again = 'the robot has already been on this page once in this run, so it is yours whole: the robot touches nothing on it';
       const rest = [again].concat(snap.items.map(i => i.question).filter(Boolean));
       const list = (lead ? [lead] : []).concat(rest).slice(0, 12);
-      const r = await his(p, list, snap, mappedBanner(lead, rest), new Set((lead ? [lead] : []).concat([again])));
+      const r = await his(p, list, snap, mappedBanner(lead, rest), new Set((lead ? [lead] : []).concat([again])), undefined, true);
       if (r) return r;
       continue;
     }
