@@ -248,7 +248,8 @@ def pending(limit, state=None):
         if not offset: break
     # a day the output gate blocked goes to the back, never out: it is re-checked when a slot is free, and two blocked
     # days can no longer take both slots from new ones every night (review, 28 Sep 2026)
-    return sorted(days, key=lambda d: (bool((state.get(str(d)) or {}).get("qa_blocked")), d))[:limit]
+    failures = load_failures()      # a day whose card failed to raise goes behind the new days too (review of the 4 Dec fix)
+    return sorted(days, key=lambda d: (bool((state.get(str(d)) or {}).get("qa_blocked")) or str(d) in failures, d))[:limit]
 
 
 def existing_task(name):
@@ -364,27 +365,43 @@ def recheck_gate(day):
 ADOPTED = "adopted"
 
 
-def answered_card(day, read=None):
-    """The episode's card if Kevin has already answered it: {"id", "name", "outcome", "feedback"}, else None.
+def episode_card(day, read=None):
+    """The episode's OPEN card as {"id", "name", "outcome", "feedback"} (outcome "" while Kevin has not answered), or None.
 
     Matched on the episode number, never the headline: a redo can change the headline, and an exact-name match would
-    then miss his card and mint a second one. Read WITH a control, as existing_task is, and a reply with no records
-    list is an error, never an empty board. A cancelled card is not his live answer and is left alone."""
+    then miss his card and mint a second one. Read WITH a control, as existing_task is, every page followed, and a
+    reply with no records list is an error, never an empty board. Refused, never guessed (reviews of the 4 Dec fix):
+    two open cards for one episode; and no open card but a COMPLETED one he approved, because that episode is
+    published, its record being back at Copies in Progress contradicts it, and a resubmit would reopen his card and
+    wipe the approval. A completed card he did not approve is history and is left to the old path."""
     read = read or watch._airtable
     ctl = read("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote('FIND("Runpreneur",{Task Name})'))
     if not ctl.get("records"):
         raise SystemExit("approval: task read CONTROL failed (no task on the board mentions Runpreneur); adopting nothing")
     base = task_name(day)
     q = 'AND(OR({Task Name}="%s", LEFT({Task Name}, %d)="%s - "), {Status}!="Cancelled")' % (base, len(base) + 3, base)
-    r = read("GET", TASKS_API + "?pageSize=100&returnFieldsByFieldId=true&filterByFormula=" + urllib.parse.quote(q))
-    if not isinstance(r.get("records"), list):
-        raise SystemExit("approval: the card read for episode %d gave no records list; adopting nothing" % day)
-    for t in sorted(r["records"], key=lambda t: select_name(t["fields"].get(TF["status"])) == "Completed"):   # an open card first
-        f = t["fields"]
-        outcome = select_name(f.get(TF["outcome"]))
-        if outcome:
-            return {"id": t["id"], "name": f.get(TF["name"]) or base, "outcome": outcome, "feedback": f.get(TF["feedback"]) or ""}
-    return None
+    cards, offset = [], None
+    while True:
+        r = read("GET", TASKS_API + "?pageSize=100&returnFieldsByFieldId=true&filterByFormula=" + urllib.parse.quote(q)
+                 + ("&offset=" + urllib.parse.quote(offset) if offset else ""))
+        if not isinstance(r.get("records"), list):
+            raise SystemExit("approval: the card read for episode %d gave no records list; adopting nothing" % day)
+        cards += r["records"]; offset = r.get("offset")
+        if not offset: break
+    shaped = [{"id": c["id"], "name": c["fields"].get(TF["name"]) or base, "outcome": select_name(c["fields"].get(TF["outcome"])),
+               "feedback": c["fields"].get(TF["feedback"]) or "", "status": select_name(c["fields"].get(TF["status"]))} for c in cards]
+    live = [c for c in shaped if c["status"] != "Completed"]
+    if len(live) > 1:
+        raise SystemExit("episode %d has %d open cards (%s); a person decides which one stands before either is taken back"
+                         % (day, len(live), ", ".join(c["id"] for c in live)))
+    if not live:
+        done = [c for c in shaped if c["outcome"] in APPROVED]
+        if done:
+            raise SystemExit("episode %d: card %s is completed and approved, but the episode record is back at %s; nothing is "
+                             "resubmitted or published until a person checks it" % (day, done[0]["id"], STATUS_READY))
+        return None
+    card = live[0]; card.pop("status")
+    return card
 
 
 def select_name(v):
@@ -403,7 +420,7 @@ def adopt_card(day, card, full):
                          "resubmitted or published until a person checks it" % (day, card["id"], card["outcome"], STATUS_READY))
     stamp = dt.datetime.now().isoformat(timespec="seconds")
     mark(day, task=card["id"], record=full["id"], name=card["name"], raised="adopted " + stamp, verdict=verdict,
-         outcome=card["outcome"], feedback=card["feedback"], synced=stamp, card_failed=None)
+         outcome=card["outcome"], feedback=card["feedback"], synced=stamp, qa_blocked=None, qa_waiting=None)
     print("episode %d: card %s already answered by Kevin (%s); taken back, not resubmitted" % (day, card["id"], card["outcome"]))
     return ADOPTED
 
@@ -412,9 +429,10 @@ def raise_card(day, dry_run=False):
     recs = bundle(day)
     full = recs["Long Form Video"]
     if not full: raise SystemExit("no Full record for episode %d" % day)
+    card = None
     if not dry_run and not (load_state().get(str(day)) or {}).get("task"):
-        card = answered_card(day)
-        if card: return adopt_card(day, card, full)
+        card = episode_card(day)
+        if card and card["outcome"]: return adopt_card(day, card, full)
     ledger = watch.load_ledger(); headline = headline_for(day, ledger)
     state = load_state()
     proof = output_gate(day, ledger, state, recs)
@@ -424,7 +442,7 @@ def raise_card(day, dry_run=False):
         print("episode %d already has card %s" % (day, state[str(day)]["task"])); return None
     if dry_run:
         print(out); return None
-    tid = existing_task(name)
+    tid = card["id"] if card else existing_task(name)   # his open card by number, so a changed headline mints no second one
     if not tid:
         today = dt.date.today().isoformat()
         fields = {TF["name"]: name, TF["desc"]: desc, TF["status"]: "Today", TF["team"]: [AGENT_TM], TF["priority"]: "Medium",
@@ -449,10 +467,42 @@ def raise_card(day, dry_run=False):
     return tid
 
 
+def _failures_path():
+    """Days whose card could not be raised. Kept OUT of approvals.json on purpose: every reader of that file takes a key
+    there to mean the day has a card or a gate verdict (content_report's carded set, render's refresh guard), and a
+    failed raise is neither (review of the 4 Dec fix). Resolved at call time, beside the ledger, like _state_path."""
+    return os.path.join(os.path.dirname(watch.LEDGER), "card_failures.json")
+
+
+def load_failures():
+    path = _failures_path()
+    if os.path.exists(path):
+        with open(path) as fh: return json.load(fh)
+    return {}
+
+
+def note_failure(day, why=None):
+    """Record why a day's card could not be raised, or with None clear it. Written atomically, like save_state; `since`
+    survives while the day keeps failing, so a stall reads its real age."""
+    failures = load_failures(); key = str(day)
+    if why is None:
+        if key not in failures: return
+        failures.pop(key)
+    else:
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        failures[key] = {"at": now, "since": (failures.get(key) or {}).get("since") or now, "why": why}
+    path = _failures_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(failures, fh, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
 def run_pending(limit, dry_run=False, days=None, raise_one=None):
     """Raise up to `limit` cards for the ready days, oldest first. ONE DAY NEVER STOPS THE OTHERS (4 Dec 2026): a day
-    whose card cannot be raised is said, recorded on its state as card_failed (the report names it), and the run goes
-    on to the next day. A card taken back because Kevin already answered it uses no slot. Returns the failed days."""
+    whose card cannot be raised is said, recorded in card_failures.json (the report names it, and pending() puts it
+    behind the new days so a day that fails every run never holds their slots), and the run goes on to the next day.
+    A card taken back because Kevin already answered it uses no slot. Returns the failed days."""
     raise_one = raise_one or raise_card
     tried, failed = 0, []
     for day in (pending(10 ** 6) if days is None else days):
@@ -462,8 +512,9 @@ def run_pending(limit, dry_run=False, days=None, raise_one=None):
         except (Exception, SystemExit) as ex:                     # noqa: BLE001
             why = " ".join(str(ex).split())[-300:]
             print("ERROR: episode %d: no card raised this run, the next run tries again (%s)" % (day, why))
-            if not dry_run: mark(day, card_failed={"at": dt.datetime.now().isoformat(timespec="seconds"), "why": why})
+            if not dry_run: note_failure(day, why)
             failed.append(day); tried += 1; continue
+        if not dry_run: note_failure(day, None)
         if got != ADOPTED: tried += 1
     if not tried and not failed: print("approval: nothing ready for a card")
     return failed
@@ -701,11 +752,11 @@ def report():
     approved = [d for d, e in state.items() if e.get("verdict") == "approved"]
     blocked = {d: e["qa_blocked"] for d, e in state.items() if isinstance(e, dict) and e.get("qa_blocked")}
     holding = {d: e["qa_waiting"] for d, e in state.items() if isinstance(e, dict) and e.get("qa_waiting")}
-    unraised = {d: e["card_failed"] for d, e in state.items() if isinstance(e, dict) and e.get("card_failed") and not e.get("task")}
+    unraised = {d: f for d, f in load_failures().items() if not (state.get(d) or {}).get("task")}
     if unraised:
         print("content cards NOT raised: %d episode%s, retried every run: %s" % (
             len(unraised), "" if len(unraised) == 1 else "s",
-            "; ".join("%s (%s, since %s)" % (d, f.get("why", "")[:160], str(f.get("at", ""))[:16]) for d, f in sorted(unraised.items()))))
+            "; ".join("%s (%s, since %s)" % (d, f.get("why", "")[:160], str(f.get("since") or f.get("at") or "")[:16]) for d, f in sorted(unraised.items()))))
     if holding:
         print("content output gate: %d episode%s waiting for the files to be readable or for tonight's Learnings re-search (not a fault; the next hourly run raises the card): %s" % (
             len(holding), "" if len(holding) == 1 else "s", ", ".join(sorted(holding))))
@@ -905,7 +956,8 @@ if __name__ == "__main__":
     if a.mode == "selftest": selftest()
     elif a.mode == "card": raise_card(a.day, dry_run=True)
     elif a.mode == "run":
-        if a.pending: run_pending(a.limit, dry_run=a.dry_run)
+        if a.pending:
+            if run_pending(a.limit, dry_run=a.dry_run): raise SystemExit(1)   # every other day was still tried first
         elif a.day: raise_card(a.day, dry_run=a.dry_run)
         else: print("approval: nothing ready for a card")
     elif a.mode == "sync": sync()
