@@ -32,7 +32,17 @@ const FORM = `<!doctype html><html><body><h2>Garden waste subscription</h2>
   <input type="checkbox" id="news" name="news" value="yes"><label for="news">Email me reminders</label>
   <button id="next" type="submit">Next</button>
   <button id="b2" type="button">Pay now</button>
-</form></body></html>`;
+</form>
+<div id="script-box"><div class="monaco-editor"><textarea class="inputarea"></textarea></div></div>
+<script>
+  var v = '';
+  var m = { getValue: function () { return v; }, setValue: function (t) { v = t; } };
+  var n = document.querySelector('.monaco-editor');
+  window.monaco = { editor: { getEditors: function () { return [{ getDomNode: function () { return n; }, getModel: function () { return m; } }]; },
+                              getModels: function () { return [m]; } } };
+  document.querySelector('.inputarea').addEventListener('input', function (e) { v += e.target.value; e.target.value = ''; });
+</script>
+</body></html>`;
 const outer = framePort => `<!doctype html><html><body><h1>Council self service</h1>
 <iframe id="fillform-frame-1" src="http://127.0.0.1:${framePort}/frame"></iframe>
 <iframe id="other-frame" src="http://localhost:${framePort}/frame"></iframe></body></html>`;
@@ -125,6 +135,22 @@ describe('a plan step that names a frame acts inside it (real Chromium)', () => 
     expect(r.stuck.error).toMatch(/refused: the frame #other-frame holds http:\/\/localhost:\d+\/frame, which is not an allowlisted web page/);
     const typed = await p.frameLocator('#other-frame').locator('#name').inputValue();
     expect(typed).toBe('');
+    await p.close();
+  });
+
+  // A CODE EDITOR INSIDE A FRAME IS REFUSED (review of PR 1082, round 1, finding
+  // 20261118-agent-dispatch-1361). The top-level fill sets a script on Monaco's model and reads it
+  // back; this path typed key by key, which is the auto-indent cascade the finding is about. A
+  // typed dropdown in a frame is refused here for the same reason, so this follows it.
+  it('a code editor inside the iframe is refused, and nothing is typed into it', async () => {
+    const p = await fresh();
+    const r = await b.runHandover(p, { why: 'x', steps: [{ do: 'fill', frame: '#fillform-frame-1',
+      selector: '#script-box', value: 'const a = 1;\n    if (a) {\n        go();\n    }' }] }, { quiet: true });
+    expect(r.stuck.error).toMatch(/refused: #script-box is a code editor, which the robot never types into inside a frame/);
+    // Not one character reached the editor.
+    const held = await p.frameLocator('#fillform-frame-1').locator('#script-box')
+      .evaluate(() => window.monaco.editor.getModels()[0].getValue());
+    expect(held).toBe('');
     await p.close();
   });
 

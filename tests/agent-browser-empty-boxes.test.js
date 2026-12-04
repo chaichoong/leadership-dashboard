@@ -101,6 +101,37 @@ describe('the form robot lists boxes it left empty and tries them once more', ()
     expect(r.stuck.notes).toBeUndefined();
   });
 
+  // A HAND-OVER IS NOT THE ONLY WAY A PAGE REACHES HIM (review of PR 1082, round 1). The planner
+  // fills some boxes, offers no Next and lists no unknowns, so carry-on ends with a plain stuck and
+  // no hand-over at all. That is the finding's own shape, and the note must be on the stuck too.
+  it('a page that ends with no way on carries the note on its stuck, not only on a hand-over', async () => {
+    const planner = async ({ page }) => {
+      const asked = (page.items || []).map(i => i.question);
+      // Round 1 answers First name and offers nothing to press. The extra round answers nothing.
+      if (asked.includes('First name')) return { steps: [fill('#fn', 'Testa', 'First name', 'First name: Testa')], next: null, unknown: [], done: 'no' };
+      return { steps: [], next: null, unknown: [], done: 'no' };
+    };
+    const { r, values } = await run(planner);
+    expect(r.stuck.error).toMatch(/the planner found no way on from this page/);
+    expect(r.stuck.error).toMatch(/boxes still empty: Address line 1 \| Town/);
+    expect(r.stuck.notes).toEqual(['boxes still empty: Address line 1 | Town']);
+    expect(values.fn).toBe('Testa');
+  });
+
+  it('a page the robot could fill completely ends with no note on its stuck either', async () => {
+    const planner = async ({ page }) => {
+      const asked = (page.items || []).map(i => i.question);
+      if (!asked.includes('First name')) return { steps: [], next: null, unknown: [], done: 'no' };
+      return { steps: [fill('#fn', 'Testa', 'First name', 'First name: Testa'),
+        fill('#a1', '1 Practice Row', 'Address line 1', 'Address line 1: 1 Practice Row'),
+        fill('#tn', 'Testtown', 'Town', 'Town: Testtown')], next: null, unknown: [], done: 'no' };
+    };
+    const { r } = await run(planner);
+    expect(r.stuck.error).toMatch(/the planner found no way on from this page/);
+    expect(r.stuck.error).not.toMatch(/boxes still empty/);
+    expect(r.stuck.notes).toBeUndefined();
+  });
+
   it('a declarations page carries no empty-box note: it is his whole, every question by name', async () => {
     const page = await browser.newPage();
     await page.setContent(`<!doctype html><html><body><form>

@@ -261,6 +261,33 @@ print(json.dumps({
     expect(r.endMarkInLog).toBe(true);
   });
 
+  // The same lesson on the DEFAULT branch (review of PR 1082, round 1): a released-rule job whose
+  // first runs all failed is not a rule nothing can satisfy, and reading it that way would turn
+  // main red exactly as build-slot's missing end mark did.
+  it('a released rule whose runs have all failed is reachable; one that never releases is not', () => {
+    const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("md", ${JSON.stringify(DIGEST)})
+md = importlib.util.module_from_spec(spec); spec.loader.exec_module(md)
+failed_release = [{"job": "j", "state": "released", "outcome": "failed"}]
+marks_only = [{"job": "j", "state": "mark", "note": ""}]
+print(json.dumps({
+  "releasedButFailed": md.completion_rule_reachable("released", failed_release, [], "j"),
+  "statusLineNotOk": md.completion_rule_reachable("released", [], [{"job": "j", "ok": False}], "j"),
+  "marksOnly": md.completion_rule_reachable("released", marks_only, [], "j"),
+  "nothingAtAll": md.completion_rule_reachable("released", [], [], "j"),
+  "releasedCompleted": md.completion_rule_reachable("released", [{"job": "j", "state": "released", "outcome": "completed"}], [], "j"),
+}))
+`;
+    const r = JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }).trim().split('\n').pop());
+    expect(r.releasedButFailed).toBe(true);
+    expect(r.statusLineNotOk).toBe(true);
+    // The case the control exists for is untouched: a job that only ever marks can never release.
+    expect(r.marksOnly).toBe(false);
+    expect(r.nothingAtAll).toBe(false);
+    expect(r.releasedCompleted).toBe(true);
+  });
+
   it('names a job whose rule its own events can never satisfy', () => {
     // Back-test of the control itself: hand it a job graded on `released` that
     // only ever writes `mark`, and it must say so.

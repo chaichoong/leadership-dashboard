@@ -2150,6 +2150,14 @@ async function runFrameStep(page, s, opts = {}) {
       const v = String(fillTokens(s.value));
       await assertNotCredential(scope, s.selector, v);
       if (await comboboxKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a dropdown typed into, which the robot does not fill inside a frame`);
+      // A code editor inside a frame is REFUSED, exactly as a typed dropdown is (review of PR 1082,
+      // round 1: this path still typed key by key, so a script editor in an iframe got the same
+      // auto-indent cascade finding 20261118-agent-dispatch-1361 is about). A script goes in whole
+      // or not at all, and only the top-level fill can set it on the model and read it back.
+      if (await monacoAt(scope, s.selector)) {
+        throw new Error(`refused: ${s.selector} is a code editor, which the robot never types into inside a frame: `
+          + 'a script goes in whole, off the editor\'s own model, which only a fill outside a frame can do');
+      }
       const iso = await isoForDateBox(scope, s.selector, v);
       assertFrameAllowed(s, frame, strayed);
       if (s.typed && !iso) { await handle.fill('', { timeout }); await handle.type(v, { delay: 40, timeout }); } else await handle.fill(iso || v, { timeout });
@@ -3930,6 +3938,18 @@ async function carryOnPages(page, plan, opts, done) {
     return [...new Set(out)].slice(0, EMPTY_BOX_MAX);
   };
   const emptyLine = qs => `boxes still empty: ${qs.join(' | ')}`;
+  // A HAND-OVER IS NOT THE ONLY WAY A PAGE REACHES HIM (review of PR 1082, round 1). A page the
+  // robot was WORKING can also end as a plain `stuck` — "the planner found no way on from this
+  // page" is the finding's own shape, where the planner filled some boxes, offered no Next and
+  // listed no unknowns. Those say the same thing a hand-over does: which answerable boxes were
+  // left empty. The note goes in `notes`, the field his() uses, and on the end of the reason.
+  const stuckEmpties = async (stuck, snapNow) => {
+    const empties = await stillEmpty(snapNow);
+    if (!empties.length) return { done, stuck };
+    const line = emptyLine(empties);
+    return { done, stuck: Object.assign({}, stuck, { notes: (stuck.notes || []).concat([line]),
+      error: `${stuck.error} (${line})` }) };
+  };
   const his = async (p, questions, snapBefore, banner, notes, capture, hisWhole) => {
     // His turn, mid-form: he answers these and presses Next himself; the robot then carries on. A mapped
     // page brings its own BANNER, built so its first line can never be cut off, and its NOTES (lines that
@@ -4142,7 +4162,7 @@ async function carryOnPages(page, plan, opts, done) {
     samePage = sig === lastSig ? samePage + 1 : 0;
     lastSig = sig;
     if (samePage >= 2) {
-      return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: `the page did not move on after Next${snap.errors.length ? ': ' + snap.errors.join('; ').slice(0, 200) : ''}` } };
+      return stuckEmpties({ step: `page ${p}`, do: 'carry-on', error: `the page did not move on after Next${snap.errors.length ? ': ' + snap.errors.join('; ').slice(0, 200) : ''}` }, snap);
     }
     // The quote: a price on screen with a button to buy it. The robot's part ends here, whatever else
     // the page asks (its "I declare" tick is his with the Buy, as it always was).
@@ -4185,10 +4205,10 @@ async function carryOnPages(page, plan, opts, done) {
       try {
         out = checkPlannerSteps(await plan_({ today: fillTokens('{{today}}'), task: plan.label || plan.site || '', facts, page: snap }), snap, facts);
       } catch (e) {
-        return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: String(e.message || e).slice(0, 300) } };
+        return stuckEmpties({ step: `page ${p}`, do: 'carry-on', error: String(e.message || e).slice(0, 300) }, snap);
       }
       if (out.done === 'price') return { done, stuck: null, end: 'price' };
-      if (out.done === 'blocked') return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: `the site will not go on: ${out.reason || 'no reason given'}` } };
+      if (out.done === 'blocked') return stuckEmpties({ step: `page ${p}`, do: 'carry-on', error: `the site will not go on: ${out.reason || 'no reason given'}` }, snap);
       for (let i = 0; i < out.steps.length; i++) {
         const s = out.steps[i];
         try {
@@ -4249,7 +4269,7 @@ async function carryOnPages(page, plan, opts, done) {
       }
     }
     if (handed) continue;
-    if (!next) return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: 'the planner found no way on from this page' } };
+    if (!next) return stuckEmpties({ step: `page ${p}`, do: 'carry-on', error: 'the planner found no way on from this page' }, snap);
     // The one button that moves on, worded as moving on; anything else ("Agree and continue", "Sign in",
     // "No") is his, by name. (A price with a Buy button already ended the robot's part above.)
     if (!MOVE_ON_RE.test(next.text.trim())) {
@@ -4280,7 +4300,7 @@ async function carryOnPages(page, plan, opts, done) {
         if (r) return r;
         continue;
       }
-      return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: why.slice(0, 300) } };
+      return stuckEmpties({ step: `page ${p}`, do: 'carry-on', error: why.slice(0, 300) }, snap);
     }
     if (!opts.quiet) await turnBanner(page, FILLING);
   }

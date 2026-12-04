@@ -259,9 +259,17 @@ def completion_rule_reachable(rule, events, statuses, job=None):
         return end_mark_is_written(job)
     if rule == "ran":
         return bool(events) or bool(statuses)
-    return (any(e.get("state") == "released"
-                and e.get("outcome", "completed") == "completed" for e in events)
-            or any(s.get("ok") for s in statuses))
+    if (any(e.get("state") == "released"
+            and e.get("outcome", "completed") == "completed" for e in events)
+            or any(s.get("ok") for s in statuses)):
+        return True
+    # A JOB WHOSE RUNS HAVE ALL FAILED IS NOT A RULE NOTHING CAN SATISFY either (review of PR 1082,
+    # round 1). The end-mark branch above was taught this; the default branch read a new job whose
+    # first runs failed or died before release the same wrong way, and it would turn main red the
+    # same way. A job that releases at all, or writes a status line at all, HAS the mechanism that
+    # can say "completed": it simply has not said it yet. A job that only ever writes marks still
+    # comes back False, which is the case this control was built for.
+    return any(e.get("state") == "released" for e in events) or bool(statuses)
 
 
 def good_days(job, all_events, all_statuses, rule="released"):
