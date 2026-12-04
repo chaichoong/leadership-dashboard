@@ -214,13 +214,51 @@ for job, cfg in schedule.items():
     if not je and not js:
         continue                      # no history at all is not evidence of a bad rule
     rule = md.completion_rule(cfg)
-    if not md.completion_rule_reachable(rule, je, js):
+    # The job name goes in too: an end-mark rule with no end mark YET is judged on whether the
+    # routine's own instructions write one (finding 20261204-queue-fixer-1573).
+    if not md.completion_rule_reachable(rule, je, js, job):
         bad.append("%s (rule %s)" % (job, rule))
 print(json.dumps(bad))
 `;
     const out = execFileSync('python3', ['-c', py], { encoding: 'utf8' }).trim();
     const unreachable = JSON.parse(out.split('\n').pop());
     expect(unreachable).toEqual([]);
+  });
+
+  // A JOB THAT HAS NEVER FINISHED IS NOT A RULE THAT CANNOT BE SATISFIED
+  // (finding 20261204-queue-fixer-1573). build-slot fired once on 3 Dec 2026 and died before its
+  // last step, so the control read its missing end mark as an impossible rule and main went red
+  // on this very file, which stopped every pull request merging.
+  it('an end-mark rule with no end mark yet is judged on whether the routine writes one', () => {
+    const py = `
+import importlib.util, json, os, tempfile
+spec = importlib.util.spec_from_file_location("md", ${JSON.stringify(DIGEST)})
+md = importlib.util.module_from_spec(spec); spec.loader.exec_module(md)
+started = [{"job": "j", "state": "mark", "note": ""}]
+box = tempfile.mkdtemp()
+md.LIVE_TASKS = md.TRACKED_TASKS = box
+def routine(job, text):
+    os.makedirs(os.path.join(box, job), exist_ok=True)
+    open(os.path.join(box, job, "SKILL.md"), "w").write(text)
+routine("marks-the-end", "run: python3 scripts/job-queue.py mark marks-the-end --end --note \\"x\\"")
+routine("marks-nothing", "do the work and stop. Nothing closes the day.")
+print(json.dumps({
+  "startedOnly": md.completion_rule_reachable("end-mark", started, [], "marks-the-end"),
+  "nothingMarks": md.completion_rule_reachable("end-mark", started, [], "marks-nothing"),
+  "noRoutineAtAll": md.completion_rule_reachable("end-mark", started, [], "not-a-routine"),
+  "noJobName": md.completion_rule_reachable("end-mark", started, []),
+  "endMarkInLog": md.completion_rule_reachable("end-mark", [{"job": "j", "state": "mark", "note": "end"}], [], "marks-nothing"),
+}))
+`;
+    const r = JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }).trim().split('\n').pop());
+    // Started and not yet finished, but the routine does write the mark: reachable.
+    expect(r.startedOnly).toBe(true);
+    // Nothing anywhere writes it: still unreachable, which is what the control exists for.
+    expect(r.nothingMarks).toBe(false);
+    expect(r.noRoutineAtAll).toBe(false);
+    expect(r.noJobName).toBe(false);
+    // An end mark already in the log answers it without reading any instructions.
+    expect(r.endMarkInLog).toBe(true);
   });
 
   it('names a job whose rule its own events can never satisfy', () => {
