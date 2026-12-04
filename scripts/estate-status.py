@@ -1067,6 +1067,51 @@ def defect_counts(state, now, ops=(), refused=None):
     return out
 
 
+# ─── THE WAITING ROOM (finding 20261110-queue-fixer-1264) ─────────────
+# The overflow count reached the morning report and nothing told Kevin whether it was being
+# worked. A count cannot: 427 standing still and 427 climbing by 40 a week read the same. So
+# this row carries the GROWTH, and only the growth turns it red. 25 a week is Kevin's number
+# (17 Nov 2026): below it the fixer is keeping up well enough to be left alone.
+WAITING_ROOM_KEY = "findings-waiting-room"
+WAITING_ROOM_GROWTH = 25
+
+
+def waiting_room_row(now):
+    """One REPORT row: how many refused fixes nobody has sorted, and whether that pile grew this
+    week. Red only on growth past WAITING_ROOM_GROWTH. A log that cannot be read is NOT CHECKED
+    (Idle): never green, never red, because a zero here would read as a cleared waiting room."""
+    row = {"key": WAITING_ROOM_KEY, "kind": "report", "label": "Waiting room (refused fixes)",
+           "lastRun": _iso(now)}
+    try:
+        spec = importlib.util.spec_from_file_location("findings_for_waiting_room", os.path.join(HERE, "findings.py"))
+        fm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fm)
+        rows = fm.overflow_state()
+        refused, err = fm.refused_unread(rows)
+        if err:
+            raise RuntimeError(err)
+        _n, then, top = fm.overflow_growth(rows, now=now.replace(tzinfo=None) if now.tzinfo else now)
+        if then is None:
+            raise RuntimeError("the refusal log gave no figure for a week ago")
+        unread = [r for r in rows if not r.get("read")]
+        oldest = min((r.get("ts") or "?") for r in unread)[:10] if unread else ""
+    except Exception as exc:  # noqa: BLE001 — the row says WHY, never a number it does not have
+        return dict(row, status="Idle",
+                    payload=json.dumps({"notChecked": True, "error": str(exc)[:200]}),
+                    detail="NOT CHECKED: the refused-fix log could not be read (%s)." % str(exc)[:200])
+    growth = refused - then
+    payload = {"refused": refused, "growth7d": growth, "oldest": oldest, "topRoutine": top,
+               "threshold": WAITING_ROOM_GROWTH}
+    where = (" Most are %s's (%d%%)." % (top["routine"], round(100 * top["share"]))) if top else ""
+    detail = ("%d refused fixes nobody has sorted, %s this week.%s"
+              % (refused, ("up %d" % growth) if growth > 0 else ("down %d" % -growth) if growth < 0 else "level", where))
+    red = growth > WAITING_ROOM_GROWTH
+    out = dict(row, status="Failed" if red else "Worked", payload=json.dumps(payload), detail=detail)
+    if not red:
+        out["lastWorked"] = _iso(now)
+    return out
+
+
 def refused_summary(fm, rows, now):
     """The overflow log as defect_counts takes it, through findings.py's own helpers."""
     unread, err = fm.refused_unread(rows)
@@ -1858,6 +1903,7 @@ def build_rows(now, with_loop_health=True, with_verdict=True):
     rows.append(built_row(now))
     rows.append(keys_row(now))
     rows.append(main_checkout_row(now))
+    rows.append(waiting_room_row(now))
     if with_loop_health:
         lh_res, lh_err = loop_health_report()
         rows.append(loop_health_row(now, lh_res, lh_err))
@@ -2242,6 +2288,48 @@ def selftest():
        "today's report -> Worked with its items: %r" % row)
     ok(needs_you_row(datetime(2026, 9, 23, 23, 30, tzinfo=timezone.utc), reports=tmp3)["status"] == "Idle",
        "00:30 London on the 24th reads the 24th, not the 23rd")
+    # ── THE WAITING ROOM: only GROWTH turns it red (finding 20261110-queue-fixer-1264) ──
+    # Driven through the real findings.py over a scratch overflow log, so the row is judged on
+    # the same figures the 09:00 brief reads.
+    tmpwr = tempfile.mkdtemp()
+    wr_over, wr_queue = os.path.join(tmpwr, "overflow.jsonl"), os.path.join(tmpwr, "queue.jsonl")
+    keep_env = {k: os.environ.get(k) for k in ("FINDINGS_OVERFLOW_FILE", "FINDINGS_FILE")}
+    os.environ["FINDINGS_OVERFLOW_FILE"], os.environ["FINDINGS_FILE"] = wr_over, wr_queue
+    wr_at = datetime(2026, 12, 4, 7, 0, tzinfo=timezone.utc)
+    def write_overflow(old_n, new_n):
+        with open(wr_over, "w") as fh:
+            for i in range(old_n):       # refused well before the 7-day cut
+                fh.write(json.dumps({"ts": "2026-10-01T09:00:00Z", "routine": "agent-dispatch",
+                                     "severity": "medium", "title": "old refusal %d" % i}) + "\n")
+            for i in range(new_n):       # refused inside the week
+                fh.write(json.dumps({"ts": "2026-12-02T09:00:00Z", "routine": "queue-fixer",
+                                     "severity": "medium", "title": "new refusal %d" % i}) + "\n")
+        open(wr_queue, "w").close()
+    try:
+        write_overflow(10, 25)
+        row = waiting_room_row(wr_at)
+        pay = json.loads(row["payload"])
+        ok(row["key"] == WAITING_ROOM_KEY and row["status"] == "Worked" and pay["growth7d"] == 25
+           and pay["refused"] == 35, "+25 in a week is not red: %r" % row)
+        write_overflow(10, 26)
+        row = waiting_room_row(wr_at)
+        pay = json.loads(row["payload"])
+        ok(row["status"] == "Failed" and pay["growth7d"] == 26
+           and pay["topRoutine"]["routine"] == "queue-fixer" and "up 26 this week" in row["detail"],
+           "+26 in a week is red, and says whose: %r" % row)
+        os.unlink(wr_over)
+        os.mkdir(wr_over)        # a path that cannot be read as a file
+        row = waiting_room_row(wr_at)
+        ok(row["status"] == "Idle" and json.loads(row["payload"]).get("notChecked") is True
+           and row["detail"].startswith("NOT CHECKED"),
+           "an unreadable refusal log is NOT CHECKED, never green and never red: %r" % row)
+    finally:
+        for k, v in keep_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
     # ── STILL RUNNING is not NOTHING TO REPORT (finding 20260930-phase-5-668) ──
     # Replays 30 Sep 2026: start mark 07:04, no end mark, brief renders at 09:00.
     tmp4 = tempfile.mkdtemp()
