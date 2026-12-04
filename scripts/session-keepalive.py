@@ -133,7 +133,7 @@ def keepalive_sites(sites):
 
 
 def session_state(result):
-    """'signed-in' | 'signed-out' | 'bot-check' | 'unknown' from an agent-browser `session` result.
+    """'signed-in' | 'unproven' | 'signed-out' | 'bot-check' | 'unknown' from an agent-browser `session` result.
 
     Pure, so the selftest can pin it. The verdict is the browser lane's
     (`signedIn`, decided in code by sessionVerdict after the site's walk);
@@ -150,13 +150,68 @@ def session_state(result):
     refresh = str(result.get("selfRefresh") or "")
     if not result.get("signedIn") and (refresh.startswith("not run") or "second read failed" in refresh):
         return "unknown"
+    # Signed in, but an empty browser reads the same (1 Dec 2026): nobody learned anything. Never
+    # shown as signed in, and never a card either, because it is not a signed-out reading.
+    if result.get("signedIn") and result.get("unproven"):
+        return "unproven"
     return "signed-in" if result.get("signedIn") else "signed-out"
 
 
-def read_site(host, entry, timeout=300, profile="", url=""):
-    """`agent-browser.js session` on HOST: the main profile, or PROFILE from its own sign-in page URL."""
+# ── A loss across many sites at once (1 Dec 2026) ────────────────────────────
+# 14 sites lost their sign-in between the checks of 23 and 24 Nov 2026, every one of them on our own
+# account, and the run ended green. Sites sign the robot out one at a time; three or more together, a
+# quarter of those that were in, is something of ours.
+MASS_LOSS_MIN = 3
+MASS_LOSS_SHARE = 0.25
+STORE_ERRORS = 5
+
+
+def mass_loss(before, after):
+    """The sign-ins proved live in the last report and signed out in this one, when there are too many
+    for it to be the sites; else []. BEFORE and AFTER are status.json `sites` maps."""
+    was = [k for k, r in (before or {}).items() if isinstance(r, dict) and r.get("state") == "signed-in"]
+    lost = sorted(k for k in was if (after.get(k) or {}).get("state") == "signed-out")
+    return lost if len(lost) >= MASS_LOSS_MIN and len(lost) >= MASS_LOSS_SHARE * len(was) else []
+
+
+def store_faults(since, path=None):
+    """The browser ledger's lines about the sign-in store (signin-store.js) after SINCE: a wipe mended
+    or not mended, or a spare that could not be taken. A missing ledger is no lines."""
+    since = signin_hold._at(since)
+    out = []
+    try:
+        with open(path or signin_hold.LEDGER, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"store-' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                at = signin_hold._at(e.get("at"))
+                if at and (not since or at > since) and e.get("cmd") in ("store-restored", "store-wiped", "store-error"):
+                    out.append(e)
+    except FileNotFoundError:
+        return []
+    return out
+
+
+def file_finding(title, detail):
+    """One finding for the fixer. Raises when the queue refuses it, so the run says so."""
+    r = subprocess.run([sys.executable, os.path.join(REPO, "scripts", "findings.py"), "add", "--routine", "session-keepalive",
+                        "--severity", "critical", "--touches-code", "--title", title, "--where", "scripts/signin-store.js",
+                        "--detail", detail, "--fix", "Find what opened the robot's profile: the browser ledger and the jobs "
+                        "that ran just before, then make it open the profile in Google Chrome or through agent-browser.js."],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "findings.py refused it").strip()[:200])
+
+
+def read_site(host, entry, timeout=300, profile="", url="", control=False):
+    """CONTROL lets the check compare itself with an empty browser (the daily run only: it takes a moment).
+    `agent-browser.js session` on HOST: the main profile, or PROFILE from its own sign-in page URL."""
     cmd = [node_bin(), os.path.join(REPO, "scripts", "agent-browser.js"), "session", "--site", host]
-    cmd += (["--profile", profile] if profile else []) + (["--url", url] if url else [])
+    cmd += (["--control"] if control else []) + (["--profile", profile] if profile else []) + (["--url", url] if url else [])
     try:
         # 300: a site the robot signs itself back in to (Amazon) walks twice around a 20-second window.
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -475,6 +530,11 @@ def cmd_run(dry_run=False):
     sites = keepalive_sites(all_sites)
     when = now_london()
     report = {"at": when.isoformat(), "sites": {}}
+    try:
+        with open(STATUS, encoding="utf-8") as fh:
+            before = json.load(fh)
+    except (FileNotFoundError, ValueError):
+        before = {}
     groups = None                                   # read once, and only if a site is signed out
     # The sign-ins scheduled jobs use (18 Nov 2026), read once before any site. A schedule that
     # cannot be read, or a job whose list is malformed, is said and fails the run; the sites are
@@ -496,11 +556,13 @@ def cmd_run(dry_run=False):
         # One site's failure must never stop the rest being checked, and an
         # unchecked site must read as unknown, never as fine.
         try:
-            res = read_site(host, entry)
+            res = read_site(host, entry, control=True)
         except Exception as e:                              # noqa: BLE001
             res = {"error": str(e)[:300]}
         state = session_state(res)
         row = {"label": entry.get("label"), "state": state, "landedOn": str(res.get("url") or "")[:120]}
+        if state == "unproven":
+            row["unproven"] = str(res.get("unproven") or "")[:160]
         jobs = needs.get(host, [])
         if jobs:
             row["neededBy"] = jobs
@@ -561,12 +623,14 @@ def cmd_run(dry_run=False):
         pent = profile_entry(all_sites, host, prof)
         label = pent.get("label") or "%s (%s)" % (all_sites[host].get("label") or host, prof)
         try:
-            res = read_site(host, all_sites[host], profile=prof, url=pent.get("loginUrl") or "")
+            res = read_site(host, all_sites[host], profile=prof, url=pent.get("loginUrl") or "", control=True)
         except Exception as e:                              # noqa: BLE001
             res = {"error": str(e)[:300]}
         state = session_state(res)
         row = {"label": label, "profile": prof, "state": state, "landedOn": str(res.get("url") or "")[:120],
                "neededBy": jobs}
+        if state == "unproven":
+            row["unproven"] = str(res.get("unproven") or "")[:160]
         if state == "signed-out":
             try:
                 note = not_holding_note(host, pent, profile=prof)
@@ -612,12 +676,46 @@ def cmd_run(dry_run=False):
         elif state == "unknown":
             row["error"] = res.get("error", "")
         report["sites"][key] = row
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATUS + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(report, fh, indent=1)
-    os.replace(tmp, STATUS)
-    counts = {k: sum(1 for r in report["sites"].values() if r["state"] == k) for k in ("signed-in", "signed-out", "bot-check", "unknown")}
+    # Whether anything uses each sign-in, recorded for every site whatever its state, so the panel asks only
+    # for what is needed and never reads "nobody looked" as "nobody needs it" (review, 1 Dec 2026). A site
+    # whose card is filed under its sign-in page's host is needed when that host is. Not recorded at all
+    # when the waiting read or the job list could not be read.
+    if not needs_error and not needs_problems:
+        try:
+            if groups is None:
+                groups = waiting_groups()
+            for key, row in report["sites"].items():
+                h, prof = split_need(key)
+                doors = {h} if prof else {h, card_host(h, all_sites.get(h) or {}, all_sites)}
+                row["needed"] = any(need_key(d, prof) in needs or waiting_on(d, groups, prof)[0] for d in doors)
+        except Exception as e:                              # noqa: BLE001
+            for row in report["sites"].values():
+                row.pop("needed", None)
+            report["neededError"] = str(e)[:200]
+    lost = mass_loss(before.get("sites"), report["sites"])
+    # Read up to a mark of its own, so one event is told once. No mark yet, or an
+    # unreadable report: the last day, never nothing.
+    upto = datetime.now(timezone.utc)
+    since = before.get("storeSeenTo") or (upto - timedelta(days=1)).isoformat()
+    events = store_faults(since)
+    report["storeSeenTo"] = upto.isoformat()
+    # A wipe, mended or not, is always told. A spare that could not be taken is told when it keeps happening:
+    # one clash with another program over the file mends itself at the next step.
+    faults = [e for e in events if e.get("cmd") != "store-error"]
+    errors = [e for e in events if e.get("cmd") == "store-error"]
+    faults += errors if len(errors) >= STORE_ERRORS else []
+    report["massLoss"], report["storeFaults"] = lost, [
+        {k: e.get(k) for k in ("at", "cmd", "profile", "why", "restored", "sites", "gone", "spareAt") if e.get(k) is not None}
+        for e in faults[-20:]]
+    # A dry run leaves the last real report where it is: the next real run is compared with that one,
+    # or a loss a dry run had already seen would be compared with itself and never told.
+    if not dry_run:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATUS + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(report, fh, indent=1)
+        os.replace(tmp, STATUS)
+    counts = {k: sum(1 for r in report["sites"].values() if r["state"] == k) for k in ("signed-in", "unproven", "signed-out", "bot-check", "unknown")}
     print(json.dumps({"at": report["at"], "counts": counts,
                       "signedOut": [r["label"] for r in report["sites"].values() if r["state"] == "signed-out"],
                       "signInWhenNeeded": [r["label"] for r in report["sites"].values() if r.get("notHolding")],
@@ -650,6 +748,24 @@ def cmd_run(dry_run=False):
               "page on the robot's list, or a short-session one): "
               + "; ".join("%s (%s)" % (h, ", ".join(j)) for h, j in unchecked.items()), file=sys.stderr)
         code = 1
+    if lost:
+        # Said loudly and filed once a day, never a green run over it (1 Dec 2026).
+        print("ERROR: MASS SIGN-OUT: %d sign-ins went between two checks: %s" % (len(lost), ", ".join(lost)), file=sys.stderr)
+        code = 1
+    if faults:
+        last = faults[-1]
+        print("ERROR: the robot's sign-in store needed mending %d time(s) since the last check; the newest, %s on the %s "
+              "profile at %s: %s" % (len(faults), last.get("cmd"), last.get("profile"), str(last.get("at"))[:16],
+                                     last.get("why") or "%s sign-in values put back" % last.get("restored")), file=sys.stderr)
+        code = 1
+    if (lost or faults) and not dry_run:
+        try:
+            file_finding("Robot sign-ins lost together on %s" % when.strftime("%d %b %Y"),
+                         ("Signed out between two checks: %s. " % ", ".join(lost) if lost else "")
+                         + ("Store: " + "; ".join("%s %s %s" % (str(e.get("at"))[:16], e.get("cmd"), e.get("profile"))
+                                                  for e in faults[-10:]) if faults else ""))
+        except Exception as e:                              # noqa: BLE001
+            print("ERROR: the loss could not be filed as a finding: %s" % e, file=sys.stderr)
     # An all-unknown run means the browser lane is broken, not that everything is fine.
     if report["sites"] and counts["unknown"] == len(report["sites"]):
         print("ERROR: every site read as unknown — the browser lane failed, nothing was checked", file=sys.stderr)

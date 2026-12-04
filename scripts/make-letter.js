@@ -24,6 +24,13 @@
  * second page passed, and with an enclosure page appended it failed until the
  * enclosure was scaled to 72% and set below the window. Append enclosures that
  * way (pypdf scale + translate), never at full size.
+ * Pingen's published rule behind that (help.pingen.com, Layout requirements,
+ * read 2 Dec 2026): nothing within 5mm of ANY edge of ANY page, nothing in the
+ * 15mm bottom-left corner, and on page 1 nothing but the address in 20-109.5mm
+ * across by 40-87.5mm down. `send-letter.py prepare` now measures all of it
+ * (scripts/letter_preflight.py) before anything is uploaded, and
+ * `python3 scripts/letter_preflight.py check FILE.pdf` runs the same check on
+ * any pack you have assembled.
  * THE 64mm IS LOAD-BEARING — DO NOT "TIDY" IT
  * -------------------------------------------
  * Pingen has NO address parameter. It reads the recipient off the PDF, out of
@@ -77,6 +84,54 @@ const LETTERHEADS = path.join(os.homedir(), '.config', 'od', 'letterheads.json')
 const ADDRESS_TOP_MM = 64;
 const ADDRESS_LEFT_MM = 25;
 
+// PINGEN'S PUBLISHED WINDOW (help.pingen.com/en/templates-and-postal-requirements/
+// layout-requirements, read 2 Dec 2026): for a left window the address area is
+// 22mm from the left, 60mm from the top, 85.5mm x 25.5mm, so it ends 107.5mm
+// across and 85.5mm down. The address must sit FULLY inside it, at 9pt or more.
+// The builder keeps every line SAFETY_MM (1.5mm) inside those edges, because a line on
+// the edge is the line Pingen drops (finding 20261106-agent-dispatch-1226: the
+// postcode line came back blank).
+const WINDOW = { left: 22, top: 60, right: 107.5, bottom: 85.5 };
+const SAFETY_MM = 1.5;
+// addressFit() plans to a stricter edge than verifyLayout() checks, because its
+// line-box estimate runs about 0.2mm short of the box Chromium really prints.
+const PLAN_SLACK_MM = 0.5;
+const MIN_ADDRESS_PT = 9;
+// Six lines cannot end inside the window at 9pt from 64mm, so a six-line
+// block starts 1.5mm higher, still inside the window's top edge with room.
+const SIX_LINE_TOP_MM = 62.5;
+// Page margins (see the @page rule in buildHtml). Pingen restricts 5mm at
+// every edge; these leave room for the footer and a clear gap.
+const PAGE_TOP_MM = 20;
+const PAGE_BOTTOM_MM = 25;
+const PT_TO_MM = 25.4 / 72;
+// Printed in the bottom margin of every page. Chromium sits the footer at the
+// foot of that margin, so the bottom padding lifts it: measured 2 Dec 2026, the
+// rule prints at 278.4mm and the text at 280.9-283.8mm, 13mm clear of the
+// paper's bottom edge (Pingen restricts 5mm) and 25mm in from the left, clear
+// of the 15mm bottom-left corner. The body ends above 272mm.
+const FOOTER_TEMPLATE = '<div style="width:100%;box-sizing:border-box;padding:0 25mm 8mm 25mm;' +
+  'font-family:Helvetica,Arial,sans-serif;font-size:8pt;color:#444;text-align:center;' +
+  '-webkit-print-color-adjust:exact;"><div style="border-top:0.4pt solid #999;padding-top:2mm;">' +
+  '{{FOOTER}}</div></div>';
+
+// Font size and line spacing for an address of `n` lines, chosen so the last
+// line ENDS at least SAFETY_MM above the window's bottom edge. Larger type and
+// looser spacing first. A line's printed box is about one font size tall, set
+// in the middle of its line pitch, so the block ends at
+//   top + n * pitch - (pitch - size) / 2.
+function addressFit(n) {
+  const top = n >= 6 ? SIX_LINE_TOP_MM : ADDRESS_TOP_MM;
+  const limit = WINDOW.bottom - SAFETY_MM - PLAN_SLACK_MM;
+  const candidates = [[11, 1.25], [10.5, 1.2], [10, 1.15], [9.5, 1.15], [9, 1.15], [9, 1.08]];
+  for (const [fontPt, lineHeight] of candidates) {
+    const pitch = fontPt * lineHeight;
+    const endMm = top + (n * pitch - (pitch - fontPt) / 2) * PT_TO_MM;
+    if (endMm <= limit) return { topMm: top, fontPt, lineHeight, endMm: Number(endMm.toFixed(2)) };
+  }
+  return null;
+}
+
 // Refusals EXIT when this runs as a command and THROW when required as a
 // module or exercised by the selftest, so a test can assert on the refusal
 // instead of the runner being killed by the guard it is testing.
@@ -101,8 +156,39 @@ function loadLetterheads() {
 
 // Validation is strict because the output gets printed and posted at about
 // £2.50 a go, and a letter with a two-line address is a letter that comes back.
+// Characters the letter's font (Helvetica, as Chromium embeds it on this Mac)
+// draws itself: Basic Latin, Latin-1 and Latin Extended-A, plus common
+// typographic punctuation. Measured 2 Dec 2026 by printing every character
+// from U+0020 to U+024F through this template and reading the fonts back out
+// of the PDF: all of U+0020-U+017F and the punctuation below printed in
+// Helvetica; parts of U+0180-U+024F fell back to Arial, and CJK fell back to
+// Type3 glyph drawings, which the pre-flight then (rightly) refuses as shapes
+// in the address window. So the builder refuses them first, by name.
+const ADDRESS_PUNCTUATION = '–—‘’‚“”„†‡•…‰‹›€™';
+function undrawable(line) {
+  for (const ch of String(line)) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0x17f)) continue;
+    if (ADDRESS_PUNCTUATION.includes(ch)) continue;
+    return ch;
+  }
+  return null;
+}
+
 function validate(spec) {
   if (!spec || typeof spec !== 'object') die('spec must be an object');
+  // BLANK LINES GO FIRST (attack on PR 1077, 2 Dec 2026). Pingen refuses an
+  // address with a blank line in it, and the declared address on the card is
+  // compared line by line, so a blank or whitespace-only `to` line is dropped
+  // before anything is counted or laid out, and the caller is told.
+  if (Array.isArray(spec.to)) {
+    const kept = spec.to.filter((l) => String(l == null ? '' : l).trim());
+    if (kept.length !== spec.to.length) {
+      console.error(`make-letter: dropped ${spec.to.length - kept.length} blank address line(s) ` +
+                    'from `to`; Pingen refuses blank lines in an address.');
+      spec.to = kept;
+    }
+  }
   const to = spec.to;
   if (!Array.isArray(to) || to.filter((l) => String(l || '').trim()).length < 3) {
     die('`to` needs at least 3 non-empty address lines (name, street or office, postcode). ' +
@@ -129,6 +215,22 @@ function validate(spec) {
           'write the town and the postcode on two lines.');
     }
   }
+  to.forEach((l, i) => {
+    const ch = undrawable(l);
+    if (ch) {
+      const cp = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      die(`address line ${i + 1} ("${String(l).trim()}") holds "${ch}" (U+${cp}), which the ` +
+          "letter's font cannot draw. Chromium would print it in a fallback font or as shapes, " +
+          'and the pre-flight would refuse the letter. Write the address in Latin characters ' +
+          'as Royal Mail expects. Nothing was written.');
+    }
+  });
+  const nonEmpty = to.filter((l) => String(l || '').trim()).length;
+  if (!addressFit(nonEmpty)) {
+    die(`\`to\` has ${nonEmpty} lines, and Pingen's address window is 25.5mm tall: more than six ` +
+        `lines cannot fit inside it at its ${MIN_ADDRESS_PT}pt minimum. Shorten the address ` +
+        '(put the department on the name line, drop the country line for a UK address).');
+  }
   const body = spec.body;
   if (!Array.isArray(body) || !body.filter((p) => String(p || '').trim()).length) {
     die('`body` must be a non-empty array of paragraphs');
@@ -141,11 +243,12 @@ function validate(spec) {
 }
 
 function buildHtml(spec) {
-  // "compact": true — a long letter Kevin has already approved word for word
-  // must not be shortened to fit, and Pingen grades THIS template's second
-  // page "action_required" (measured 4 Sep 2026: a one-page letter and a
-  // duplicated page both "valid", the same text flowing onto page 2 refused).
-  // Tighter type and spacing keep every word and keep it on one page.
+  // "compact": true — tighter type and spacing keep every word of a long letter
+  // on one page. Written because Pingen graded THIS template's second page
+  // "action_required" (measured 4 Sep 2026). The cause was found on 2 Dec 2026:
+  // with every page margin at 0, text that flowed over printed inside Pingen's
+  // 5mm edge strip. The @page rule below fixes that, so a letter may now run
+  // to two pages; compact stays for a letter that reads better on one.
   const compact = !!spec.compact;
   const heads = loadLetterheads();
   const head = (spec.from && heads[spec.from]) || {};
@@ -153,30 +256,52 @@ function buildHtml(spec) {
   const signatory = spec.signatory || head.signatory || '';
   const title = spec.title || head.title || '';
 
+  const fit = addressFit(to.length) || addressFit(6);
   return `<!doctype html><meta charset="utf-8"><style>
-  @page { size: A4; margin: 0; }
+  /* PAGE MARGINS ARE PINGEN'S, NOT TASTE (2 Dec 2026, findings
+     20261124-agent-dispatch-1438 and 20261106-agent-dispatch-1226).
+     Pingen refuses ("action_required") any page with content within 5mm of an
+     edge or in the 15mm bottom-left corner (help.pingen.com, Layout
+     requirements). This template used to set every page margin to 0 and pad
+     only the top of page 1, so a body that flowed onto page 2 printed its last
+     page-1 line at 293.5mm and its first page-2 line at 1.2mm: both inside the
+     restricted strip. That is why "a letter whose body flows onto page 2" was
+     graded action_required while a one-page letter passed. Page 1 keeps a zero
+     top margin so the absolute address block still measures from the paper
+     edge; every page keeps a real bottom margin, and later pages a real top. */
+  @page { size: 210mm 297mm; margin: ${PAGE_TOP_MM}mm 0 ${PAGE_BOTTOM_MM}mm 0; }
+  @page :first { margin-top: 0; }
   html, body { margin: 0; padding: 0; }
   body { font-family: Helvetica, Arial, sans-serif; font-size: ${compact ? '10pt' : '11pt'};
          line-height: ${compact ? '1.32' : '1.45'}; color: #000; }
   /* Absolute, because Pingen reads the recipient out of the envelope window
-     and this position is measured against the live API. See the header. */
-  /* Font-size: 8pt for 5+ lines to keep all lines within Pingen's reading
-     window (~83mm from top). 4 lines at 11pt end at ~79mm (valid). 5 lines
-     at 11pt end at ~85mm (action_required). At 8pt, 5 lines end at ~83mm. */
-  .to { position: absolute; top: ${ADDRESS_TOP_MM}mm; left: ${ADDRESS_LEFT_MM}mm;
-        white-space: pre-line; line-height: 1.35;
-        font-size: ${to.length >= 5 ? '8pt' : 'inherit'}; }
+     and this position is measured against the live API. See the header.
+     Size and spacing come from addressFit(): every line must END inside the
+     window (Pingen: 60mm to 85.5mm from the top) with a safety margin, at no
+     less than Pingen's 9pt minimum. The old rule (8pt from five lines) put a
+     six-line address's postcode at 84.1-86.9mm, across the window's bottom
+     edge, and used a size below Pingen's minimum. white-space: pre keeps one
+     address line on one printed line; a wrap would add a line Pingen reads. */
+  .to { position: absolute; top: ${fit.topMm}mm; left: ${ADDRESS_LEFT_MM}mm;
+        white-space: pre; line-height: ${fit.lineHeight};
+        /* No ligatures in the address: Chromium prints "fi" as one glyph with
+           a zero-width label behind it, and the pre-flight refuses any
+           zero-width character in the postage area (2 Dec 2026). */
+        font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0;
+        font-size: ${fit.fontPt}pt; }
   .sender { position: absolute; top: 20mm; right: 25mm; text-align: right;
             font-size: 10pt; }
-  .main { padding: 105mm 25mm 30mm 25mm; }
+  .main { padding: 105mm 25mm 0 25mm; }
   .date { text-align: right; margin-bottom: 10mm; }
   .ref  { font-weight: bold; margin-bottom: 6mm; }
   p { margin: 0 0 ${compact ? '3mm' : '4.5mm'} 0; }
   .sig { margin-top: ${compact ? '8mm' : '14mm'}; }
   .sig .name { margin-top: ${compact ? '10mm' : '16mm'}; }
-  .foot { position: fixed; bottom: 12mm; left: 25mm; right: 25mm;
-          text-align: center; font-size: 8pt; color: #444;
-          border-top: 0.4pt solid #999; padding-top: 2mm; }
+  /* The footer is NOT laid out in the page: render() prints it in each page's
+     bottom margin as Chromium's footer template. A position:fixed footer sat
+     over the body text once the page kept a bottom margin, and printed on
+     page 1 only. */
+  .foot { display: none; }
   </style>
   ${head.name ? `<div class="sender">${esc(head.name)}</div>` : ''}
   <div class="to">${to.map(esc).join('\n')}</div>
@@ -211,30 +336,88 @@ function buildHtml(spec) {
 const MM_PER_PX = 25.4 / 96;
 const POSITION_TOLERANCE_MM = 2;
 
-async function verifyLayout(page, expectedLines) {
-  const got = await page.evaluate(() => {
+// The printed box of each address line, in mm from the paper's top-left. One
+// rect per printed line: a range over the block's text gives a rect per line
+// box, so a line that wrapped shows up as an extra rect.
+async function measureAddress(page) {
+  return page.evaluate(() => {
     const el = document.querySelector('.to');
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    return { top: r.top, left: r.left, text: el.textContent };
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const lines = Array.from(range.getClientRects())
+      .filter((q) => q.width > 0 && q.height > 0)
+      .map((q) => ({ top: q.top, bottom: q.bottom, left: q.left, right: q.right }));
+    return { top: r.top, left: r.left, text: el.textContent, lines,
+             fontPx: parseFloat(getComputedStyle(el).fontSize) };
   });
+}
+
+// A line too wide for the window is set smaller, never below Pingen's 9pt
+// minimum. Smaller type only moves the bottom edge up, so the height still fits.
+async function fitAddressWidth(page) {
+  for (let i = 0; i < 8; i += 1) {
+    const got = await measureAddress(page);
+    if (!got || !got.lines.length) return;
+    const widest = Math.max(...got.lines.map((l) => l.right)) * MM_PER_PX;
+    const pt = got.fontPx * 0.75;
+    if (widest <= WINDOW.right - SAFETY_MM || pt - 0.5 < MIN_ADDRESS_PT) return;
+    await page.evaluate((next) => { document.querySelector('.to').style.fontSize = `${next}pt`; },
+      pt - 0.5);
+  }
+}
+
+async function verifyLayout(page, expectedLines) {
+  const got = await measureAddress(page);
   if (!got) die('the address block did not render at all');
   const topMm = got.top * MM_PER_PX;
   const leftMm = got.left * MM_PER_PX;
-  if (Math.abs(topMm - ADDRESS_TOP_MM) > POSITION_TOLERANCE_MM ||
+  const want = expectedLines.map((l) => String(l).trim()).filter(Boolean);
+  const plannedTop = (addressFit(want.length) || {}).topMm || ADDRESS_TOP_MM;
+  if (Math.abs(topMm - plannedTop) > POSITION_TOLERANCE_MM ||
       Math.abs(leftMm - ADDRESS_LEFT_MM) > POSITION_TOLERANCE_MM) {
     die(`the address rendered at ${topMm.toFixed(1)}mm/${leftMm.toFixed(1)}mm, not ` +
-        `${ADDRESS_TOP_MM}mm/${ADDRESS_LEFT_MM}mm. Pingen reads the recipient out of the ` +
+        `${plannedTop}mm/${ADDRESS_LEFT_MM}mm. Pingen reads the recipient out of the ` +
         'envelope window, so this letter would come back. Nothing was written.');
   }
   const rendered = got.text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const want = expectedLines.map((l) => String(l).trim()).filter(Boolean);
   if (rendered.length !== want.length || rendered.some((l, i) => l !== want[i])) {
     die('the address block on the page does not match the address requested.\n' +
         `  requested: ${JSON.stringify(want)}\n  rendered : ${JSON.stringify(rendered)}`);
   }
+  // EVERY LINE, NOT JUST THE TOP-LEFT CORNER (2 Dec 2026). The old check read
+  // only where the block STARTED, so a six-line address whose postcode ran
+  // past the window's bottom edge, or a long first line that ran past its
+  // right edge, passed and was written. Pingen needs the whole address inside.
+  const boxes = got.lines.map((l) => ({
+    top: l.top * MM_PER_PX, bottom: l.bottom * MM_PER_PX,
+    left: l.left * MM_PER_PX, right: l.right * MM_PER_PX }));
+  if (boxes.length !== want.length) {
+    die(`the address printed as ${boxes.length} lines, not ${want.length}: a line wrapped or ` +
+        'merged, and Pingen would read a different address. Nothing was written.');
+  }
+  const limits = { top: WINDOW.top + SAFETY_MM, bottom: WINDOW.bottom - SAFETY_MM,
+                   left: WINDOW.left + SAFETY_MM, right: WINDOW.right - SAFETY_MM };
+  const problems = [];
+  boxes.forEach((b, i) => {
+    const name = `line ${i + 1} ("${want[i]}")`;
+    if (b.top < limits.top) problems.push(`${name} starts at ${b.top.toFixed(1)}mm from the top, ${(limits.top - b.top).toFixed(1)}mm above the ${limits.top}mm limit`);
+    if (b.bottom > limits.bottom) problems.push(`${name} ends at ${b.bottom.toFixed(1)}mm from the top, ${(b.bottom - limits.bottom).toFixed(1)}mm below the ${limits.bottom}mm limit`);
+    if (b.left < limits.left) problems.push(`${name} starts ${b.left.toFixed(1)}mm from the left, ${(limits.left - b.left).toFixed(1)}mm left of the ${limits.left}mm limit`);
+    if (b.right > limits.right) problems.push(`${name} ends ${b.right.toFixed(1)}mm from the left, ${(b.right - limits.right).toFixed(1)}mm past the ${limits.right}mm limit: shorten it or split it across two lines`);
+  });
+  const fontPt = got.fontPx * 0.75;
+  if (fontPt < MIN_ADDRESS_PT - 0.01) problems.push(`the address is set at ${fontPt}pt, below Pingen's ${MIN_ADDRESS_PT}pt minimum`);
+  if (problems.length) {
+    die('the address does not sit inside the envelope window (Pingen: 22-107.5mm across, ' +
+        `60-85.5mm down; this tool keeps ${SAFETY_MM}mm clear of each edge). Nothing was written.\n  ` +
+        problems.join('\n  '));
+  }
   return { topMm: Number(topMm.toFixed(2)), leftMm: Number(leftMm.toFixed(2)),
-           lines: rendered.length };
+           lines: rendered.length, fontPt: Number(fontPt.toFixed(2)),
+           lastLineEndsMm: Number(Math.max(...boxes.map((b) => b.bottom)).toFixed(2)),
+           widestLineEndsMm: Number(Math.max(...boxes.map((b) => b.right)).toFixed(2)) };
 }
 
 async function render(html, outPath, expectedLines) {
@@ -251,11 +434,23 @@ async function render(html, outPath, expectedLines) {
     await page.setContent(html, { waitUntil: 'load' });
     // Verify BEFORE writing. A refused letter must leave no file behind for
     // something downstream to pick up and post.
+    await fitAddressWidth(page);
     verified = await verifyLayout(page, expectedLines);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     // printBackground off: this is a letter, not a web page.
-    await page.pdf({ path: outPath, format: 'A4', printBackground: false,
-                     margin: { top: '0', right: '0', bottom: '0', left: '0' } });
+    // preferCSSPageSize: the @page rule carries the margins Pingen needs and
+    // the 210 x 297mm sheet. Chromium prints it as 209.89 x 297.01mm (whole
+    // points): A4 within tolerance, as format 'A4' (210.2 x 297.3mm) was too.
+    const footer = await page.evaluate(() => {
+      const el = document.querySelector('.foot');
+      return el ? el.innerHTML : '';   // already escaped by buildHtml
+    });
+    await page.pdf({
+      path: outPath, printBackground: false, preferCSSPageSize: true,
+      displayHeaderFooter: !!footer,
+      headerTemplate: '<span></span>',
+      footerTemplate: footer ? FOOTER_TEMPLATE.replace('{{FOOTER}}', footer) : '<span></span>',
+    });
   } finally {
     await browser.close();
   }
@@ -349,12 +544,17 @@ async function main() {
     // a headless agent cannot look at a PDF and must not say it did.
     verifiedAddressPositionMm: { top: verified.topMm, left: verified.leftMm },
     verifiedAddressLines: verified.lines,
+    // Every line was measured inside Pingen's window (60-85.5mm down,
+    // 22-107.5mm across) with 1.5mm to spare; these are the outer edges.
+    verifiedAddressFit: { fontPt: verified.fontPt, lastLineEndsMm: verified.lastLineEndsMm,
+                          widestLineEndsMm: verified.widestLineEndsMm },
     next: 'python3 scripts/send-letter.py prepare <taskId>  (checks what Pingen actually reads)',
   }, null, 2));
 }
 
 if (require.main === module) main().catch((e) => { console.error('ERROR', e.message); process.exit(1); });
 module.exports = { buildHtml, validate, outputPath, ADDRESS_TOP_MM, ADDRESS_LEFT_MM, OUT_DIR,
+                   WINDOW, SAFETY_MM, MIN_ADDRESS_PT, addressFit,
                    // Exported for the layout back-test only: a guard nobody has
                    // watched fire is not a guard.
                    __renderForTest: render };

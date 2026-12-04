@@ -95,6 +95,7 @@ h1 { font-size: var(--fs-2xl); font-weight: var(--fw-bold); margin: 0; }
 h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(--space-3); }
 .who { margin: 0; color: var(--text-secondary); font-size: var(--fs-md); }
 .link { background: none; border: 0; padding: var(--space-2) 0; min-height: var(--tap); color: var(--accent); text-decoration: underline; font-weight: var(--fw-medium); }
+.link.danger { color: var(--danger); margin-left: var(--space-3); }
 .card { background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-xl); padding: var(--space-4); margin-bottom: var(--space-4); box-shadow: var(--shadow-sm); }
 .note { color: var(--text-secondary); margin: 0 0 var(--space-3); }
 .btn { min-height: var(--tap); padding: 0 var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--bg-surface); font-weight: var(--fw-semibold); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); }
@@ -165,15 +166,22 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .league li.empty { list-style: none; margin-left: calc(-1 * var(--space-6)); border-bottom: 0; }
 .league .lvl { font-weight: var(--fw-semibold); }
 .league small, .scores small { color: var(--text-secondary); font-size: var(--fs-sm); }
+/* League boards (28 Nov 2026). */
+.badge { display: inline-block; padding: 0 var(--space-2); border-radius: var(--radius-full); background: var(--success-bg); color: var(--success); font-size: var(--fs-xs); font-weight: var(--fw-semibold); white-space: nowrap; }
+.boards { display: grid; gap: var(--space-3); }
+.boards h3 { margin: 0 0 var(--space-1); font-size: var(--fs-md); }
+.boards ol { margin: 0; padding-left: var(--space-6); }
+.boards li { padding: 2px 0; overflow-wrap: anywhere; }
+.boards li small { color: var(--text-secondary); font-size: var(--fs-sm); }
+.boards li.empty { list-style: none; margin-left: calc(-1 * var(--space-6)); color: var(--text-secondary); }
+.board-months .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg-surface); }
 .up { color: var(--success); }
 .down { color: var(--danger); }
 .scores { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .scores > li { padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); }
 .scores .won { font-weight: var(--fw-semibold); }
-.score-form, .level-form { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
-.level-form select, .level-form input { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
-.level-step-text { font-size: var(--fs-sm); color: var(--text-secondary); margin: 0; }
-.score-form select, .level-form select, .level-form input, .score-form .sets input, .fb select, .people .lvl-in { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
+.score-form { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
+.score-form select, .score-form .sets input, .fb select, .people .lvl-in { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
 .score-form .pair { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
 .score-form .pair select { flex: 1 1 40%; min-width: 0; }
 .score-form .sets { display: flex; gap: var(--space-3); flex-wrap: wrap; }
@@ -188,6 +196,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .md-court p { margin: 0; }
 .md-btns { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .md-tally { font-size: var(--fs-sm); color: var(--text-secondary); }
+.md-points { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.md-points label { overflow-wrap: anywhere; }
+.md-points input { width: 3.2em; min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); text-align: center; }
 .md select { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); max-width: 100%; min-width: 0; }
 /* The robot's setup check under each person (27 Nov 2026): ready, missing something, or not checked. */
 .people .setup td { padding: 0 0 var(--space-2); font-size: var(--fs-sm); color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
@@ -260,11 +271,21 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <div id="score-box"></div>
         <ul id="scores" class="scores"></ul>
       </section>
+      <section id="boards-card" class="card" aria-labelledby="boards-h">
+        <h2 id="boards-h">League</h2>
+        <div class="md-btns board-months" role="group" aria-label="Which month">
+          <button type="button" class="btn small" data-board-month="0" aria-pressed="true">This month</button>
+          <button type="button" class="btn small" data-board-month="1" aria-pressed="false">Last month</button>
+        </div>
+        <p id="board-winners" class="note" hidden></p>
+        <div id="boards" class="boards"><p class="note">Loading the boards...</p></div>
+      </section>
       <section id="people-card" class="card" aria-labelledby="people-h" hidden>
         <h2 id="people-h">People</h2>
         <p class="note">Only your phone can change these. A real name replaces the name someone picked, with its initials, everywhere on the page.</p>
         <p class="note">To add a player: put them in the Padel WhatsApp group (saved in your contacts under their full name) and the Padel Splitwise group (with their email), then add their full name below. The robot checks everyone once a day and within 15 minutes of a change. <span id="setup-line"></span></p>
         <table class="people"><tbody id="people-rows"></tbody></table>
+        <p id="removed-line" class="note" hidden></p>
         <form id="add-player-form" class="add-player"><input id="add-player" autocomplete="off" placeholder="Add a player, full name" aria-label="Add a player, full name"><button type="submit" class="btn small">Add</button></form>
       </section>
     </section>
@@ -348,11 +369,14 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const paidDismissed = new Set();            // booked hours whose price box Kevin closed on this visit, so it does not open itself again
   const peopleDraft = new Map();              // real names typed on the People screen and not saved yet, by person id
   let scoreForm = null;                       // { key, on, a: [id, id], b: [id, id], sets: [[a, b] x3 as typed], friendly } while Add a score is open
-  let levelDraft = null;                      // { step, exact } as picked in Your level and not saved yet
   const fbDraft = new Map();                  // feedback picked and not sent yet: "scoreId|aboutId" -> higher | expected | lower
   const levelDrafts = new Map();              // levels typed on the People screen and not saved yet, by person id
   let mdPick = null;                          // { slot, group, winner } after "Kings won" / "Challengers won", until who lost the last point is tapped
   const mdSwap = new Map();                   // slot -> { a, b } picked in a match day's Swap and not sent yet
+  let B = null;                               // the league boards, { today, months: [this month, last month] }: read when the page opens and after a result goes in
+  let boardMonth = 0;                         // 0 this month, 1 last month
+  let boardsWhy = '';                         // why the boards could not be read, shown in their card
+  const mdTally = new Map();                  // "slot|court" -> { players: "1,2,3,4,5", points: { id: typed } } while a court's points are typed in at the end
   // Kevin's phone key (30 Oct 2026): set once from a #admin= link, kept on this phone only, sent as a
   // header. The Worker decides; the page only hides what this phone may not do.
   // A Home Screen icon opens as its own app with its own storage, which a link opened in Safari never
@@ -441,6 +465,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     return (w.length > 1 ? w[0][0] + w[w.length - 1][0] : w[0].slice(0, 2)).toUpperCase();
   }
   const person = (id) => (S ? S.people.find((p) => p.id === id) : null);
+  // A removed player (Kevin, 28 Nov 2026) is on no list, but old scores and paid bookings still show their name.
+  const anyone = (id) => person(id) || (S && Array.isArray(S.gone) ? S.gone.find((p) => p.id === id) : null) || null;
   function voters(slot) {
     const ids = ((S && S.votes[slot]) || []).filter((id) => id !== me);
     if (me && mine.has(slot)) ids.push(me);
@@ -453,8 +479,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!el || el === document.body || !el.dataset) return null;
     if (el.dataset.bookSlot) return '[data-book-slot="' + CSS.escape(el.dataset.bookSlot) + '"][data-book-venue="' + CSS.escape(el.dataset.bookVenue || '') + '"]';
     for (const k of ['slot', 'day', 'venue', 'person', 'goto', 'unbook', 'mark', 'bookSecond', 'bookCancel', 'bookField', 'bookPlayer', 'bookPrice', 'paidOpen', 'paidPlayer', 'paidPrice', 'retry', 'rename', 'realName',
-      'sf', 'fb', 'levelId', 'levelField', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
-      'mdStart', 'mdWin', 'mdLost', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB']) {
+      'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
+      'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB', 'mdTallyOpen', 'mdTallyPt', 'mdTallySave', 'mdTallyCancel']) {
       if (el.dataset[k]) return '[data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) + '="' + CSS.escape(el.dataset[k]) + '"]';
     }
     return el.id ? '#' + CSS.escape(el.id) : null;
@@ -565,40 +591,66 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const signed = (d) => (d > 0 ? '+' : d < 0 ? '−' : '±') + Math.abs(d).toFixed(2);
   const changeSpan = (d) => (d == null ? '' : `<span class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${signed(d)}</span>`);
   const levelOf = (id) => ((S.levels && S.levels.players) || []).find((x) => x.id === id) || null;
-  const initialsOf = (id) => { const p = person(id); return p ? initials(p.name) : '?'; };   // two players can share a first name
-  const fullName = (id) => { const p = person(id); return p ? p.name : 'someone'; };
+  const initialsOf = (id) => { const p = anyone(id); return p ? initials(p.name) : '?'; };   // two players can share a first name
+  const fullName = (id) => { const p = anyone(id); return p ? p.name : 'someone'; };
   function isoAdd(date, n) {
     const [y, m, d] = date.split('-').map(Number);
     return new Date(Date.UTC(y, m - 1, d + n, 12)).toISOString().slice(0, 10);
   }
   const newKey = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
 
-  // Your level: pick a Playtomic step (or your exact Playtomic level) until a score has moved it.
+  // Your level (Kevin, 28 Nov 2026): everyone starts at 2.5 and nobody picks their own, so nobody can
+  // low-ball it; results move it, and Kevin's phone can change it. Shown with its Playtomic band.
+  const START_LEVEL = 2.5;
+  const stepFor = (x) => [...LEVEL_STEPS].reverse().find(([v]) => x >= v) || LEVEL_STEPS[0];
   function renderLevel() {
-    const mine = levelOf(me) || { level: null, matches: 0, reliability: 0 };
-    const box = $('level-body');
-    if (mine.matches > 0) {
-      box.innerHTML = `<p><strong>${esc(lvlText(mine.level))}</strong> <small>${esc(mine.matches)} rated score${mine.matches === 1 ? '' : 's'}, reliability ${esc(mine.reliability)}%</small></p>
-        <p class="note">Your level moves with your scores now. Kevin can change it if it is wrong.</p>`;
-      return;
-    }
-    const d = levelDraft || { step: mine.level != null && LEVEL_STEPS.some(([v]) => v === mine.level) ? String(mine.level) : '', exact: mine.level != null && !LEVEL_STEPS.some(([v]) => v === mine.level) ? String(mine.level) : '' };
-    const opts = LEVEL_STEPS.map(([v, band, text]) => `<option value="${v}"${String(v) === d.step ? ' selected' : ''}>${esc(v.toFixed(1) + ' ' + band + ': ' + text)}</option>`).join('');
-    box.innerHTML = `${mine.level != null ? `<p>Your level: <strong>${esc(lvlText(mine.level))}</strong>. You can change it until a score moves it.</p>` : '<p class="note">Pick where you start. Your level then moves with your scores.</p>'}
-      <form class="level-form" id="level-form">
-        <label for="level-step">Playtomic level (<a href="${PLAYTOMIC_CHART}" target="_blank" rel="noopener">Playtomic's own chart</a>)</label>
-        <select id="level-step" data-level-field="step"><option value="">Choose a level</option>${opts}</select>
-        <p class="level-step-text" id="level-step-text">${esc((LEVEL_STEPS.find(([v]) => String(v) === d.step) || [null, '', ''])[2])}</p>
-        <label for="level-exact">or your exact Playtomic level, if you have one</label>
-        <input id="level-exact" data-level-field="exact" inputmode="decimal" placeholder="for example 2.37" value="${esc(d.exact)}">
-        <button type="submit" class="btn primary"${busy ? ' disabled' : ''}>Save my level</button>
-      </form>`;
+    const mine = levelOf(me) || { level: START_LEVEL, matches: 0, reliability: 0 };
+    const level = mine.level == null ? START_LEVEL : mine.level;
+    const [, band, text] = stepFor(level);
+    $('level-body').innerHTML = `<p><strong>${esc(lvlText(level))}</strong> <small>${esc(band)}: ${esc(text)}</small></p>
+      <p class="note">Everyone starts at ${START_LEVEL.toFixed(1)}, the bottom of Playtomic's Intermediate band (<a href="${PLAYTOMIC_CHART}" target="_blank" rel="noopener">Playtomic's chart</a>). Your level moves with your scores${mine.matches ? `: ${esc(mine.matches)} so far, reliability ${esc(mine.reliability)}%` : ''}. Kevin can change it if it is wrong.</p>`;
   }
 
   // The league table: everyone with a level, highest first; who has none yet, below it.
+  // ── League boards (Kevin, 28 Nov 2026: "a bit more of a competitive social experience") ──
+  const STREAK_BADGE = 3;
+  const monthName = (m) => new Date(m + '-01T12:00:00Z').toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const pairNames = (ids) => ids.map(fullName).map(esc).join(' + ');
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const setsText = (sets) => sets.map(([x, y]) => `${x}-${y}`).join(' ');
+  const BOARDS = [
+    { key: 'climbers', title: 'Climbers', row: (r) => `${esc(fullName(r.id))} <small>+${esc(r.gain.toFixed(2))}</small>`, win: (r) => `Climber: ${esc(fullName(r.id))} (+${esc(r.gain.toFixed(2))})` },
+    { key: 'kings', title: 'Kings of the month', row: (r) => `${esc(fullName(r.id))} <small>${esc(plural(r.points, 'point', 'points'))} (${esc(plural(r.sessions, 'session', 'sessions'))})</small>`, win: (r) => `King: ${esc(fullName(r.id))} (${esc(plural(r.points, 'point', 'points'))})` },
+    { key: 'wins', title: 'Match wins', row: (r) => `${esc(fullName(r.id))} <small>${esc(r.won)} won, ${esc(r.lost)} lost</small>`, win: (r) => `Most wins: ${esc(fullName(r.id))} (${esc(r.won)})` },
+    { key: 'partners', title: 'Best partnership', row: (r) => `${pairNames(r.ids)} <small>${esc(plural(r.won, 'win', 'wins'))} from ${esc(r.played)}</small>`, win: (r) => `Partnership: ${pairNames(r.ids)}` },
+    { key: 'giants', title: 'Giant killer', row: (r) => `${pairNames(r.win)} beat ${pairNames(r.lose)} <small>${esc(setsText(r.sets))}, a ${esc(Math.round(r.chance * 100))}% chance, ${esc(dayLong(r.on))}</small>`, win: (r) => `Giant killers: ${pairNames(r.win)} (${esc(Math.round(r.chance * 100))}%)` },
+    { key: 'turnedUp', title: 'Turned up most', row: (r) => `${esc(fullName(r.id))} <small>${esc(plural(r.sessions, 'session', 'sessions'))}</small>`, win: (r) => `Turned up most: ${esc(fullName(r.id))}` },
+  ];
+  function renderBoards() {
+    for (const b of document.querySelectorAll('[data-board-month]')) b.setAttribute('aria-pressed', String(Number(b.dataset.boardMonth) === boardMonth));
+    if (!B) { $('boards').innerHTML = `<p class="note">${esc(boardsWhy || 'Loading the boards...')}</p>`; $('board-winners').hidden = true; return; }
+    const stale = boardsWhy ? `<p class="note">${esc(boardsWhy.replace("Couldn't load", "Couldn't refresh"))} These are from earlier.</p>` : '';
+    const [now, last] = B.months;
+    const lead = BOARDS.filter((d) => (last[d.key] || []).length).map((d) => d.win(last[d.key][0]));
+    $('board-winners').hidden = !lead.length;
+    $('board-winners').innerHTML = lead.length ? `<strong>${esc(monthName(last.month))} winners:</strong> ${lead.join(', ')}.` : '';
+    const m = boardMonth ? last : now;
+    $('boards').innerHTML = stale + `<p class="note">${esc(monthName(m.month))}${boardMonth ? '' : ', so far'}.</p>` + BOARDS.map((d) => `<div><h3>${esc(d.title)}</h3><ol>${(m[d.key] || []).length
+      ? m[d.key].map((r) => `<li>${d.row(r)}</li>`).join('') : '<li class="empty">Nobody yet.</li>'}</ol></div>`).join('');
+  }
+  async function loadBoards() {
+    try {
+      B = (await api('/api/boards')).data;
+      boardsWhy = '';
+    } catch (e) {
+      boardsWhy = "Couldn't load the boards: " + e.message;
+    }
+    if (S) renderBoards();
+  }
+
   function renderLeague() {
     const rows = ((S.levels && S.levels.players) || []).filter((x) => x.level != null && person(x.id)).sort((x, y) => y.level - x.level || fullName(x.id).localeCompare(fullName(y.id)));
-    $('league').innerHTML = rows.length ? rows.map((x) => `<li><span class="lvl">${esc(lvlText(x.level))}</span> ${esc(fullName(x.id))} ${x.last != null ? changeSpan(x.last) : ''}
+    $('league').innerHTML = rows.length ? rows.map((x) => `<li><span class="lvl">${esc(lvlText(x.level))}</span> ${esc(fullName(x.id))} ${x.last != null ? changeSpan(x.last) : ''}${x.streak >= STREAK_BADGE ? ` <span class="badge">${esc(x.streak)} in a row</span>` : ''}
       <small>${esc(x.matches)} score${x.matches === 1 ? '' : 's'}, reliability ${esc(x.reliability)}%</small></li>`).join('') : '<li class="note empty">Nobody has picked a level yet.</li>';
     const none = S.people.filter((p) => { const l = levelOf(p.id); return !l || l.level == null; }).map((p) => p.name);
     $('no-level').hidden = !none.length;
@@ -674,16 +726,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const ok = await postAndApply('/api/score', { key: f.key, entered_by: me, played_on: f.on, team_a: f.a, team_b: f.b, sets, rated: !f.friendly }, f.friendly ? 'Score saved.' : 'Score saved: levels updated.');
     if (ok) { scoreForm = null; keepFocus(renderScores); }
   }
-  async function saveLevel(ev) {
-    ev.preventDefault();
-    const d = levelDraft || { step: $('level-step').value, exact: $('level-exact').value };
-    // The box changed last wins: picking a step after an exact level was shown sends the step.
-    const order = d.last === 'step' ? [d.step, d.exact] : [d.exact, d.step];
-    const raw = order.map((x) => String(x || '').trim()).find(Boolean) || '';
-    if (!raw) { toast('Choose a level first.'); return; }
-    const ok = await postAndApply('/api/level', { person_id: me, level: raw }, 'Level saved.');
-    if (ok) levelDraft = null;
-  }
   function sendFeedback(scoreId) {
     const sc = ((S.levels && S.levels.scores) || []).find((x) => x.id === scoreId);
     if (!sc) return;
@@ -699,14 +741,14 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const md = (S.matchday || {})[slot];
     // Who may run it, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
     const players = b.paid && b.paid.players.length ? b.paid.players
-      : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id ? [b.person_id] : [])];
+      : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])];
     const canRun = isAdmin() || players.includes(me);
     if (!md) {
       if (!canRun) return '';
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>
         <div class="md-btns"><button type="button" class="btn small primary" data-md-start="${esc(slot)}" data-md-mode="fair"${busy ? ' disabled' : ''}>Start match day</button></div></div>`;
     }
-    const started = md.groups.some((g) => g.kind === 'kc' && g.games > 0);
+    const started = md.groups.some((g) => g.kind === 'kc' && (g.games > 0 || g.tallied));
     const courts = md.groups.map((g) => (g.kind === 'match' ? matchCourt(slot, g, canRun) : kcCourt(slot, g, canRun))).join('');
     let tools = '';
     if (canRun && !started) {
@@ -733,23 +775,40 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // The "who lost the last point" step belongs to the game it was opened on: once the court moves on
     // (this phone's game went in, or another phone's), it is gone.
     const pick = mdPick && mdPick.slot === slot && mdPick.group === g.no && mdPick.version === g.version ? mdPick : null;
+    // Points typed in at the end (Kevin, 28 Nov 2026: no phones on court), on a court with no game tapped.
+    // What was typed belongs to the line-up it was typed for: kept while the same players are on the
+    // court (another phone's change that leaves them as they are), gone when the line-up changes.
+    const tk = slot + '|' + g.no;
+    const typing = mdTally.get(tk);
+    const draft = canRun && !g.games && !g.tallied && typing && typing.players === lineUp(g.players) ? typing : null;
     let btns = '';
-    if (canRun && pick) {
-      const losers = pick.winner === 'kings' ? g.challengers : g.kings;
-      btns = `<p>Who lost the last point?</p><div class="md-btns">${losers.map((id) => `<button type="button" class="btn small primary" data-md-lost="${esc(slot + '|' + g.no + '|' + id)}"${busy ? ' disabled' : ''}>${esc(fullName(id))}</button>`).join('')}
+    const choose = (q, list, attr) => `<p>${q}</p><div class="md-btns">${list.map((id) => `<button type="button" class="btn small primary" data-${attr}="${esc(slot + '|' + g.no + '|' + id)}"${busy ? ' disabled' : ''}>${esc(fullName(id))}</button>`).join('')}
         <button type="button" class="btn small" data-md-cancel="1">Cancel</button></div>`;
-    } else if (canRun) {
+    if (draft) {
+      btns = `<p>Type the points each player won as king.</p><div class="md-points">${g.players.map((id) => `<label for="mdp-${esc(tk + '|' + id)}">${esc(fullName(id))}</label>
+          <input id="mdp-${esc(tk + '|' + id)}" data-md-tally-pt="${esc(tk + '|' + id)}" inputmode="numeric" maxlength="2" autocomplete="off" value="${esc(draft.points[id] ?? '')}">`).join('')}</div>
+        <p class="note">Levels move 0.05 for each point above or below the group's average, 0.4 at most.</p>
+        <div class="md-btns"><button type="button" class="btn small primary" data-md-tally-save="${esc(tk)}"${busy ? ' disabled' : ''}>Save points</button>
+        <button type="button" class="btn small" data-md-tally-cancel="${esc(tk)}">Cancel</button></div>`;
+    } else if (g.tallied) {
+      btns = canRun ? `<div class="md-btns"><button type="button" class="btn small" data-md-undo="${esc(tk)}"${busy ? ' disabled' : ''}>Undo the points</button></div>` : '';
+    } else if (canRun && pick && pick.stage === 'stay') btns = choose('Three in a row: which king played better? They stay on as a challenger.', g.kings, 'md-stay');
+    else if (canRun && pick && pick.stage === 'cross') btns = choose('Which challenger played better? They move across to be king.', g.challengers, 'md-cross');
+    else if (canRun && pick) btns = choose('Who lost the last point?', pick.winner === 'kings' ? g.challengers : g.kings, 'md-lost');
+    else if (canRun) {
       btns = `<div class="md-btns"><button type="button" class="btn small primary" data-md-win="${esc(slot + '|' + g.no + '|kings')}"${busy ? ' disabled' : ''}>Kings won</button>
         <button type="button" class="btn small primary" data-md-win="${esc(slot + '|' + g.no + '|challengers')}"${busy ? ' disabled' : ''}>Challengers won</button>
         ${g.canUndo ? `<button type="button" class="btn small" data-md-undo="${esc(slot + '|' + g.no)}"${busy ? ' disabled' : ''}>Undo last game</button>` : ''}</div>`;
+      if (!g.games) btns += `<div class="md-btns"><button type="button" class="btn small" data-md-tally-open="${esc(tk)}"${busy ? ' disabled' : ''}>No phone on court? Type the points at the end</button></div>`;
     }
     return `<div class="md-court"><h4>Court ${esc(g.no)}: Kings and challengers</h4>
       <p><strong>Kings:</strong> ${pairText(g.kings)}${g.streak ? ` <small>(${esc(g.streak)} in a row)</small>` : ''}</p>
       <p><strong>Challengers:</strong> ${pairText(g.challengers)}</p>
       ${g.queue.length ? `<p><strong>Next:</strong> ${g.queue.map(fullName).map(esc).join(', ')}</p>` : ''}
       ${btns}
-      <p class="md-tally">Points (a point for every win as king): ${tally || 'none yet'}. ${esc(g.games)} game${g.games === 1 ? '' : 's'} played.</p></div>`;
+      <p class="md-tally">${g.tallied ? `Points typed in at the end: ${tally}.` : `Points (a point for every win as king): ${tally || 'none yet'}. ${esc(g.games)} game${g.games === 1 ? '' : 's'} played.`}</p></div>`;
   }
+  const lineUp = (ids) => [...ids].sort((x, y) => x - y).join(',');   // who is on a court, whatever order a swap left them in
   const mdGroup = (slot, no) => (((S.matchday || {})[slot] || {}).groups || []).find((g) => g.no === no);
   function mdSend(body, done) {
     return postAndApply('/api/matchday', { person_id: me, ...body }, done).then((ok) => {
@@ -767,6 +826,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     renderToggles();
     renderLevel();
     renderLeague();
+    renderBoards();
     renderScores();
     renderPeople();
     renderEarlier();
@@ -903,7 +963,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   // "✓ Booked by Kevin: Cambridge 19:30, 90 min", with Undo; and the second court when 8 or more can play.
   function bookedLine(slot, b) {
-    const who = (person(b.person_id) || {}).name || 'someone';
+    const who = (anyone(b.person_id) || {}).name || 'someone';
     const where = (S.venueInfo[b.venue] || {}).short || b.venue || '?';
     const when = [b.start, b.minutes ? b.minutes + ' min' : ''].filter(Boolean).join(', ');
     const courts = b.courts > 1 ? ', ' + b.courts + ' courts' : '';
@@ -929,7 +989,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const STEP_WORD = { splitwise: { null: 'waiting', claimed: 'adding now', done: 'added', failed: "couldn't add" }, texts: { null: 'waiting', claimed: 'sending now', done: 'sent', failed: "couldn't send" } };
   function paidLine(slot, b) {
     const pd = b.paid;
-    const names = pd.players.map((id) => (person(id) || {}).name).filter(Boolean);
+    const names = pd.players.map((id) => (anyone(id) || {}).name).filter(Boolean);   // a removed player still pays their share
     const each = names.length ? ', ' + money(Math.round(pd.price / names.length)) + ' each' : '';
     const step = (k, label) => {
       const st = pd[k].state;
@@ -948,7 +1008,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   }
   function paidFormHtml(slot, b) {
     const f = paidForm;
-    const picks = S.people.map((p) => `<button type="button" class="pick" data-paid-player="${esc(p.id)}" aria-pressed="${f.players.has(p.id)}">${esc(p.name)}</button>`).join('');
+    // Everyone on the list, and anyone removed since who is already on this paid booking, so they can be kept or taken off.
+    const onIt = (S.booked[slot] && S.booked[slot].paid ? S.booked[slot].paid.players : []).filter((id) => !person(id)).map(anyone).filter(Boolean);
+    const picks = [...S.people, ...onIt].map((p) => `<button type="button" class="pick" data-paid-player="${esc(p.id)}" aria-pressed="${f.players.has(p.id)}">${esc(p.name)}</button>`).join('');
     return `<form class="book-form" data-paid-form="${esc(slot)}" aria-label="Price and players">
         <label>Total paid (£) <input name="price" type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="${esc(f.price)}" data-paid-price="1"></label>
         <div class="picks" role="group" aria-label="Who is playing">${picks}</div>
@@ -965,7 +1027,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   // to that venue, and whoever booked it.
   function defaultPlayers(slot, venue, bookerId) {
     const players = new Set((S.votes[slot] || []).filter((id) => { const p = person(id); return p && p.venues.includes(venue); }));
-    if (bookerId) players.add(bookerId);
+    if (bookerId && person(bookerId)) players.add(bookerId);     // a removed booker is not on it, as the Worker has it
     return players;
   }
   function paidDraft(slot) {
@@ -1005,7 +1067,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <td><button type="button" class="btn small" data-rename="${esc(p.id)}"${busy ? ' disabled' : ''}>Save</button></td>
       </tr><tr class="setup"><td colspan="4"><span class="setup-status">${setupLine(setup && setup.people ? setup.people[p.id] : null)}</span>
         <br><label>Level <input class="lvl-in" inputmode="decimal" data-level-id="${esc(p.id)}" value="${esc(levelDrafts.has(p.id) ? levelDrafts.get(p.id) : (levelOf(p.id) && levelOf(p.id).level != null ? levelOf(p.id).level : ''))}" aria-label="Level for ${esc(p.nick || p.name)}"></label>
-        <button type="button" class="btn small" data-set-level="${esc(p.id)}"${busy ? ' disabled' : ''}>Set</button></td></tr>`).join('');
+        <button type="button" class="btn small" data-set-level="${esc(p.id)}"${busy ? ' disabled' : ''}>Set</button>
+        <button type="button" class="link danger" data-remove="${esc(p.id)}"${busy ? ' disabled' : ''}>Remove</button></td></tr>`).join('');
+    const gone = Array.isArray(S.gone) ? S.gone : [];
+    $('removed-line').hidden = !gone.length;
+    $('removed-line').innerHTML = gone.length ? 'Removed: ' + gone.map((p) => `${esc(p.name)} <button type="button" class="link" data-restore="${esc(p.id)}"${busy ? ' disabled' : ''}>Put back</button>`).join(', ') : '';
   }
   // One player's line from the robot's setup check: what a booking would still be missing, in its words.
   function setupLine(s) {
@@ -1049,6 +1115,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <label>Where <select name="venue" data-book-field="venue">${venues}</select></label>
         <label>From <select name="start" data-book-field="start">${starts}</select></label>
         <label>For <select name="minutes" data-book-field="minutes">${lens}</select></label>
+        <label>Courts <select name="courts" data-book-field="courts">${[1, 2].map((n) => `<option value="${n}"${n === (f.courts || 1) ? ' selected' : ''}>${n}${n === 2 && i >= 0 && ((h.courtsBy || [])[i] || 0) >= 2 ? ' (2 free)' : ''}</option>`).join('')}</select></label>
         ${paid}
         <button type="submit" class="btn small primary"${busy ? ' disabled' : ''}>Save</button>
         <button type="button" class="btn small" data-book-cancel="${esc(slot)}">Cancel</button>
@@ -1060,7 +1127,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const h = freeHour(venue, d, hh);
     if (!start) start = h ? h.starts[0] : hh + ':00';
     if (!minutes) { const i = h ? h.starts.indexOf(start) : -1; minutes = i >= 0 ? h.mins[i] : 60; }
-    bookForm = { slot, venue, start, minutes: Number(minutes) };
+    bookForm = { slot, venue, start, minutes: Number(minutes), courts: 1 };
     if (isAdmin()) Object.assign(bookForm, { price: '', players: defaultPlayers(slot, venue, me), picked: false });
     gotoSlot(slot);                            // draws the picker in its row and scrolls the row into view
     const sel = document.querySelector('[data-book-form="' + CSS.escape(slot) + '"] select');
@@ -1126,7 +1193,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   function setBusy(on) {
     busy = on;
-    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,#level-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-md-start],[data-md-win],[data-md-lost],[data-md-undo],[data-md-swap],[data-md-score]')) b.disabled = on;
+    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-remove],[data-restore],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
   }
 
   // A tap decides from what is SHOWN. Untick a shown tick: cancel its pending add if that hour is
@@ -1236,7 +1303,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     render();
   }
   // Someone else on this phone never sees, or saves, the last person's score, level or feedback.
-  function clearLevelDrafts() { scoreForm = null; levelDraft = null; fbDraft.clear(); }
+  function clearLevelDrafts() { scoreForm = null; fbDraft.clear(); }
 
   async function addName(ev) {
     ev.preventDefault();
@@ -1262,6 +1329,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const r = await api(path, body);
       if (r.data && r.data.days) applyNewest(r); else await load();
       if (done) toast(done);
+      // A result moves the boards: read them again (they are not part of the state the page polls).
+      if (['/api/score', '/api/feedback', '/api/matchday', '/api/booked'].includes(path) || (path === '/api/admin' && ['score-delete', 'paid'].includes(body.action))) loadBoards();
       return true;
     } catch (e) {
       toast(e.message);
@@ -1314,6 +1383,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const t = ev.target.closest('button');
     if (!t || t.disabled) return;
     if (t.dataset.person) pickPerson(Number(t.dataset.person));
+    else if (t.dataset.boardMonth) { boardMonth = Number(t.dataset.boardMonth) ? 1 : 0; renderBoards(); }
     else if (t.dataset.slot) toggle(t.dataset.slot);
     else if (t.dataset.day) { day = t.dataset.day; bookForm = null; keepFocus(() => { renderDays(); renderGrid(); }); }
     else if (t.dataset.venue) toggleVenue(t.dataset.venue);
@@ -1334,7 +1404,21 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       keepFocus(renderGrid);
     }
     else if (t.dataset.mdStart) mdSend({ slot: t.dataset.mdStart, action: 'start', mode: t.dataset.mdMode }, t.dataset.mdMode === 'shuffle' ? 'Teams shuffled.' : 'Match day is ready.');
-    else if (t.dataset.mdWin) { const [d, hh, no, winner] = t.dataset.mdWin.split('|'); const g = mdGroup(d + '|' + hh, Number(no)); mdPick = { slot: d + '|' + hh, group: Number(no), winner, version: g ? g.version : -1 }; keepFocus(renderGrid); }
+    else if (t.dataset.mdWin) {
+      const [d, hh, no, winner] = t.dataset.mdWin.split('|');
+      const slot = d + '|' + hh;
+      const g = mdGroup(slot, Number(no));
+      // The kings' third win in a row (Kevin, 28 Nov 2026): both come off and the next two are kings, so
+      // nobody is asked who lost the point; with only one waiting, who played better decides who stays.
+      if (g && winner === 'kings' && g.streak === 2 && g.queue.length >= 2) mdSend({ slot, action: 'kc-game', group: g.no, version: g.version, winner: 'kings' }, 'Three in a row: new kings.');
+      else { mdPick = { slot, group: Number(no), winner, version: g ? g.version : -1, stage: g && winner === 'kings' && g.streak === 2 ? 'stay' : 'lost' }; keepFocus(renderGrid); }
+    }
+    else if (t.dataset.mdStay) { const id = Number(t.dataset.mdStay.split('|')[3]); if (mdPick) { mdPick = { ...mdPick, stayKing: id, stage: 'cross' }; keepFocus(renderGrid); } }
+    else if (t.dataset.mdCross) {
+      const [d, hh, no, id] = t.dataset.mdCross.split('|');
+      const g = mdGroup(d + '|' + hh, Number(no));
+      if (g && mdPick) mdSend({ slot: d + '|' + hh, action: 'kc-game', group: g.no, version: g.version, winner: 'kings', stay_king: mdPick.stayKing, cross: Number(id) }, 'Three in a row: new kings.');
+    }
     else if (t.dataset.mdCancel) { mdPick = null; keepFocus(renderGrid); }
     else if (t.dataset.mdLost) {
       const [d, hh, no, id] = t.dataset.mdLost.split('|');
@@ -1345,7 +1429,29 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     else if (t.dataset.mdUndo) {
       const [d, hh, no] = t.dataset.mdUndo.split('|');
       const g = mdGroup(d + '|' + hh, Number(no));
-      if (g) mdSend({ slot: d + '|' + hh, action: 'kc-undo', group: g.no, version: g.version }, 'Last game undone.');
+      if (g) mdSend({ slot: d + '|' + hh, action: 'kc-undo', group: g.no, version: g.version }, g.tallied ? 'Points taken back.' : 'Last game undone.');
+    }
+    else if (t.dataset.mdTallyOpen) {
+      const [d, hh, no] = t.dataset.mdTallyOpen.split('|');
+      const g = mdGroup(d + '|' + hh, Number(no));
+      if (g) {
+        const was = mdTally.get(t.dataset.mdTallyOpen);
+        mdPick = null;
+        mdTally.set(t.dataset.mdTallyOpen, { players: lineUp(g.players), points: was && was.players === lineUp(g.players) ? was.points : {} });
+        keepFocus(renderGrid);
+      }
+    }
+    else if (t.dataset.mdTallyCancel) { mdTally.delete(t.dataset.mdTallyCancel); keepFocus(renderGrid); }
+    else if (t.dataset.mdTallySave) {
+      const tk = t.dataset.mdTallySave;
+      const [d, hh, no] = tk.split('|');
+      const g = mdGroup(d + '|' + hh, Number(no));
+      const draft = mdTally.get(tk);
+      if (g && draft) {
+        const typed = g.players.map((id) => [id, String(draft.points[id] ?? '').trim()]);
+        if (typed.some(([, v]) => !/^\d{1,2}$/.test(v))) toast('Type a number for everyone: 0 if they won nothing as king.');
+        else mdSend({ slot: d + '|' + hh, action: 'kc-tally', group: g.no, version: g.version, points: Object.fromEntries(typed.map(([id, v]) => [id, Number(v)])) }, 'Points in. Levels updated.').then((ok) => { if (ok) { mdTally.delete(tk); keepFocus(renderGrid); } });
+      }
     }
     else if (t.dataset.mdSwap) {
       const slot = t.dataset.mdSwap;
@@ -1372,6 +1478,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const input = document.querySelector('[data-level-id="' + CSS.escape(t.dataset.setLevel) + '"]');
       postAndApply('/api/admin', { action: 'level', id, level: input ? input.value.trim() : '' }, 'Level set.').then((ok) => { if (ok) { levelDrafts.delete(id); renderPeople(); } });
     }
+    else if (t.dataset.remove) {
+      const p = person(Number(t.dataset.remove));
+      if (p && window.confirm('Remove ' + p.name + ' from the app? Their ticks stop counting and they drop off every list. Their scores, level and Splitwise history stay. Put back (under People) or typing their name brings them back. WhatsApp and Splitwise are not changed.')) postAndApply('/api/admin', { action: 'remove', id: p.id }, p.name + ' removed.');
+    }
+    else if (t.dataset.restore) { const p = anyone(Number(t.dataset.restore)); postAndApply('/api/admin', { action: 'restore', id: Number(t.dataset.restore) }, (p ? p.name : 'They') + ' is back on the list.'); }
     else if (t.dataset.retry) { const [d, hh, step] = t.dataset.retry.split('|'); postAndApply('/api/admin', { action: 'retry', slot: d + '|' + hh, step }, 'The robot will try again within 15 minutes.'); }
     else if (t.dataset.rename) {
       const input = document.querySelector('[data-real-name="' + CSS.escape(t.dataset.rename) + '"]');
@@ -1387,7 +1498,6 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   $('add-form').addEventListener('submit', addName);
   document.addEventListener('submit', (ev) => {
     if (ev.target.id === 'score-form') saveScore(ev);
-    else if (ev.target.id === 'level-form') saveLevel(ev);
   });
   // The Booked picker: Save sends the booking with its details; a change of venue or start redraws the "(free)" hints.
   document.addEventListener('submit', (ev) => {
@@ -1395,7 +1505,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!form) return;
     ev.preventDefault();
     const fd = new FormData(form);
-    const body = { slot: form.dataset.bookForm, person_id: me, venue: String(fd.get('venue')), start: String(fd.get('start')), minutes: Number(fd.get('minutes')), booked: true };
+    const body = { slot: form.dataset.bookForm, person_id: me, venue: String(fd.get('venue')), start: String(fd.get('start')), minutes: Number(fd.get('minutes')), courts: Number(fd.get('courts')) === 2 ? 2 : 1, booked: true };
     let done = 'Marked as booked. Thanks.';
     if (bookForm && bookForm.players) {
       const price = Number(fd.get('price'));
@@ -1424,9 +1534,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   function keepDraft(el) {
     const ds = el.dataset || {};
     if (ds.levelId) levelDrafts.set(Number(ds.levelId), el.value);
-    if (ds.levelField) { levelDraft = levelDraft || { step: $('level-step').value, exact: $('level-exact').value }; levelDraft[ds.levelField] = el.value; levelDraft.last = ds.levelField; }
-    if (ds.levelField === 'step' && $('level-step-text')) $('level-step-text').textContent = (LEVEL_STEPS.find(([v]) => String(v) === el.value) || [null, '', ''])[2];
     if (ds.fb) fbDraft.set(ds.fb, el.value);
+    if (ds.mdTallyPt) { const parts = ds.mdTallyPt.split('|'); const draft = mdTally.get(parts.slice(0, 3).join('|')); if (draft) draft.points[Number(parts[3])] = el.value; }
     if (ds.mdSwapA || ds.mdSwapB) { const slot = ds.mdSwapA || ds.mdSwapB; const d = mdSwap.get(slot) || {}; d[ds.mdSwapA ? 'a' : 'b'] = el.value ? Number(el.value) : null; mdSwap.set(slot, d); }
     if (ds.sf && scoreForm) {
       const k = ds.sf;
@@ -1462,7 +1571,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const r = await api('/api/person', { name });
       input.value = '';
       await load();
-      toast(known.has(r.data.id) ? (r.data.realName || r.data.name) + ' is already on the list.' : name + ' added.');
+      toast(r.data.back ? (r.data.realName || r.data.name) + ' is back on the list.' : known.has(r.data.id) ? (r.data.realName || r.data.name) + ' is already on the list.' : name + ' added.');
     } catch (e) {
       toast(e.message);
     } finally {
@@ -1472,15 +1581,16 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   document.addEventListener('change', (ev) => {
     const f = ev.target.closest('[data-book-field]');
     if (!f || !bookForm) return;
-    bookForm[f.dataset.bookField] = f.dataset.bookField === 'minutes' ? Number(f.value) : f.value;
+    bookForm[f.dataset.bookField] = ['minutes', 'courts'].includes(f.dataset.bookField) ? Number(f.value) : f.value;
     // Another venue means other people can get there: the ticks follow, until Kevin has ticked by hand.
     if (f.dataset.bookField === 'venue' && bookForm.players && !bookForm.picked) bookForm.players = defaultPlayers(bookForm.slot, bookForm.venue, me);
-    if (f.dataset.bookField !== 'minutes') keepFocus(renderGrid);
+    if (!['minutes', 'courts'].includes(f.dataset.bookField)) keepFocus(renderGrid);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { sendNow(); return; }
     if (!S) return;
     if (hasPending()) { saveTry = 0; save(); } else if (!saving()) load();
+    loadBoards();                                // a page kept open (overnight, into a new month) shows today's boards
   });
   window.addEventListener('pagehide', sendNow);
 
@@ -1489,6 +1599,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   if (/[#&](k|admin)=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
   if (adminMatch) toast('This phone can now edit people and bookings.');
   load();
+  loadBoards();
 })();
 </script>
 </body>

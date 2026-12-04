@@ -628,7 +628,7 @@ html.home-embed .main{max-width:none;margin:0;padding:0}
 <!-- Shared accuracy scoring (per agent PER TASK TYPE) — same maths as the
      Leadership Dashboard card. Pure IIFE, safe to load here. -->
 <script src="../../js/agent-accuracy.js?v=9"></script>
-<script src="../../js/automations-data.js?v=28"></script>
+<script src="../../js/automations-data.js?v=30"></script>
 <script src="../../js/mcp-tools-data.js?v=1"></script>
 <script src="../../js/sync-bar.js?v=6"></script>
 <!-- A tab older than the live page reloads instead of saving a decision (7 Oct 2026). -->
@@ -2739,7 +2739,7 @@ function apvAskLine(t){
         if(m && m[1].trim()){ line = m[1].trim().slice(0,400); }
         else if(signIn) line = `Waiting on a sign-in: ${signIn.site}. Not a decision.`;
         else if(/^\s*CLOSE PROPOSAL:/i.test(work)) line = `Close this task. ${work.replace(/^\s*CLOSE PROPOSAL:\s*/i,'').split('\n')[0].slice(0,160)}`;
-        else if(work) line = `${t.taskType ? t.taskType + ': ' : ''}${work.split('\n').map(l=>l.trim()).filter(l=>l && !/^(TO|FROM|CC|SUBJECT|CHECKED|TEXT TO|TEXT):/i.test(l) && !/(:rotating_light:|\u{1F6A8})/u.test(l) && !/^\W*tier 1\b/i.test(l))[0]||t.name}`.slice(0,220);
+        else if(work) line = `${t.taskType ? t.taskType + ': ' : ''}${work.split('\n').map(l=>l.trim()).filter(l=>l && !/^(TO|FROM|CC|SUBJECT|CHECKED|TEXT TO|TEXT|FOLLOW-UP TO):/i.test(l) && !/(:rotating_light:|\u{1F6A8})/u.test(l) && !/^\W*tier 1\b/i.test(l))[0]||t.name}`.slice(0,220);
         else line = t.name;
     }
     return { askLine: line, isAction: isAction || (!summary && /carrying this out will involve/i.test(work)), summary, signIn, work };
@@ -2750,8 +2750,9 @@ function apvAskLine(t){
 // stamp says which districts, within what the contractor stated, with source.
 function apvCoverage(notes){
     let m, last = null;
-    const re = /agent-dispatch\] COVERAGE CHECKED:\s*([^\n]+)/g;
-    while((m = re.exec(String(notes||'')))) last = m;
+    // Only at a line start, where code writes it: a copy typed mid-sentence in an agent's words is not the stamp (2 Dec 2026).
+    const re = /^\[[^\]\n]* — agent-dispatch\] COVERAGE CHECKED:[ \t]*([^\n]+)/gm;
+    while((m = re.exec(String(notes||'').replace(/\r\n?/g,'\n')))) last = m;
     if(!last) return null;
     const full = last[1].trim();
     const districts = (full.split(' within ')[0].match(/\b[A-Z]{1,2}\d{1,2}[A-Z]?\b/g) || []);
@@ -2802,11 +2803,60 @@ function apvThenStep(output){
     return { kind, text: `${what}. This comes back to you as its own card once you approve: you do it there and add the proof.` };
 }
 
+// A DECLARED FOLLOW-UP (1 Dec 2026). A second email to the same people on one task is sent only when the
+// card carries "FOLLOW-UP TO: <time>" above the `---`, naming the newest earlier send (UTC, as the send
+// ledger stamps it; scripts/send-email.py second_send_problem). Kevin approves it knowing the first one
+// went, so the card says so first, in plain words and UK time, never as the raw machine line.
+const APV_FOLLOW_UP_RE = /^[ \t]*FOLLOW-UP TO[ \t]*:[ \t]*(.*?)[ \t]*$/im;
+function apvFollowUp(output){
+    const text = String(output||'').replace(/\r\n?/g,'\n');
+    const sep = text.search(/^---[ \t]*$/m);
+    const head = sep === -1 ? '' : text.slice(0, sep);
+    const m = APV_FOLLOW_UP_RE.exec(head);
+    if(!m) return null;
+    const raw = m[1];
+    const iso = raw.replace(/ UTC$/i, 'Z').replace(' ', 'T');
+    const when = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(iso) ? new Date(/(Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z') : null;
+    if(!when || isNaN(when)){
+        return { ok:false, text:`The agent says this follows an earlier email on this job, but the time it gave ("${raw}") cannot be read, so it will not send. Request changes.` };
+    }
+    const day = when.toLocaleDateString('en-GB', { timeZone:'Europe/London', day:'numeric', month:'short' });
+    const time = when.toLocaleTimeString('en-GB', { timeZone:'Europe/London', hour:'2-digit', minute:'2-digit', hour12:false });
+    return { ok:true, text:`An earlier email on this job already went to these people on ${day} at ${time} (UK time). This is a further email to them. Approve only if they should get a second one.` };
+}
+
+// WHAT CHANGED SINCE HE APPROVED (1 Dec 2026). Kevin: "If anything differs, you get a card that says what
+// changed at the top." When an agent resubmits work he approved and the card differs, the dispatcher (never the
+// agent) stamps one Notes line for that round, built from the comparison alone (scripts/agent-dispatch.py
+// approval_stands / stands_banner). Only the line under the newest SUBMITTED stamp counts. A line that cannot
+// be read is shown as a warning, never dropped.
+const APV_CHANGED_PARTS = /^(?:(?:who it goes to|the amount|the card type) \([^()]*, now [^()]*\)|the words|the document \(code cannot check it is the one you approved\)|nothing \(back because it could not be carried out: [^()]*\))$/;
+function apvChangedSince(notes){
+    const text = String(notes||'').replace(/\r\n?/g,'\n');
+    const subRe = /^\[[^\]\n]* — agent-dispatch\] SUBMITTED \(round (\d+)\)/gm;
+    let m, last = null;
+    while((m = subRe.exec(text))) last = m;
+    if(!last) return null;
+    const after = text.slice(last.index + last[0].length);
+    const line = /^\[[^\]\n]* — agent-dispatch\] CHANGED SINCE APPROVED\b(.*)$/m.exec(after);
+    if(!line) return null;
+    const warn = { ok:false, text:'Code says this card changed since you approved it, but the line that says what changed cannot be read. Read the whole card before you approve.' };
+    const head = /^ \(round (\d+)\): (.*)$/.exec(line[1]);
+    if(!head || head[1] !== last[1]) return warn;
+    const body = /^Changed since you approved on (\d{1,2} [A-Z][a-z]{2} \d{4}): (.+)\.$/.exec(head[2].trim());
+    if(!body) return warn;
+    const parts = body[2].split('; ');
+    if(!parts.length || !parts.every(p => APV_CHANGED_PARTS.test(p))) return warn;
+    return { ok:true, text: head[2].trim() };
+}
+
 function apvCardHtml(t){
     const ys = apvYourStep(t);
     if(ys) return apvStepCardHtml(t, ys);
     const plain = apvPlain(t);
     const then = apvThenStep(t.agentOutput);
+    const followUp = apvFollowUp(t.agentOutput);
+    const changed = apvChangedSince(t.notes);
     const askBits = apvAskLine(t);
     const isAction = askBits.isAction;
     const summary = askBits.summary;
@@ -2826,6 +2876,8 @@ function apvCardHtml(t){
     const kindText = t.taskType ? esc(t.taskType) : '<span style="color:var(--danger)">not set</span>';
     return `<div class="apv-card${_apvSelected.has(t.id)?' apv-selected':''}" data-apv-card="${t.id}">
         <div class="apv-plain" data-apv-plain="${plain.written?'written':'fallback'}">
+            ${changed ? `<span class="apv-plain-label apv-plain-then">Changed</span><span class="apv-plain-text" data-apv-changed="${changed.ok?'ok':'unreadable'}"${changed.ok?'':' style="color:var(--danger)"'}>${esc(changed.text)}</span>` : ''}
+            ${followUp ? `<span class="apv-plain-label apv-plain-then">Follow-up</span><span class="apv-plain-text" data-apv-follow-up="${followUp.ok?'ok':'unreadable'}">${esc(followUp.text)}</span>` : ''}
             <span class="apv-plain-label">The task</span><span class="apv-plain-text" data-apv-plain-task>${esc(plain.task)}</span>
             ${plain.approve ? `<span class="apv-plain-label">If you approve</span><span class="apv-plain-text" data-apv-plain-approve>${esc(plain.approve)}</span>` : ''}
             ${then ? `<span class="apv-plain-label apv-plain-then">Then your step</span><span class="apv-plain-text" data-apv-then-step="${esc(then.kind)}">${esc(then.text)}</span>` : ''}
@@ -2938,6 +2990,11 @@ const APV_ROBOT_STEP_RE = /^ROBOT (SIGN-IN|SITE): ([a-z0-9-]+(?:\.[a-z0-9-]+)+)(
 // The sentence agent-dispatch.py writes only when the Your turn plan passes the window's own check
 // (YOUR_TURN_SENTENCE there): until the sweep has looked at a card, it is what says the button is ready.
 const APV_TURN_READY_RE = /Press Your turn on the AI Agents page, on your Mac/;
+// A key paste step (22 Nov 2026). Kevin held the eBay Cert ID and his card told him to "open the
+// Robot sign-in app" with no way in. The app already opens one key's paste box from a link
+// (robot-signin.applescript's `on open location` -> runReplaceKey), and nothing linked to it. The
+// name pattern is the app's own (its grep on the register name), so no other text reaches the link.
+const APV_KEY_STEP_RE = /\bPASTE KEY: ([A-Za-z0-9_.:-]+)\./;
 function apvYourStep(t){
     if(!t) return null;
     const s = String(t.agentOutput||'').replace(/^\s+/, '');
@@ -2981,6 +3038,17 @@ function apvStepTurnHtml(taskId){
         ? `<a class="btn btn-success btn-sm" href="robotsignin://turn/${esc(taskId)}" data-apv-step-turn="${esc(taskId)}" title="Opens the robot's window on your Mac, filled in up to your step">Your turn</a>`
         : `<span class="rs-mac">Your turn opens on your Mac</span>`;
 }
+// The one button on a key paste card: it opens that key's paste box on the Mac mini, already set
+// to the right key. The robot never copies, holds or sees the value; the paste stays Kevin's.
+function apvStepKeyHtml(ys){
+    if(!ys || ys.robot) return '';
+    const m = APV_KEY_STEP_RE.exec(ys.step);
+    if(!m) return '';
+    const name = m[1];
+    return SIGNIN_ON_MAC
+        ? `<a class="btn btn-success btn-sm" href="robotsignin://key/${esc(name)}" data-apv-step-key="${esc(name)}" title="Opens the paste box for this key on the Mac mini. Paste, then press Replace.">Open the paste box</a>`
+        : `<span class="rs-mac">The paste box opens on your Mac</span>`;
+}
 // The one button on a robot's sign-in card: the same links the Robot sign-in app always took.
 function apvRobotStepButton(r){
     if(!SIGNIN_ON_MAC) return `<span class="rs-mac">${r.kind === 'SITE' ? 'Add it' : 'Sign in'} on your Mac</span>`;
@@ -3006,7 +3074,7 @@ function apvStepCardHtml(t, ys){
                 ? (ys.robot.kind === 'SITE' ? 'A robot needs a site added to its list. Nothing else is asked of you.' : 'A robot needs you to sign it in. Nothing else is asked of you.')
                 : 'Your step. You approved this already: only you can do this part.'}</div>
             <div class="apv-step-text" data-apv-step-text>${esc(ys.step)}</div>
-            ${ys.robot ? `<div data-apv-robot-step>${apvRobotStepButton(ys.robot)}</div>` : `<div data-apv-turn-slot="${t.id}">${apvStepTurnHtml(t.id)}</div>`}
+            ${ys.robot ? `<div data-apv-robot-step>${apvRobotStepButton(ys.robot)}</div>` : `<div data-apv-turn-slot="${t.id}">${apvStepTurnHtml(t.id)}</div><div data-apv-key-slot>${apvStepKeyHtml(ys)}</div>`}
         </div>
         <div class="apv-meta">
             <span class="apv-chip">${esc(agent)}</span>
@@ -7889,6 +7957,8 @@ const SIGNIN_STATE = {
     // a sign-in cannot fix that, so the line carries no button.
     'bot-check':     { order: 1, label: 'Bot check',       style: ['var(--warning-bg)', 'var(--warning)'] },
     'unchecked':     { order: 1, label: 'Not checked yet', style: ['var(--warning-bg)', 'var(--warning)'] },
+    // Reads signed in, but so does a browser that never signed in anywhere (1 Dec 2026): not proof.
+    'unproven':      { order: 1, label: 'Cannot tell',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
     'you-signed-in': { order: 2, label: 'You signed in',   style: ['var(--info-bg)', 'var(--info)'] },
     'signed-in':     { order: 3, label: 'Signed in',       style: ['var(--success-bg)', 'var(--success)'] },
     'on-demand':     { order: 4, label: 'When needed',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
@@ -7920,11 +7990,13 @@ function signinLineHtml(ln){
     // "did not stay signed in" is signin_hold.py's WHY: the daily check stopped asking for this site.
     const when = ln.state === 'on-demand' ? (ln.how === 'did not stay signed in'
             ? 'Keeps signing out after you sign in: sign in when a task asks for it'
+            : ln.how === 'nothing needs it' ? 'Signed out, and nothing needs it now: sign in when a task asks for it'
             : 'Short login: sign in when a task asks for it')
         : ln.state === 'you-signed-in' ? `You signed in ${estateAgo(ln.at)}. The robot confirms it at its next check.`
         : ln.state === 'bot-check' ? `Stops the robot with a "verify you are human" check (seen ${estateAgo(ln.at)}). Signing in will not help.`
+        : ln.state === 'unproven' ? `The page looks the same signed in or out, so this check cannot tell (seen ${estateAgo(ln.at)}). Sign in when a task asks for it.`
         : ln.at ? `Checked ${estateAgo(ln.at)} by the ${ln.how || 'robot'}` : 'Not checked yet';
-    const act = (signinNeedsYou(ln) || ln.state === 'on-demand') ? signinButton(ln) : '';
+    const act = (signinNeedsYou(ln) || ln.state === 'on-demand' || ln.state === 'unproven') ? signinButton(ln) : '';
     return `<div class="rs-line" data-rs-line="${esc(ln.state)}">
         <div><span class="rs-label">${esc(ln.label)}</span>
             <span class="agent-pill" style="background:${st.style[0]};color:${st.style[1]};margin-left:6px">${esc(st.label)}</span>
@@ -8001,21 +8073,23 @@ function renderSignins(){
     const lines = p.lines.slice().sort((a, b) => order(a) - order(b) || String(a.label).localeCompare(String(b.label)));
     const pick = st => lines.filter(ln => ln.state === st);
     const needs = lines.filter(signinNeedsYou);
-    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check');
+    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check'), unsure = pick('unproven');
+    // Never "All good" or a bare "signed in" count over sites the check cannot judge.
+    const cant = unsure.length ? `, ${unsure.length} the check cannot tell` : '';
     const needNames = needs.map(ln => ln.label);
     setCount(needNames.length, needNames.length > 0);
     const summary = needNames.length
         ? `<span><strong>${needNames.length === 1 ? 'One sign-in needs' : needNames.length + ' sign-ins need'} you:</strong> ${esc(needNames.join(', '))}.</span>`
         : bot.length
         // Never "All good" beside a site that stops the robot (review, 25 Sep 2026).
-        ? `<span><strong>No sign-in needed.</strong> ${bot.length === 1 ? 'One site stops' : bot.length + ' sites stop'} the robot with a bot check, which a sign-in cannot fix: ${esc(bot.map(ln => ln.label).join(', '))}. ${ok.length} signed in, ${od.length} sign in when a task needs them.</span>`
-        : `<span><strong>All good.</strong> ${ok.length} signed in, ${od.length} sign in when a task needs them${mine.length ? `, ${mine.length} you signed in (the robot confirms at its next check)` : ''}.</span>`;
+        ? `<span><strong>No sign-in needed.</strong> ${bot.length === 1 ? 'One site stops' : bot.length + ' sites stop'} the robot with a bot check, which a sign-in cannot fix: ${esc(bot.map(ln => ln.label).join(', '))}. ${ok.length} signed in, ${od.length} sign in when a task needs them${cant}.</span>`
+        : `<span><strong>${unsure.length ? 'No sign-in needed.' : 'All good.'}</strong> ${ok.length} signed in, ${od.length} sign in when a task needs them${cant}${mine.length ? `, ${mine.length} you signed in (the robot confirms at its next check)` : ''}.</span>`;
     const toggle = `<button type="button" class="btn btn-sm" data-rs-toggle aria-expanded="${_signinsOpen}">${_signinsOpen ? 'Hide the list' : 'Show all ' + lines.length}</button>`;
     // Always on show: what needs him, what stops the robot, and what he has just signed in to.
     const shown = needs.concat(bot, mine);
     let rest = '';
     if(_signinsOpen){
-        rest = ok.concat(od).map(signinLineHtml).join('');
+        rest = ok.concat(unsure, od).map(signinLineHtml).join('');
         if((p.unlisted || []).length) rest += `<div class="rs-note">No sign-in page on file yet, so not listed: ${esc(p.unlisted.join(', '))}. On your Mac, use + Add a new site with each one's sign-in page to add it here.</div>`;
         if((p.skipped || []).length) rest += `<div class="rs-note">Could not list: ${esc(p.skipped.join('; '))}.</div>`;
     }

@@ -34,7 +34,9 @@ separate API calls:
            PINGEN ACTUALLY PARSED and compares it to the address the approved
            task declared. Nothing is posted. A mismatch is a hard refusal.
   send     re-runs that comparison against the live record and only then calls
-           the send endpoint. Requires a live Approved verdict in Airtable.
+           the send endpoint. Requires a live Approved verdict in Airtable,
+           and that the file is the copy on Kevin's card, byte for byte or
+           word for word (1 Dec 2026, see "The approved copy").
 
 An agent cannot post a letter Kevin has not read, and neither an agent nor
 Kevin can post one whose address Pingen has misread, because the second check
@@ -74,10 +76,13 @@ USAGE
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,6 +95,7 @@ from datetime import datetime, timezone
 # action could not be carried out.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from approval_evidence import approval_evidence_problem  # noqa: E402
+from letter_preflight import check_pdf, PreflightUnavailable  # noqa: E402
 from adobe_audit import audit_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
     EmailFormatError,
@@ -112,6 +118,15 @@ AF = {
     # Read by the trial refusal: whose task this is.
     "sentForApprovalBy": "fld30Yw8SWYVp049g",
     "teamMember":        "flduCtmQGpOA4eWaj",
+    # Read by the approved-copy check: the PDF agent-dispatch.py submit put on
+    # the card for Kevin to open, and when he approved it.
+    "attachments":       "fldEbs9cscRr8elcw",
+    "approvedAt":        "fldr4Mvf2RzKvhZhi",
+    # Airtable's own clock on the attachments field ("Card File Last Changed",
+    # a last-modified-time field watching fldEbs9cscRr8elcw, added 1 Dec 2026).
+    # It moves on ANY change to the card's files, whoever made it and whatever
+    # the notes say, so a swap that leaves no ATTACHED line is still caught.
+    "cardFileChanged":   "fldbYuq5cIEfqOvP5",
 }
 
 APPROVED = ("Approved as-is", "Approved with minor edits")
@@ -286,13 +301,13 @@ def normalise_address(value):
     return out
 
 
-def address_mismatch(declared, parsed):
+def address_mismatch(declared, parsed, label="PINGEN READ FROM THE PDF"):
     """Empty string when the two agree, otherwise a printable explanation."""
     a, b = normalise_address(declared), normalise_address(parsed)
     if a == b:
         return ""
     width = max([len(x) for x in a] + [len(x) for x in b] + [8])
-    rows = ["         %-*s | %s" % (width, "DECLARED", "PINGEN READ FROM THE PDF"),
+    rows = ["         %-*s | %s" % (width, "DECLARED", label),
             "         %-*s-+-%s" % (width, "-" * width, "-" * 24)]
     for i in range(max(len(a), len(b))):
         left = a[i] if i < len(a) else ""
@@ -398,8 +413,195 @@ def load_approved(task_id, require_approval=True):
     except EmailFormatError as exc:
         sys.exit(f"ERROR: task {task_id} {exc}. "
                  "See the format in this script's docstring.")
-    parsed.update({"taskName": name, "outcome": outcome, "approvalProblem": evidence})
+    parsed.update({"taskName": name, "outcome": outcome, "approvalProblem": evidence,
+                   "fields": f})
     return parsed
+
+
+# ─── The approved copy (finding 1 Dec 2026, task recaEGcLRKO9V4qMB) ─────
+#
+# Kevin approved a two-page letter on 24 Nov 2026. Pingen refused its layout.
+# On 26 Nov a one-page version was rebuilt UNDER THE SAME FILENAME and posted
+# under the 24 Nov approval with no new card. Read back from the two make-letter
+# specs: the body paragraphs were the same, but the date changed and the
+# sender's name and return address were gone, on a letter that asks for paper
+# copies "to the address at the top of this letter". Nothing compared the file
+# being posted with the file Kevin was shown: the address check reads only the
+# recipient, and DOCUMENT: is a path, not a document.
+#
+# WHAT COUNTS AS THE APPROVED COPY. agent-dispatch.py submit uploads the PDF to
+# the card's Attachments field so Kevin can open it before he decides. Airtable
+# keeps those bytes. The approved fingerprint is the sha256 of THAT copy, fetched
+# from the card at send time, not a line of text anything can type.
+#
+# The file being posted passes when:
+#   1. its sha256 equals the card copy's, or
+#   2. both are text-only PDFs and their words are identical after Unicode and
+#      whitespace normalisation (a layout fix, such as two pages to one, needs no
+#      second approval). Words must match in order: a moved word is a change.
+# Anything else is refused, and so is every case where it cannot be told: no
+# copy on the card, two copies with the same name, a copy re-attached after the
+# approval, a PDF with images (text cannot speak for a picture), too little text
+# to compare, or no PDF reader. "Could not tell" never posts.
+MIN_COMPARE_WORDS = 20
+LONDON_TZ = "Europe/London"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def letter_words(path):
+    """(words, '') for a text-only PDF, or (None, why) when its words cannot
+    stand for its content. Never raises."""
+    try:
+        from pypdf import PdfReader
+    except Exception as exc:                                  # noqa: BLE001
+        return None, f"no PDF reader is installed ({exc.__class__.__name__})"
+    try:
+        reader = PdfReader(path)
+        parts = []
+        for page in reader.pages:
+            if len(page.images):
+                return None, "it holds an image, and its text cannot speak for a picture"
+            parts.append(page.extract_text() or "")
+    except Exception as exc:                                  # noqa: BLE001
+        return None, f"its text could not be read ({exc.__class__.__name__})"
+    words = unicodedata.normalize("NFKC", " ".join(parts)).split()
+    if len(words) < MIN_COMPARE_WORDS:
+        return None, f"it carries only {len(words)} readable words, too few to compare"
+    return words, ""
+
+
+def download_attachment(url, dest):
+    with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as fh:
+        fh.write(r.read())
+
+
+def _stamp_minute(day, hhmm):
+    try:
+        return datetime.strptime(f"{day} {hhmm or '23:59'}", "%d %b %Y %H:%M")
+    except ValueError:
+        return None
+
+
+def reattached_after_approval(notes, basename, approved_at):
+    """True when the card's copy of `basename` was (re)attached at or after the
+    approval. agent-dispatch.py attach replaces a card's file without clearing
+    the verdict, so the copy on the card is only the approved one if it was
+    there first. Notes carry London minutes; equal minutes count as after."""
+    try:
+        from zoneinfo import ZoneInfo
+        approved = datetime.strptime(approved_at[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=timezone.utc).astimezone(ZoneInfo(LONDON_TZ)).replace(
+            tzinfo=None, second=0, microsecond=0)
+    except Exception:                                         # noqa: BLE001
+        return True
+    rx = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: (\d{2}:\d{2}))?[^\]]*\]\s*"
+                    r"(?:ATTACHED|SUPERSEDED):\s*" + re.escape(basename) + r"\b", re.M)
+    for m in rx.finditer(str(notes or "")):
+        at = _stamp_minute(m.group(1), m.group(2))
+        if at is None or at >= approved:
+            return True
+    return False
+
+
+# The dashboard uploads Kevin's own files and THEN writes his approval, a moment
+# apart, and the two clocks differ: Airtable stamps the file change in whole
+# seconds, his browser stamps the approval in milliseconds. On a real card the
+# file reads 21:43:30.000 and the approval 21:43:30.653. A file change this
+# close after the approval is his own upload, not a swap: no agent acts within
+# seconds of an approval (the hand-back poll runs every 30 minutes).
+APPROVAL_UPLOAD_GRACE_S = 10
+
+
+def _utc(stamp):
+    """An Airtable ISO time as an aware datetime (milliseconds kept), or None."""
+    text = str(stamp or "").strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def card_files_changed_problem(fields, approved_at):
+    """'' when Airtable says the card's files last changed BEFORE the approval.
+
+    The notes check above trusts a line an agent wrote. This one trusts the
+    table: a file swapped in the Airtable grid, by a script or by another
+    agent's tool leaves no note, and still moves this time. A card that carries
+    a file always has a time here (read 1 Dec 2026: 1,458 of 1,458), so a blank
+    one means the field is gone or unreadable and is a refusal, never a pass.
+
+    THE LIMIT, on purpose: the time covers every file on the card, and Airtable
+    keeps no time per file. So a different file added to a letter card after
+    the approval also refuses the letter. That is one more card for Kevin, and
+    it is the honest answer, because nothing then proves which file changed.
+    Of the 18 posted letters that carry a file, none had any file change after
+    the approval."""
+    changed_raw = fields.get(AF["cardFileChanged"])
+    if not changed_raw:
+        return ("Airtable does not say when the card's files last changed (the 'Card File "
+                "Last Changed' field is blank or missing), so a swap after Kevin's approval "
+                "cannot be ruled out")
+    changed, approved = _utc(changed_raw), _utc(approved_at)
+    if changed is None or approved is None:
+        return ("the time the card's files last changed, or the approval time, could not be "
+                "read, so a swap after Kevin's approval cannot be ruled out")
+    if (changed - approved).total_seconds() > APPROVAL_UPLOAD_GRACE_S:
+        return ("a file on the card was added or changed after Kevin's approval (Airtable's own "
+                f"record: files {str(changed_raw)[:19]}Z, approval {str(approved_at)[:19]}Z), "
+                "and Airtable does not say which file, so the copy on the card is not proven "
+                "to be the one he read")
+    return ""
+
+
+def approved_copy_problem(task_id, real, fields, fetch=download_attachment):
+    """('', how) when `real` is the letter Kevin approved, else (why, '')."""
+    base = os.path.basename(real)
+    approved_at = str(fields.get(AF["approvedAt"]) or "")
+    if not approved_at:
+        return "the card records no approval time, so the approved copy cannot be placed", ""
+    copies = [a for a in (fields.get(AF["attachments"]) or []) if a.get("filename") == base]
+    if not copies:
+        return (f"the card carries no copy of {base}, so there is no approved fingerprint "
+                "to check it against. Kevin approved a path, not a document he could open"), ""
+    if len(copies) > 1:
+        return f"the card carries {len(copies)} files named {base}, and which one he read cannot be told", ""
+    if reattached_after_approval(fields.get(AF["notes"]), base, approved_at):
+        return (f"{base} was attached to the card at or after Kevin's approval, so the copy on "
+                "the card is not proven to be the one he read"), ""
+    changed = card_files_changed_problem(fields, approved_at)
+    if changed:
+        return changed, ""
+    with tempfile.TemporaryDirectory() as tmp:
+        card = os.path.join(tmp, "approved.pdf")
+        try:
+            fetch(copies[0]["url"], card)
+        except Exception as exc:                              # noqa: BLE001
+            return f"the approved copy could not be fetched from the card ({exc.__class__.__name__})", ""
+        want = copies[0].get("size")
+        if want is not None and os.path.getsize(card) != want:
+            return "the approved copy fetched from the card is not the size Airtable records", ""
+        approved_sha = sha256_file(card)
+        if sha256_file(real) == approved_sha:
+            return "", f"sha256 {approved_sha[:12]} matches the copy on the card"
+        got, why = letter_words(real)
+        if got is None:
+            return f"the file to post differs from the approved copy, and {why}", ""
+        approved, why = letter_words(card)
+        if approved is None:
+            return f"the file to post differs from the approved copy, and the approved copy: {why}", ""
+    if got != approved:
+        return ("its words differ from the copy Kevin approved "
+                f"({len(approved)} words approved, {len(got)} words in the file to post)"), ""
+    return "", f"layout changed, words identical to the copy on the card ({len(got)} words)"
 
 
 # ─── Ledger ──────────────────────────────────────────────────────────────
@@ -447,10 +649,11 @@ def already_sent(task_id):
 
 # ─── Upload ──────────────────────────────────────────────────────────────
 
-def upload_pdf(real_path, token):
+def upload_pdf(real_path, token, body=None):
     slot = pingen("GET", "/file-upload", token)["data"]["attributes"]
-    with open(real_path, "rb") as fh:
-        body = fh.read()
+    if body is None:
+        with open(real_path, "rb") as fh:
+            body = fh.read()
     req = urllib.request.Request(slot["url"], data=body, method="PUT")
     req.add_header("Content-Type", "application/pdf")
     try:
@@ -492,12 +695,62 @@ def cmd_preview(args):
     print("\nPreview only. Nothing uploaded, nothing posted.")
 
 
+def layout_preflight(real, declared):
+    """The faults in `real` that Pingen would grade action_required, measured
+    on this machine before anything is uploaded. Empty list = none found.
+
+    WHY (2 Dec 2026, findings 20261106-agent-dispatch-1226 and
+    20261124-agent-dispatch-1438): three approved letters were uploaded,
+    graded action_required and stopped, and the agent then had to guess what
+    to move. Every rule Pingen grades by is published and measurable, so this
+    names the page, the line and the millimetres first. It only ever ADDS a
+    refusal: a letter that passes here still has to read correctly and grade
+    "valid" at Pingen below. A PDF that cannot be measured is refused, never
+    waved through: "could not tell" never uploads."""
+    try:
+        result = check_pdf(real)
+    except PreflightUnavailable as exc:
+        return [f"NOT CHECKED: {exc}"]
+    problems = list(result["problems"])
+    found = result["address_lines"]
+    mismatch = address_mismatch(declared, found, "FOUND IN THE PDF'S ADDRESS WINDOW")
+    if mismatch:
+        problems.append("the address window on page 1 does not hold the address the task "
+                        "declared, so Pingen would read a different one:\n" + mismatch)
+    for w in result["warnings"]:
+        print(f"  layout note: {w}", file=sys.stderr)
+    return problems
+
+
 def cmd_prepare(args):
     letter = load_approved(args.task, require_approval=False)
     real, size = load_document(letter["document"], args.task)
+
+    # Measure the layout BEFORE Pingen is called: a fault found here costs no
+    # upload and says exactly what to move.
+    problems = layout_preflight(real, letter["address"])
+    if problems:
+        print(f"LAYOUT PRE-FLIGHT FAILED for {os.path.basename(real)}. Nothing was uploaded "
+              "and nothing was posted.\n")
+        for p in problems:
+            print("  - " + p.replace("\n", "\n    "))
+        print("\n         Pingen's rules (help.pingen.com, Layout requirements): A4 portrait;\n"
+              "         the address fully inside 22-107.5mm across, 60-85.5mm down on page 1,\n"
+              "         with nothing else in 20-109.5mm across, 40-87.5mm down; nothing within\n"
+              "         5mm of any edge or in the 15mm bottom-left corner of any page; fonts\n"
+              "         embedded. A letter made with scripts/make-letter.js meets all of these.\n"
+              "         Rebuild it, then run prepare again. If the words change, the letter\n"
+              "         goes back to Kevin for approval before it can be sent.")
+        sys.exit(2)
+
     token, org = pingen_token(), org_id()
 
-    url, sig = upload_pdf(real, token)
+    # Hash the exact bytes uploaded, so send can prove the letter Pingen holds
+    # is the file it checks against Kevin's approved copy.
+    with open(real, "rb") as fh:
+        body = fh.read()
+    uploaded_sha = hashlib.sha256(body).hexdigest()
+    url, sig = upload_pdf(real, token, body)
     created = pingen("POST", f"/organisations/{org}/letters", token, {
         "data": {"type": "letters", "attributes": {
             "file_original_name": os.path.basename(real),
@@ -525,7 +778,7 @@ def cmd_prepare(args):
 
     ledger_append({"at": now_iso(), "cmd": "prepare", "task": args.task,
                    "letter": letter_id, "document": os.path.basename(real),
-                   "bytes": size, "declared": letter["address"],
+                   "bytes": size, "sha256": uploaded_sha, "declared": letter["address"],
                    "parsed": parsed, "matched": not mismatch,
                    "delivery": letter["delivery"]})
 
@@ -545,10 +798,11 @@ def cmd_prepare(args):
     if attrs.get("status") != PINGEN_OK_STATUS:
         print(f"\nPINGEN REJECTED THE LAYOUT — status {attrs.get('status')!r}, "
               f"not {PINGEN_OK_STATUS!r}.")
-        print("         The address text read correctly, so this is placement,\n"
-              "         not wording: the block sits outside the envelope\n"
-              "         window. Move it to 64mm from the top, 25mm from the\n"
-              "         left, then run prepare again.")
+        print("         The address text read correctly and the layout pre-flight\n"
+              "         found none of Pingen's published faults, so Pingen has a\n"
+              "         reason this machine cannot measure. Open the letter in\n"
+              "         Pingen to read it; report it as a finding rather than\n"
+              "         guessing a new position.")
         sys.exit(2)
     print("\nAddress check PASSED. Pingen read exactly the address the task "
           "declared, and grades the letter 'valid'.")
@@ -569,6 +823,26 @@ def cmd_send(args):
                  "before anything is printed.")
 
     letter = load_approved(args.task, require_approval=True)
+
+    # THE LETTER POSTED IS THE LETTER APPROVED (see "The approved copy").
+    # First: Pingen holds what prepare uploaded, so the file checked here must
+    # be those same bytes. A prepare row from before this check has no hash.
+    real, _size = load_document(letter["document"], args.task)
+    disk_sha = sha256_file(real)
+    if prep.get("sha256") != disk_sha:
+        sys.exit(f"REFUSED: task {args.task} — the file on disk is not the one prepare uploaded "
+                 f"to Pingen as letter {prep['letter']}"
+                 + ("" if prep.get("sha256") else " (that prepare recorded no fingerprint)")
+                 + f". Run\n         python3 scripts/send-letter.py prepare {args.task}\n"
+                 "         again, so the letter Pingen holds is the one checked.")
+    problem, how = approved_copy_problem(args.task, real, letter.get("fields") or {})
+    if problem:
+        sys.exit(f"REFUSED: task {args.task} ({letter['taskName']}) — this is not the letter "
+                 f"Kevin approved: {problem}.\n"
+                 "         Nothing is posted. Submit the changed letter for approval with the\n"
+                 "         PDF attached (agent-dispatch.py submit ... --attach <file>), so Kevin\n"
+                 "         sees the words that will go, then prepare and send again.")
+
     token, org = pingen_token(), org_id()
     letter_id = prep["letter"]
 
@@ -619,7 +893,9 @@ def cmd_send(args):
                    "letter": letter_id, "taskName": letter["taskName"],
                    "outcome": letter["outcome"], "address": letter["address"],
                    "delivery": letter["delivery"], "status": status,
-                   "posted": posted, "price": price})
+                   "posted": posted, "price": price,
+                   "document": os.path.basename(real), "sha256": disk_sha,
+                   "approvedCopy": how})
     # The dated trail (Kevin, 8 Sep 2026): the post goes on the task, dated. It says
     # what happened, so a letter nobody printed never leaves a note saying posted.
     stamp = datetime.now().strftime("%d %b %Y %H:%M")

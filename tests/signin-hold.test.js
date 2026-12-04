@@ -259,7 +259,7 @@ ka.load_sites = lambda: arg.get('sites') or {
   'www.edfenergy.com': {'label': 'EDF Energy', 'login': True, 'loginUrl': 'https://www.edfenergy.com/myaccount/login'},
   'www.topcashback.co.uk': {'label': 'TopCashback', 'login': True, 'loginUrl': 'https://www.topcashback.co.uk/logon/'}}
 checked = []
-def read_site(host, entry, timeout=300, profile='', url=''):
+def read_site(host, entry, timeout=300, profile='', url='', control=False):
     checked.append([host, profile or 'default', url])
     live = (profile or 'default') in arg.get('liveProfiles', [])
     line = {'at': arg.get('readAt', '2026-10-02T05:40:30.921Z'), 'cmd': 'session', 'site': host, 'url': url or entry['loginUrl'], 'signedIn': live,

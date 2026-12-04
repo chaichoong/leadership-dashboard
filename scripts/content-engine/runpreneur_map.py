@@ -30,7 +30,7 @@ import watch  # noqa: E402
 STREAK_START = dt.date(2020, 6, 1)
 LAP_KM = 40075.0
 RAISE_TARGET = 1_000_000
-STATE_DIR = os.path.dirname(watch.LEDGER)
+STATE_DIR = watch.CE_DIR
 ACTIVITIES = os.path.join(STATE_DIR, "strava_activities.json")
 SYNC_STATE = os.path.join(STATE_DIR, "runpreneur_sync.json")
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))

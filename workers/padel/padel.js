@@ -23,6 +23,9 @@
 //   POST /api/refresh                       -> state + { refreshed }  "Check now" (Pulse only)
 //   POST /api/admin   (X-Admin-Key)         -> state   Kevin's phone only (Kevin, 30 Oct 2026):
 //        { action: 'name', id, real_name }            a player's real name (shown with its initials everywhere)
+//        { action: 'remove', id } / { action: 'restore', id }   take a player off the list, or put them back
+//             (Kevin, 28 Nov 2026). The row stays: old scores and paid bookings keep the name (state.gone);
+//             their ticks stop counting and no picker shows them. Typing their name again also puts them back.
 //        { action: 'paid', slot, price, players }     Booked and paid: the total in pounds and who is playing
 //        { action: 'unpaid', slot }                   take the price off again (before the robot has sent it)
 //        { action: 'retry', slot, step }              let the robot try a failed Splitwise entry or texts again
@@ -33,8 +36,8 @@
 //   POST /api/robot/booking (X-Robot-Key) -> { ok, booked, paid, venue, alreadyPaid }   { slot, venue, start,
 //        minutes, person_id, price_pence? }: a venue's booking email (8 Nov 2026). Marks an unmarked hour
 //        booked; with a price and no price yet, pays it, players from the votes at that moment.
-//   POST /api/level  { person_id, level }   -> state   a player's own starting level (Playtomic's 0 to 7),
-//        only until a rated score has moved it; Kevin's phone sets anyone's ({ action: 'level' }).
+//   POST /api/level  -> 403   players no longer pick their own level (28 Nov 2026): everyone starts at
+//        START_LEVEL (2.5); Kevin's phone sets anyone's ({ action: 'level' }).
 //   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score
 //        from one of the four (or Kevin's phone), in the last 7 days; a rated one moves all four levels
 //        by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
@@ -44,7 +47,16 @@
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
 //        the first Kings and challengers game); swap { a, b }; kc-game { group, version, winner: kings|
-//        challengers, lost_by } runs his rules and moves levels a quarter; kc-undo { group, version }.
+//        challengers, lost_by, stay_king?, cross? } runs his rules and moves levels a quarter (stay_king and
+//        cross only on a third kings' win in a row with five players); kc-undo { group, version };
+//        kc-tally { group, version, points: { <id>: n } } (Kevin, 28 Nov 2026: no phones on court) types
+//        each player's points in at the end instead: a level moves KC_TALLY_STEP per point above or below
+//        the group's average, capped at KC_SESSION_CAP; Undo takes it back. Only on a court with no game
+//        tapped, and once the points are in no game can be tapped.
+//   GET  /api/boards -> { ok, today, months: [this month, last month] }   the league boards (Kevin, 28 Nov
+//        2026): climbers, Kings of the month, match wins, best partnership, giant killers, turned up most.
+//   GET  /api/robot/awards (X-Robot-Key) -> { ok, month, text, people }   last month's winners as one text
+//        (text '' when every board is empty), and who is on the list, for the robot's text on the 1st.
 //   GET  /api/robot/setup (X-Robot-Key) -> { ok, people }   who is on the list, for the robot's setup check
 //   POST /api/robot/setup (X-Robot-Key) -> { ok, saved }    { people: { <id>: { state, notes } } } (27 Nov
 //        2026): per player, ready, missing (what a booking would still lack) or unchecked. Kept in the
@@ -87,7 +99,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-11-28.2';
+export const VERSION = '2026-11-28.7';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -726,6 +738,10 @@ export const foldName = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, ''
 // numbers, so the sizes below are ours: a new player moves about 0.2 a match, a settled one about 0.05.
 export const LEVEL_MIN = 0;
 export const LEVEL_MAX = 7;
+// Everyone starts here (Kevin, 28 Nov 2026: "start everyone at 2.5", the bottom of Playtomic's
+// Intermediate band), so nobody can low-ball their own start; results move it, and Kevin's phone can
+// change any one. Players do not pick their own.
+export const START_LEVEL = 2.5;
 export const LEVEL_SCALE = 2;          // a 1.0 gap between the pairs: the stronger pair expected to win 76%
 export const LEVEL_K = 0.15;           // the size of a change for a settled player at level 2
 export const LEVEL_CAP = 0.4;          // no one moves more than this in one score
@@ -783,9 +799,10 @@ export function pairChanges({ win, lose, margin = 1, half = 1, weight = 1 }) {
   }
   return changes;
 }
-// The level shown: 0.10 off for every 90 days since the last level pick or rated score.
+// The level shown: 0.10 off for every 90 days since the last level set or rated score. A player with no
+// level stored has the start level.
 export function decayedLevel(level, activeAt, today) {
-  if (level == null) return null;
+  if (level == null) return START_LEVEL;
   if (!activeAt) return level;
   const days = Math.floor((Date.parse(today) - Date.parse(activeAt)) / 86400000);
   return days >= DECAY_DAYS ? r3(Math.max(LEVEL_MIN, level - DECAY_STEP * Math.floor(days / DECAY_DAYS))) : level;
@@ -844,10 +861,12 @@ export function scoreFingerprint(a, b, sets) {
   const games = (flip ? sets.map(([x, y]) => [y, x]) : sets).map(([x, y]) => `${x}-${y}`).join(' ');
   return `${p1.join(',')}|${p2.join(',')}|${games}`;
 }
-// Rated scores in the window, a Kings and challengers game counting a quarter (Kevin, 28 Nov 2026).
+// Rated scores in the window, a Kings and challengers game counting a quarter (Kevin, 28 Nov 2026), and a
+// session's points typed in at the end (stored with every player in team_a and nobody in team_b) one.
+export const recentWeight = (m) => (m.kind === 'kc' && m.b.length ? KC_WEIGHT : 1);
 const countRecent = (matches, from) => {
   const n = new Map();
-  for (const m of matches) if (m.rated && m.playedOn >= from) for (const id of [...m.a, ...m.b]) n.set(id, (n.get(id) || 0) + (m.kind === 'kc' ? KC_WEIGHT : 1));
+  for (const m of matches) if (m.rated && m.playedOn >= from) for (const id of [...m.a, ...m.b]) n.set(id, (n.get(id) || 0) + recentWeight(m));
   return n;
 };
 // The league table and the last month's scores, for everyone's page.
@@ -865,8 +884,18 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
       lastSession.set(id, m.kind === 'kc' ? m.sessionId : null);
     }
   }
+  // Each player's current run of match wins (friendlies too), newest first, ended by their latest loss.
+  const streak = new Map();
+  const over = new Set();
+  for (const m of [...matches].filter((x) => x.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1))) {
+    const r = matchResult(m.sets);
+    if (!r.winner) continue;
+    const [win, lose] = r.winner === 'a' ? [m.a, m.b] : [m.b, m.a];
+    for (const id of win) if (!over.has(id)) streak.set(id, (streak.get(id) || 0) + 1);
+    for (const id of lose) over.add(id);
+  }
   const players = levels.map((l) => ({
-    id: l.id, level: l.level == null ? null : Math.round(decayedLevel(l.level, l.level_active_at, today) * 100) / 100,
+    id: l.id, level: Math.round(decayedLevel(l.level, l.level_active_at, today) * 100) / 100, streak: streak.get(l.id) || 0,
     matches: l.level_matches || 0, reliability: Math.round(reliabilityOf(recent.get(l.id) || 0) * 100), last: last.has(l.id) ? last.get(l.id) : null,
   }));
   const votedBy = new Map();
@@ -966,23 +995,34 @@ export function kcStart(ids, levelOf, partners, mode = 'fair', rng = Math.random
 // One Kings and challengers game, by Kevin's rules (27 Nov 2026): first to 3 points; the player on the
 // losing side who lost the last point comes off and the next in line comes on beside the other loser as
 // the challengers; when the challengers win they become the kings; every time the kings win, both kings
-// get a point; after 3 points in a row both kings come off, the challengers (the pair who just lost)
-// step up to be the kings and the next two in line come on (the reading used since review of PR #1025,
-// so nobody is crowned straight off the queue). Only kings score. Returns the next state and who won
-// and lost.
-export function kcApply(st, winner, lostBy) {
+// get a point; after 3 points in a row both kings come off and the next two in line come on as the
+// kings, the pair who lost staying on as the challengers (Kevin, 28 Nov 2026). With five players only
+// one is in line: the king who played better (fewer mistakes) stays on and switches to the challenger
+// side, and the challenger who played better moves across to be king beside the one coming on
+// (stayKing and cross say who). Only kings score. Returns the next state and who won and lost.
+export const kcThirdWin = (st, winner) => winner === 'kings' && st.streak + 1 >= 3;
+export function kcApply(st, winner, lostBy, { stayKing = null, cross = null } = {}) {
   if (!['kings', 'challengers'].includes(winner)) return { error: 'Who won: the kings or the challengers?' };
   const winners = winner === 'kings' ? [...st.kings] : [...st.challengers];
   const losers = winner === 'kings' ? [...st.challengers] : [...st.kings];
-  if (!losers.includes(lostBy)) return { error: 'Pick the player who lost the last point' };
+  const third = kcThirdWin(st, winner);
+  if (!third && !losers.includes(lostBy)) return { error: 'Pick the player who lost the last point' };
+  if (third && st.queue.length === 1 && (!winners.includes(stayKing) || !losers.includes(cross))) return { error: 'Which king played better, and which challenger played better?' };
+  if (third && !st.queue.length) return { error: 'Kings and challengers needs someone waiting' };
   const queue = [...st.queue];
   const points = { ...st.points };
   if (winner === 'kings') for (const k of winners) points[k] = (points[k] || 0) + 1;
   let kings, challengers, streak;
-  if (winner === 'kings' && st.streak + 1 >= 3) {
-    queue.push(...winners);                                          // three in a row: both kings off
-    kings = losers;
-    challengers = [queue.shift(), queue.shift()];
+  if (third && queue.length >= 2) {
+    kings = [queue.shift(), queue.shift()];                          // three in a row: both kings off, the next two in line are kings
+    challengers = losers;
+    queue.push(...winners);
+    streak = 0;
+  } else if (third) {
+    const comer = queue.shift();                                     // five players: one in line
+    kings = [comer, cross];
+    challengers = [losers.find((x) => x !== cross), stayKing];
+    queue.push(winners.find((x) => x !== stayKing));
     streak = 0;
   } else {
     queue.push(lostBy);                                              // the loser of the last point off
@@ -1006,37 +1046,149 @@ export function capSession(changes, soFar) {
   }
   return out;
 }
+// Points typed in at the end of a Kings and challengers session (Kevin, 28 Nov 2026: "people don't have
+// to have their phones on court"): every player on the court, a whole number of points each.
+export const KC_TALLY_STEP = 0.05;     // a level moves this much per point above or below the group's average
+export const KC_TALLY_MAX = 99;
+export function cleanTally(players, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: "Type each player's points" };
+  const keys = Object.keys(raw).map(intId);
+  if (keys.length !== players.length || keys.some((id) => !id) || !players.every((id) => keys.includes(id))) return { error: 'Points for everyone on this court, and only them' };
+  const points = {};
+  for (const id of players) {
+    const v = raw[id];
+    const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,2}$/.test(v.trim()) ? Number(v) : NaN;
+    if (!Number.isInteger(n) || n < 0 || n > KC_TALLY_MAX) return { error: `Points are whole numbers from 0 to ${KC_TALLY_MAX}` };
+    points[id] = n;
+  }
+  if (!Object.values(points).some((n) => n > 0)) return { error: 'Nobody has a point yet: type the points each player won as king' };
+  return { points };
+}
+// The levels the typed points move: KC_TALLY_STEP for each point above or below the group's average,
+// no one more than KC_SESSION_CAP, and never outside 0 to 7. level: the player's level now.
+export function tallyChanges(points, level) {
+  const ids = Object.keys(points).map(Number);
+  const avg = ids.reduce((t, id) => t + points[id], 0) / ids.length;
+  const out = {};
+  for (const id of ids) {
+    const d = Math.min(KC_SESSION_CAP, Math.max(-KC_SESSION_CAP, (points[id] - avg) * KC_TALLY_STEP));
+    out[id] = r3(clampLevel(level(id) + d) - level(id));
+  }
+  return out;
+}
+
+// ── League boards (Kevin, 28 Nov 2026: "make it a bit more of a competitive social experience") ──
+// One calendar month (London dates), up to today. Every board is read from what the app already holds:
+// the scores, the Kings and challengers courts, and who was on each paid booking (attendance).
+export const BOARD_TOP = 5;
+export const GIANT_TOP = 3;
+export const STREAK_BADGE = 3;          // a "3 in a row" badge in the Levels table from this many match wins
+export const monthBefore = (month) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+export function monthBoards({ matches, sessions, attendance, month, today }) {
+  const inMonth = (date) => !!date && date.slice(0, 7) === month && date <= today;
+  const add = (map, k, n = 1) => map.set(k, (map.get(k) || 0) + n);
+  const rank = (map, key) => [...map].sort((x, y) => y[1] - x[1] || (typeof x[0] === 'number' ? x[0] - y[0] : String(x[0]).localeCompare(String(y[0])))).map(key);
+  // Climbers: the level each player gained from this month's results (scores, Kings and challengers,
+  // feedback). A 90-day drop and a level Kevin set by hand are not results, so they never count.
+  const gain = new Map();
+  for (const m of matches) {
+    if (!m.rated || !inMonth(m.playedOn)) continue;
+    for (const id of [...m.a, ...m.b]) if (m.changes[id] != null || m.feedback[id] != null) add(gain, id, (m.changes[id] || 0) + (m.feedback[id] || 0));
+  }
+  const climbers = rank(new Map([...gain].map(([id, g]) => [id, r3(g)]).filter(([, g]) => g > 0)), ([id, g]) => ({ id, gain: g }));
+  // Kings of the month: points won as king, from every Kings and challengers court played (tapped or typed in).
+  const points = new Map(), courts = new Map();
+  for (const x of sessions) {
+    const st = x.state || {};
+    if (x.kind !== 'kc' || !inMonth(String(x.slot).slice(0, 10)) || !((st.games || 0) > 0 || st.tallied)) continue;
+    for (const id of st.players || []) { add(points, id, Number((st.points || {})[id]) || 0); add(courts, id); }
+  }
+  const kings = [...points].filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1] || courts.get(x[0]) - courts.get(y[0]) || x[0] - y[0]).map(([id, n]) => ({ id, points: n, sessions: courts.get(id) }));
+  // Match wins, best partnership and giant killers: every match with a winner, friendlies included.
+  const won = new Map(), lost = new Map(), pairWon = new Map(), pairPlayed = new Map();
+  const upsets = [];
+  for (const m of matches) {
+    if (m.kind === 'kc' || !inMonth(m.playedOn)) continue;
+    const r = matchResult(m.sets);
+    if (!r.winner) continue;
+    const [win, lose] = r.winner === 'a' ? [m.a, m.b] : [m.b, m.a];
+    for (const id of win) add(won, id);
+    for (const id of lose) add(lost, id);
+    for (const t of [win, lose]) if (t.length === 2) { add(pairPlayed, pairKey(t[0], t[1])); if (t === win) add(pairWon, pairKey(t[0], t[1])); }
+    if (m.winChance != null && m.winChance < 0.5) upsets.push({ on: m.playedOn, id: m.id, win, lose, sets: m.sets, chance: m.winChance });
+  }
+  const wins = [...won].sort((x, y) => y[1] - x[1] || (lost.get(x[0]) || 0) - (lost.get(y[0]) || 0) || x[0] - y[0]).map(([id, n]) => ({ id, won: n, lost: lost.get(id) || 0 }));
+  const partners = [...pairWon].sort((x, y) => y[1] - x[1] || pairPlayed.get(x[0]) - pairPlayed.get(y[0]) || x[0].localeCompare(y[0]))
+    .map(([k, n]) => ({ ids: k.split('-').map(Number), won: n, played: pairPlayed.get(k) }));
+  const giants = upsets.sort((x, y) => x.chance - y.chance || (x.on === y.on ? y.id - x.id : x.on < y.on ? 1 : -1)).map(({ id, ...u }) => u);
+  // Turned up most: the paid bookings each player was on (the attendance table, which the nightly prune
+  // of old bookings never touches).
+  const came = new Map();
+  for (const a of attendance) if (inMonth(String(a.slot).slice(0, 10))) add(came, a.person_id);
+  const turnedUp = rank(came, ([id, n]) => ({ id, sessions: n }));
+  return { month, climbers: climbers.slice(0, BOARD_TOP), kings: kings.slice(0, BOARD_TOP), wins: wins.slice(0, BOARD_TOP), partners: partners.slice(0, BOARD_TOP), giants: giants.slice(0, GIANT_TOP), turnedUp: turnedUp.slice(0, BOARD_TOP) };
+}
+// The awards text for a month's boards: who leads each board (all of them on a tie at the top), or ''
+// when every board is empty. nameOf(id) -> the name the app shows.
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const monthLabel = (month) => `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+export function awardsText(b, nameOf) {
+  const and = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
+  const lead = (rows, score) => rows.filter((r) => score(r) === score(rows[0]));
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const lines = [];
+  if (b.climbers.length) lines.push(`Climber of the month: ${and(lead(b.climbers, (r) => r.gain).map((r) => nameOf(r.id)))} (+${b.climbers[0].gain.toFixed(2)})`);
+  if (b.kings.length) lines.push(`King of the month: ${and(lead(b.kings, (r) => r.points).map((r) => nameOf(r.id)))} (${plural(b.kings[0].points, 'point', 'points')})`);
+  if (b.wins.length) lines.push(`Most match wins: ${and(lead(b.wins, (r) => r.won).map((r) => nameOf(r.id)))} (${plural(b.wins[0].won, 'win', 'wins')})`);
+  if (b.partners.length) lines.push(`Best partnership: ${lead(b.partners, (r) => r.won).map((r) => r.ids.map(nameOf).join(' and ')).join('; ')} (${plural(b.partners[0].won, 'win', 'wins')} together)`);
+  if (b.giants.length) lines.push(`Giant killer: ${b.giants[0].win.map(nameOf).join(' and ')} won with a ${Math.round(b.giants[0].chance * 100)}% chance`);
+  if (b.turnedUp.length) lines.push(`Turned up most: ${and(lead(b.turnedUp, (r) => r.sessions).map((r) => nameOf(r.id)))} (${plural(b.turnedUp[0].sessions, 'session', 'sessions')})`);
+  return lines.length ? [`Padel awards, ${monthLabel(b.month)}`, ...lines, 'All the boards: https://padel.runpreneur.org.uk'].join('\n') : '';
+}
 
 // ── D1 access, behind one small object so tests can swap in a Map-backed copy ──
 const toPerson = (r) => {
   const p = { id: r.id, name: r.name, venues: splitVenues(r.venues), savedAt: r.votes_at || null };
   if (r.real_name) p.realName = r.real_name;
+  if (r.removed_at) p.removedAt = r.removed_at;
   return p;
 };
-const PEOPLE_COLS = 'id, name, venues, votes_at, real_name';
-const MATCH_COLS = 'id, key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, feedback_changes, deleted_at, fingerprint, session_id';
+const PEOPLE_COLS = 'id, name, venues, votes_at, real_name, removed_at';
+// On the list: a player Kevin's phone removed (28 Nov 2026) keeps their row for old scores and Splitwise
+// names, and is left out of everything a phone can pick, tick or count.
+const ON_LIST = 'removed_at IS NULL';
+const MATCH_COLS = 'id, key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, feedback_changes, deleted_at, fingerprint, session_id, win_chance';
 // A level moved BY an amount, in the database (review of PR #1023: two saves at once must both count,
 // never the second overwriting the first), kept within 0 to 7; the rated-score count moved; the active
 // date only ever moved later. ?5 and ?6, when given, make it conditional on this request's own write to
 // the matches row (a delete, a feedback version), so a request that lost a race moves no level.
-const PEOPLE_LEVEL_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, 0) + ?2, 3))), level_matches = MAX(0, level_matches + ?3),
+const PEOPLE_LEVEL_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, ${START_LEVEL}) + ?2, 3))), level_matches = MAX(0, level_matches + ?3),
   level_active_at = CASE WHEN ?4 IS NULL THEN level_active_at WHEN level_active_at IS NULL OR level_active_at < ?4 THEN ?4 ELSE level_active_at END WHERE id = ?1`;
 const PEOPLE_LEVEL_IF_SQL = (col) => `${PEOPLE_LEVEL_SQL} AND (SELECT ${col} FROM matches WHERE id = ?5) = ?6`;
 // A 90-day drop a score settles, taken only while the active date is still the one read: two scores at
 // the same moment, or a level Kevin set meanwhile, never take it twice.
-const PEOPLE_SETTLE_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, 0) + ?2, 3))) WHERE id = ?1 AND level_active_at IS ?3`;
+const PEOPLE_SETTLE_SQL = `UPDATE people SET level = MIN(${LEVEL_MAX}, MAX(${LEVEL_MIN}, ROUND(COALESCE(level, ${START_LEVEL}) + ?2, 3))) WHERE id = ?1 AND level_active_at IS ?3`;
 const parseChanges = (raw) => { try { const o = JSON.parse(raw || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v === 'number')) : {}; } catch { return {}; } };
 const parseSets = (raw) => { try { const a = JSON.parse(raw || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
 const toMatch = (r) => ({
   id: r.id, key: r.key, playedOn: r.played_on, a: parseIds(r.team_a), b: parseIds(r.team_b), sets: parseSets(r.sets), rated: !!r.rated, kind: r.kind,
   enteredBy: r.entered_by, enteredAt: r.entered_at, changes: parseChanges(r.changes), feedback: parseChanges(r.feedback_changes), feedbackRaw: r.feedback_changes || '{}',
-  deletedAt: r.deleted_at || null, fingerprint: r.fingerprint || null, sessionId: r.session_id ?? null,
+  deletedAt: r.deleted_at || null, fingerprint: r.fingerprint || null, sessionId: r.session_id ?? null, winChance: r.win_chance ?? null,
 });
 const parseState = (raw) => { try { const o = JSON.parse(raw || '{}'); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
 const toSession = (r) => ({ id: r.id, slot: r.slot, no: r.group_no, kind: r.kind, state: parseState(r.state), version: r.version });
 // Booked and paid, or a change to it: only while the robot has not started on Splitwise (or it failed).
 const SET_PAID_SQL = `UPDATE booked SET price_pence = ?2, players = ?3, paid_at = ?4, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
   texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ?1 AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`;
+// Who was on each paid booking, kept apart from the booked table (which prune empties after a week) for the
+// Turned up most board (28 Nov 2026). Rewritten from the booking's own players in the same transaction as
+// any paid write, and only if that write took: the booking's paid_at is then this write's own moment.
+const ATTEND_SYNC = [
+  'DELETE FROM attendance WHERE slot = ?1 AND (SELECT paid_at FROM booked WHERE slot = ?1) = ?2',
+  'INSERT OR IGNORE INTO attendance (slot, person_id) SELECT ?1, value FROM json_each((SELECT players FROM booked WHERE slot = ?1)) WHERE (SELECT paid_at FROM booked WHERE slot = ?1) = ?2',
+];
+// After a price comes off or a booking is removed: its attendance goes too, if the booking is no longer paid.
+const ATTEND_CLEAR = 'DELETE FROM attendance WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM booked WHERE slot = ?1 AND paid_at IS NOT NULL)';
 // A booking, or a change to it. A detail left out keeps its stored value; a paid booking changes only by
 // Kevin's phone, and only before the robot starts on Splitwise.
 const SET_BOOKED_SQL = `INSERT INTO booked (slot, person_id, venue, start, minutes, courts, created_at) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 1), ?7)
@@ -1049,19 +1201,33 @@ const BOOKED_COLS = 'slot, person_id, venue, start, minutes, courts, created_at,
 export function makeRepo(db) {
   return {
     async listPeople() {
+      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE ${ON_LIST} ORDER BY name COLLATE NOCASE`).all();
+      return (r.results || []).map(toPerson);
+    },
+    // Everyone, removed players too (with removedAt): for names on old scores and paid bookings, never for picking.
+    async listAllPeople() {
       const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people ORDER BY name COLLATE NOCASE`).all();
       return (r.results || []).map(toPerson);
     },
     async getPerson(id) {
-      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE id = ?`).bind(id).first();
+      const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE id = ? AND ${ON_LIST}`).bind(id).first();
       return r ? toPerson(r) : null;
     },
     async countPeople() {
-      const r = await db.prepare('SELECT COUNT(*) AS n FROM people').first();
+      const r = await db.prepare(`SELECT COUNT(*) AS n FROM people WHERE ${ON_LIST}`).first();
       return Number(r?.n || 0);
     },
+    async removePerson(id, nowIso) {
+      const r = await db.prepare(`UPDATE people SET removed_at = ?2 WHERE id = ?1 AND ${ON_LIST}`).bind(id, nowIso).run();
+      return (r.meta?.changes || 0) === 1;
+    },
+    // Back on the list only while it has room: the check and the change are one statement.
+    async restorePerson(id) {
+      const r = await db.prepare(`UPDATE people SET removed_at = NULL WHERE id = ?1 AND removed_at IS NOT NULL AND (SELECT COUNT(*) FROM people WHERE ${ON_LIST}) < ?2`).bind(id, MAX_PEOPLE).run();
+      return (r.meta?.changes || 0) === 1;
+    },
     async addPerson(name, nowIso) {
-      await db.prepare('INSERT INTO people (name, venues, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(name) DO NOTHING').bind(name, VENUES.join(','), nowIso).run();
+      await db.prepare('INSERT INTO people (name, venues, created_at, level) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(name) DO NOTHING').bind(name, VENUES.join(','), nowIso, START_LEVEL).run();
       const r = await db.prepare(`SELECT ${PEOPLE_COLS} FROM people WHERE name = ? COLLATE NOCASE`).bind(name).first();
       return r ? toPerson(r) : null;
     },
@@ -1070,7 +1236,7 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async setVenues(id, venues) {
-      const r = await db.prepare('UPDATE people SET venues = ? WHERE id = ?').bind(venues.join(','), id).run();
+      const r = await db.prepare(`UPDATE people SET venues = ? WHERE id = ? AND ${ON_LIST}`).bind(venues.join(','), id).run();
       return (r.meta?.changes || 0) === 1;
     },
     async listVotes(fromDate) {
@@ -1098,12 +1264,18 @@ export function makeRepo(db) {
     // Booked and paid, or a change to it: only while the robot has not started on Splitwise (or it
     // failed), so a price or player change can never race an entry already made.
     async setPaid(slot, pricePence, players, nowIso) {
-      const r = await db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso).run();
+      const [r] = await db.batch([
+        db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     async clearPaid(slot) {
-      const r = await db.prepare(`UPDATE booked SET price_pence = NULL, players = NULL, paid_at = NULL, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
-        texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ? AND paid_at IS NOT NULL AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`).bind(slot).run();
+      const [r] = await db.batch([
+        db.prepare(`UPDATE booked SET price_pence = NULL, players = NULL, paid_at = NULL, splitwise_state = NULL, splitwise_at = NULL, splitwise_note = NULL,
+          texts_state = NULL, texts_at = NULL, texts_note = NULL WHERE slot = ? AND paid_at IS NOT NULL AND COALESCE(splitwise_state, '') IN ('', 'failed') AND texts_state IS NULL`).bind(slot),
+        db.prepare(ATTEND_CLEAR).bind(slot),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     // The robot's steps: claimed from nothing, then done or failed from claimed; Retry clears a failed one.
@@ -1158,8 +1330,8 @@ export function makeRepo(db) {
     // day, fails the whole batch (UNIQUE), so nothing moves twice.
     async addScore(m, updates, nowIso) {
       await db.batch([
-        db.prepare('INSERT INTO matches (key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, fingerprint) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)')
-          .bind(m.key, m.playedOn, JSON.stringify(m.a), JSON.stringify(m.b), JSON.stringify(m.sets), m.rated ? 1 : 0, m.kind || 'match', m.enteredBy, nowIso, JSON.stringify(m.changes || {}), m.fingerprint),
+        db.prepare('INSERT INTO matches (key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, fingerprint, win_chance) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)')
+          .bind(m.key, m.playedOn, JSON.stringify(m.a), JSON.stringify(m.b), JSON.stringify(m.sets), m.rated ? 1 : 0, m.kind || 'match', m.enteredBy, nowIso, JSON.stringify(m.changes || {}), m.fingerprint, m.winChance ?? null),
         ...updates.filter((u) => u.settle).map((u) => db.prepare(PEOPLE_SETTLE_SQL).bind(u.id, u.settle, u.readActive)),
         ...updates.map((u) => db.prepare(PEOPLE_LEVEL_SQL).bind(u.id, u.delta, u.matches, u.activeAt)),
       ]);
@@ -1179,11 +1351,15 @@ export function makeRepo(db) {
       const r = await db.prepare('SELECT id, slot, group_no, kind, state, version FROM sessions WHERE slot IN (SELECT value FROM json_each(?)) ORDER BY slot, group_no').bind(JSON.stringify(slots)).all();
       return (r.results || []).map(toSession);
     },
+    async listSessionsFrom(fromDate) {
+      const r = await db.prepare('SELECT id, slot, group_no, kind, state, version FROM sessions WHERE slot >= ? ORDER BY slot, group_no').bind(fromDate).all();
+      return (r.results || []).map(toSession);
+    },
     // A fresh plan for a slot, replacing the old one in the same transaction, and only while no Kings and
     // challengers game is in (otherwise the delete does nothing and the inserts fail on UNIQUE: nothing changes).
     async replaceSessions(slot, groups, nowIso) {
       await db.batch([
-        db.prepare("DELETE FROM sessions WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE slot = ?1 AND kind = 'kc' AND COALESCE(json_extract(state, '$.games'), 0) > 0)").bind(slot),
+        db.prepare("DELETE FROM sessions WHERE slot = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE slot = ?1 AND kind = 'kc' AND (COALESCE(json_extract(state, '$.games'), 0) > 0 OR COALESCE(json_extract(state, '$.tallied'), 0) = 1))").bind(slot),
         ...groups.map((g) => db.prepare('INSERT INTO sessions (slot, group_no, kind, state, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)').bind(slot, g.no, g.kind, JSON.stringify(g.state), nowIso)),
       ]);
     },
@@ -1255,6 +1431,7 @@ export function makeRepo(db) {
       const [a, b] = await db.batch([
         db.prepare(SET_BOOKED_SQL).bind(...bookedArgs(slot, personId, venue, nowIso, details, true)),
         db.prepare(SET_PAID_SQL).bind(slot, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
       ]);
       return (a.meta?.changes || 0) === 1 && (b.meta?.changes || 0) === 1;
     },
@@ -1267,9 +1444,12 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async payFromEmail(slot, venue, pricePence, players, nowIso) {
-      const r = await db.prepare(`UPDATE booked SET price_pence = ?3, players = ?4, paid_at = ?5 WHERE slot = ?1 AND venue = ?2 AND paid_at IS NULL
-        AND start IS NOT NULL AND minutes IS NOT NULL AND splitwise_state IS NULL AND texts_state IS NULL`)
-        .bind(slot, venue, pricePence, JSON.stringify(players), nowIso).run();
+      const [r] = await db.batch([
+        db.prepare(`UPDATE booked SET price_pence = ?3, players = ?4, paid_at = ?5 WHERE slot = ?1 AND venue = ?2 AND paid_at IS NULL
+          AND start IS NOT NULL AND minutes IS NOT NULL AND splitwise_state IS NULL AND texts_state IS NULL`)
+          .bind(slot, venue, pricePence, JSON.stringify(players), nowIso),
+        ...ATTEND_SYNC.map((q) => db.prepare(q).bind(slot, nowIso)),
+      ]);
       return (r.meta?.changes || 0) === 1;
     },
     // "Booked 2nd court": the court count alone, which the robot never reads, so anyone may set it.
@@ -1278,9 +1458,15 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     async clearBooked(slot, admin = false) {
-      const r = await db.prepare(`DELETE FROM booked WHERE slot = ?1 AND (paid_at IS NULL OR (?2 = 1 AND COALESCE(splitwise_state, '') IN ('', 'failed')))`)
-        .bind(slot, admin ? 1 : 0).run();
+      const [r] = await db.batch([
+        db.prepare(`DELETE FROM booked WHERE slot = ?1 AND (paid_at IS NULL OR (?2 = 1 AND COALESCE(splitwise_state, '') IN ('', 'failed')))`).bind(slot, admin ? 1 : 0),
+        db.prepare(ATTEND_CLEAR).bind(slot),
+      ]);
       return (r.meta?.changes || 0) === 1;
+    },
+    async listAttendance(fromDate) {
+      const r = await db.prepare('SELECT slot, person_id FROM attendance WHERE slot >= ? ORDER BY slot, person_id').bind(fromDate).all();
+      return r.results || [];
     },
     // The slots whose DM is done, under way, or given up: every row. A claimed row is final.
     async alertSlots(fromDate) {
@@ -1609,14 +1795,16 @@ export function cleanBooking(body, slot) {
 }
 
 // Booked and paid: a price in pounds (to the penny) and 1 to 16 distinct players who are on the list.
-export function cleanPaid(body, people) {
+// kept: the players already on this paid booking. A player removed since (28 Nov 2026) can stay on it, or be
+// taken off it, but never be added to a booking they were not on.
+export function cleanPaid(body, people, kept = []) {
   const raw = body.price;
   const price = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,4}(\.\d{1,2})?$/.test(raw.trim()) ? Number(raw) : NaN;
   if (!Number.isFinite(price) || Math.round(price * 100) < 1 || price > MAX_PRICE_POUNDS) return { error: `The price is a number of pounds, up to ${MAX_PRICE_POUNDS}` };
   if (!Array.isArray(body.players) || !body.players.length || body.players.length > 16) return { error: 'Pick who is playing (1 to 16 people)' };
   const ids = [...new Set(body.players.map(intId))];
   if (ids.some((id) => !id) || ids.length !== body.players.length) return { error: 'Each player is picked once, from the list' };
-  const known = new Set(people.map((p) => p.id));
+  const known = new Set([...people.map((p) => p.id), ...kept]);
   if (ids.some((id) => !known.has(id))) return { error: 'One of those players is not on the list' };
   return { pricePence: Math.round(price * 100), players: ids };
 }
@@ -1641,14 +1829,18 @@ async function addScore(repo, body, dates, nowIso, admin) {
   const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
   const side = (ids) => ids.map((id) => ({ id, level: levels.get(id), recent: recent.get(id) || 0 }));
   const result = clean.rated ? levelChanges({ a: side(clean.a), b: side(clean.b), sets: clean.sets }) : { changes: {} };
+  // The winners' chance by the levels at the time, friendlies too, for the giant killers board (28 Nov 2026).
+  const res = matchResult(clean.sets);
+  const avgOf = (ids) => ids.reduce((t, id) => t + levels.get(id), 0) / ids.length;
+  const winChance = res.winner ? r3(res.winner === 'a' ? expectedWin(avgOf(clean.a), avgOf(clean.b)) : expectedWin(avgOf(clean.b), avgOf(clean.a))) : null;
   const byId = new Map(rows.map((l) => [l.id, l]));
   // Each level moves by the score's change, after any 90-day drop the score now settles (taken once).
   const updates = Object.entries(result.changes).map(([id, d]) => {
     const n = Number(id);
-    return { id: n, settle: r3(levels.get(n) - byId.get(n).level), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: clean.playedOn };
+    return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: clean.playedOn };
   });
   try {
-    await repo.addScore({ ...clean, changes: result.changes, fingerprint }, updates, nowIso);
+    await repo.addScore({ ...clean, changes: result.changes, fingerprint, winChance }, updates, nowIso);
   } catch (e) {
     if (await repo.getMatchByKey(clean.key)) return null;                  // a double tap that raced: one score
     if (await repo.getLiveMatchByFingerprint(clean.playedOn, fingerprint)) return fail('That score is already in', 409);   // the other pair sent it at the same moment
@@ -1707,7 +1899,8 @@ async function addFeedback(repo, body, nowMs, nowIso) {
     for (const pid of four) {
       const had = cur.feedback[pid] || 0;
       const lvl = levelNow.get(pid);
-      const d = lvl == null ? 0 : r3(clampLevel(lvl + (want[pid] || 0) - had) - lvl);
+      const base = lvl ?? START_LEVEL;
+      const d = r3(clampLevel(base + (want[pid] || 0) - had) - base);
       if (r3(had + d)) next[pid] = r3(had + d);
       if (d) diffs.push([pid, d]);
     }
@@ -1740,7 +1933,7 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   const [rows, recentMatches, sessions] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.listSessions([slot])]);
   const levels = levelMap(rows, today);
   const levelOf = (id) => levels.get(id) ?? null;
-  const started = sessions.some((x) => x.kind === 'kc' && (x.state.games || 0) > 0);
+  const started = sessions.some((x) => x.kind === 'kc' && ((x.state.games || 0) > 0 || x.state.tallied));
   const action = body.action;
   if (action === 'start') {
     if (started) return fail('Kings and challengers has started: the teams stay as they are', 409);
@@ -1781,7 +1974,8 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   if (seen == null) return fail('Which game? Reload the page and try again', 400);
   if (seen !== session.version) return fail('Someone else just recorded a game: here is the latest', 409);
   if (action === 'kc-game') {
-    const step = kcApply(session.state, body.winner, intId(body.lost_by));
+    if (session.state.tallied) return fail("This court's points are typed in: Undo them to tap games instead", 409);
+    const step = kcApply(session.state, body.winner, intId(body.lost_by), { stayKing: intId(body.stay_king), cross: intId(body.cross) });
     if (step.error) return fail(step.error, 400);
     const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
     const side = (ids) => ids.map((id) => ({ id, level: levelOf(id), recent: recent.get(id) || 0 }));
@@ -1801,7 +1995,7 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     // A session counts once in a player's tally of scores (and locks their own level pick), at their first game in it.
     const updates = Object.entries(changes).map(([id, d]) => {
       const n = Number(id);
-      return { id: n, settle: r3(levels.get(n) - byId.get(n).level), readActive: byId.get(n).level_active_at, delta: d, matches: played.has(n) ? 0 : 1, activeAt: today };
+      return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: played.has(n) ? 0 : 1, activeAt: today };
     });
     const key = `kc-${session.id}-v${session.version}`;
     const token = Math.random().toString(36).slice(2, 12);
@@ -1815,6 +2009,34 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     // Ours only if the game under this key carries this request's token: a second phone that sent a
     // different result for the same game is told so, never "Game in".
     if ((await repo.getMatchByKey(key))?.fingerprint !== `${key}#${token}`) return fail('Someone else just recorded that game: here is the latest', 409);
+    return null;
+  }
+  if (action === 'kc-tally') {
+    if (session.state.tallied) return fail("This court's points are already in: Undo them to change them", 409);
+    if ((session.state.games || 0) > 0) return fail('Games are tapped in on this court, so its points are already counted', 409);
+    const players = session.state.players || [];
+    const clean = cleanTally(players, body.points);
+    if (clean.error) return fail(clean.error, 400);
+    // Rated only when everyone has a level (everyone does since 28 Nov 2026: a blank one reads 2.5).
+    const rated = players.every((id) => levelOf(id) != null);
+    const changes = rated ? tallyChanges(clean.points, levelOf) : {};
+    const byId = new Map(rows.map((l) => [l.id, l]));
+    const updates = Object.entries(changes).map(([id, d]) => {
+      const n = Number(id);
+      return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: 1, activeAt: today };
+    });
+    const key = `kc-${session.id}-v${session.version}`;
+    const token = Math.random().toString(36).slice(2, 12);
+    const st = session.state;
+    const snapshot = { kings: st.kings, challengers: st.challengers, queue: st.queue, streak: st.streak, points: st.points, games: st.games || 0, tallied: false, key };
+    const state = { ...st, points: clean.points, tallied: true, history: [...(st.history || []), snapshot].slice(-KC_HISTORY) };
+    try {
+      await repo.addKcGame(session.id, session.version, token, state, { key, playedOn: today, a: players, b: [], enteredBy: who || 0, changes, rated }, updates, nowIso);
+    } catch (e) {
+      if (await repo.getMatchByKey(key)) return fail('Someone else just changed this court: here is the latest', 409);
+      throw e;
+    }
+    if ((await repo.getMatchByKey(key))?.fingerprint !== `${key}#${token}`) return fail('Someone else just changed this court: here is the latest', 409);
     return null;
   }
   if (action === 'kc-undo') {
@@ -1844,7 +2066,7 @@ async function loadMatchDay(repo, bookedSlots) {
     const st = x.state;
     const g = x.kind === 'match'
       ? { no: x.no, kind: 'match', version: x.version, players: st.players || [], a: st.a || [], b: st.b || [], mode: st.mode }
-      : { no: x.no, kind: 'kc', version: x.version, players: st.players || [], kings: st.kings || [], challengers: st.challengers || [], queue: st.queue || [], streak: st.streak || 0, points: st.points || {}, games: st.games || 0, canUndo: (st.history || []).length > 0, mode: st.mode };
+      : { no: x.no, kind: 'kc', version: x.version, players: st.players || [], kings: st.kings || [], challengers: st.challengers || [], queue: st.queue || [], streak: st.streak || 0, points: st.points || {}, games: st.games || 0, tallied: !!st.tallied, canUndo: (st.history || []).length > 0, mode: st.mode };
     const day = out[x.slot] || (out[x.slot] = { note: st.note || '', sitOut: [], groups: [] });
     if (Array.isArray(st.sitOut) && st.sitOut.length) day.sitOut = st.sitOut;
     day.groups.push(g);
@@ -1861,11 +2083,23 @@ async function handleAdmin(body, env, repo, nowMs, dates, nowIso) {
       const clean = cleanName(body.real_name);
       if (clean.error) return fail(clean.error, 400);
       realName = clean.name;
-      // Two people shown with one name would also make that name find the wrong one.
+      // Two people shown with one name would also make that name find the wrong one (a removed player too:
+      // typing it would put them back).
       const f = foldName(realName);
-      if ((await repo.listPeople()).some((p) => p.id !== id && (foldName(p.name) === f || (p.realName && foldName(p.realName) === f)))) return fail('Someone else already has that name', 409);
+      const other = (await repo.listAllPeople()).find((p) => p.id !== id && (foldName(p.name) === f || (p.realName && foldName(p.realName) === f)));
+      if (other) return fail(other.removedAt ? 'A removed player has that name: put them back instead' : 'Someone else already has that name', 409);
     }
     await repo.setRealName(id, realName);
+  } else if (body.action === 'remove') {
+    // Off the list (Kevin, 28 Nov 2026): their ticks stop counting and every picker leaves them out; their
+    // row stays, so old scores, levels and paid bookings keep their name.
+    const id = intId(body.id);
+    if (!id || !(await repo.removePerson(id, nowIso))) return fail('That player is not on the list', 404);
+  } else if (body.action === 'restore') {
+    const id = intId(body.id);
+    const p = id ? (await repo.listAllPeople()).find((x) => x.id === id) : null;
+    if (!p || !p.removedAt) return fail('That player is not removed', 404);
+    if (!(await repo.restorePerson(id)) && !(await repo.getPerson(id))) return fail('The group list is full. Remove someone first.', 409);
   } else if (body.action === 'level') {
     const id = intId(body.id);
     if (!id || !(await repo.getPerson(id))) return fail('No such person', 404);
@@ -1887,7 +2121,7 @@ async function handleAdmin(body, env, repo, nowMs, dates, nowIso) {
     const b = await repo.getBooked(slot);
     if (!b || !b.venue || !b.start || !b.minutes) return fail('Mark the hour as booked first, with its venue, start and length', 409);
     if (body.action === 'paid') {
-      const paid = cleanPaid(body, await repo.listPeople());
+      const paid = cleanPaid(body, await repo.listPeople(), b.paid_at ? parseIds(b.players) : []);
       if (paid.error) return fail(paid.error, 400);
       if (!(await repo.setPaid(slot, paid.pricePence, paid.players, nowIso))) return fail('This booking is already with the robot or in Splitwise. Change it in Splitwise.', 409);
     } else if (!(await repo.clearPaid(slot))) {
@@ -1944,7 +2178,7 @@ async function handleRobotPaid(request, env, repo, nowMs) {
   const nowIso = new Date(nowMs).toISOString();
   if (request.method === 'GET') {
     const cfg = venueConfig(env);
-    const people = new Map((await repo.listPeople()).map((p) => [p.id, p]));
+    const people = new Map((await repo.listAllPeople()).map((p) => [p.id, p]));   // a removed player on a paid booking still pays
     const rows = await repo.listPaidPending(addDays(londonDates(nowMs)[0], -PAID_KEEP_DAYS));
     const bookings = rows.map((b) => {
       const [, date] = SLOT_RE.exec(b.slot);
@@ -2023,10 +2257,13 @@ async function earlierPaid(env, repo, today) {
 
 async function loadState(env, repo, nowMs, admin = false) {
   const dates = londonDates(nowMs);
-  const [{ pulse, availability }, people, votes, booked] = await Promise.all([
-    loadAvailability(repo), repo.listPeople(), repo.listVotes(dates[0]), repo.listBooked(dates[0]),
+  const [{ pulse, availability }, everyone, votes, booked] = await Promise.all([
+    loadAvailability(repo), repo.listAllPeople(), repo.listVotes(dates[0]), repo.listBooked(dates[0]),
   ]);
+  const people = everyone.filter((p) => !p.removedAt);
   const state = computeState({ people, votes, booked, availability, dates, nowMs, cfg: venueConfig(env) });
+  // Removed players' names, for old scores, boards and paid bookings only: no phone can pick them.
+  state.gone = everyone.filter((p) => p.removedAt).map((p) => ({ id: p.id, name: p.realName || p.name }));
   state.availability.stale = pulseDue(pulse, nowMs);
   state.earlier = await earlierPaid(env, repo, dates[0]);
   state.levels = await loadLevels(repo, dates[0], nowMs);
@@ -2039,6 +2276,24 @@ async function loadLevels(repo, today, nowMs) {
   const [levels, matches] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS))]);
   const voters = await repo.listFeedback(matches.filter((m) => m.playedOn >= addDays(today, -30)).map((m) => m.id));
   return computeLevels({ levels, matches, voters: voters.map((v) => ({ match_id: v.match_id, from_id: v.from_id })), today, nowMs });
+}
+
+// The league boards for this month and last month (28 Nov 2026), read once when the page opens.
+async function loadBoards(repo, today) {
+  const month = today.slice(0, 7);
+  const prev = monthBefore(month);
+  const from = `${prev}-01`;
+  const [matches, sessions, attendance] = await Promise.all([repo.listMatches(from), repo.listSessionsFrom(from), repo.listAttendance(from)]);
+  return [month, prev].map((m) => monthBoards({ matches, sessions, attendance, month: m, today }));
+}
+async function handleRobotAwards(request, env, repo, nowMs) {
+  if (!keyOk(request.headers.get('X-Robot-Key'), env.ROBOT_KEY)) return fail('Robot key needed', 401);
+  if (request.method !== 'GET') return fail('Not found', 404);
+  const today = londonDates(nowMs)[0];
+  const [, last] = await loadBoards(repo, today);
+  const everyone = await repo.listAllPeople();
+  const names = new Map(everyone.map((p) => [p.id, p.realName || p.name]));
+  return json({ ok: true, month: last.month, text: awardsText(last, (id) => names.get(id) || 'someone'), people: everyone.filter((p) => !p.removedAt).map((p) => p.id) });
 }
 
 // Read Pulse (when due), then run the alert check on the fresh state. Never throws: it runs inside
@@ -2141,8 +2396,13 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
     if (path === '/api/robot/paid') return await handleRobotPaid(request, env, repo, nowMs);
     if (path === '/api/robot/booking') return await handleRobotBooking(request, env, repo, nowMs);
     if (path === '/api/robot/setup') return await handleRobotSetup(request, env, repo, nowMs);
+    if (path === '/api/robot/awards') return await handleRobotAwards(request, env, repo, nowMs);
     const admin = isAdmin(request, env);
 
+    if (path === '/api/boards' && request.method === 'GET') {
+      const today = londonDates(nowMs)[0];
+      return json({ ok: true, today, months: await loadBoards(repo, today) });
+    }
     if (path === '/api/state' && request.method === 'GET') {
       const state = await loadState(env, repo, nowMs, admin);
       if (state.availability.stale && await repo.claimRefresh(nowMs, REFRESH_GUARD_MS)) {
@@ -2186,25 +2446,28 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
       }
       const clean = cleanName(body.name);
       if (clean.error) return fail(clean.error, 400);
-      const people = await repo.listPeople();
+      const everyone = await repo.listAllPeople();
       // The name a player gave themselves, or the real name Kevin set: either finds the same person.
       const fold = foldName(clean.name);
-      const found = people.find((p) => foldName(p.name) === fold || (p.realName && foldName(p.realName) === fold));
+      const named = (p) => foldName(p.name) === fold || (p.realName && foldName(p.realName) === fold);
+      const found = everyone.find((p) => !p.removedAt && named(p));
       if (found) return json(found);
-      if (people.length >= MAX_PEOPLE) return fail('The group list is full. Ask Kevin.', 409);
+      // A removed player typing their name comes back, level and ticks intact (Kevin, 28 Nov 2026).
+      const gone = everyone.find((p) => p.removedAt && named(p));
+      if (gone) {
+        const took = await repo.restorePerson(gone.id);
+        const back = await repo.getPerson(gone.id);              // or another phone put them back a moment ago
+        if (!took && !back) return fail('The group list is full. Ask Kevin.', 409);
+        return json({ ...back, back: true });
+      }
+      if (everyone.filter((p) => !p.removedAt).length >= MAX_PEOPLE) return fail('The group list is full. Ask Kevin.', 409);
       const person = await repo.addPerson(clean.name, nowIso);
       if (!person) return fail('Could not save that name. Try again.', 500);
       return json(person);
     }
 
-    if (path === '/api/level') {
-      const id = intId(body.person_id);
-      const level = cleanLevel(body.level);
-      if (!id || !(await repo.getPerson(id))) return fail('No such person', 404);
-      if (level == null) return fail('A level is a number from 0 to 7', 400);
-      if (!(await repo.setLevel(id, level, dates[0], true))) return fail('Your level has moved with your scores now: only Kevin can change it', 409);
-      return json({ ...(await loadState(env, repo, nowMs, admin)), admin });
-    }
+    // Players no longer pick their own level (Kevin, 28 Nov 2026): everyone starts at START_LEVEL.
+    if (path === '/api/level') return fail(`Everyone starts at ${START_LEVEL}: your level moves with your scores, and Kevin can change it`, 403);
     if (path === '/api/score') {
       const r = await addScore(repo, body, dates, nowIso, admin);
       if (r) return r;
@@ -2259,7 +2522,7 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
         // everything). Checked before anything is written, so a bad price never leaves half a save.
         const withPaid = body.price !== undefined || body.players !== undefined;
         if (withPaid && !admin) return fail("The price goes in on Kevin's phone", 403);
-        const paid = withPaid ? cleanPaid(body, await repo.listPeople()) : null;
+        const paid = withPaid ? cleanPaid(body, await repo.listPeople(), existing?.paid_at ? parseIds(existing.players) : []) : null;
         if (paid && paid.error) return fail(paid.error, 400);
         // A price needs the start and the length, as Booked and paid always did: the robot's entry and texts say them.
         if (paid && !((details.start ?? existing?.start) && (details.minutes ?? existing?.minutes))) return fail('Mark the hour as booked with its start and length', 400);

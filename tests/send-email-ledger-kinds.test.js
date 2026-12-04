@@ -52,7 +52,18 @@ def fake_worker(url, payload=None):
         sys.exit(a["failWith"])
     return {"id": "msg-%d" % len(calls)}
 m.worker_call = fake_worker
-m.api = lambda method, url, payload=None: {}
+import urllib.parse
+def fake_api(method, url, payload=None):
+    u = urllib.parse.unquote_plus(url)
+    if "LAST_MODIFIED_TIME({Agent Output})" in u:
+        # The two reads of card_changed_since_approval: exactly one matches, as Airtable answers.
+        if a.get("cardUnknown"):
+            return {"records": []}
+        res.setdefault("cardReads", []).append(u.split("filterByFormula=")[1].split("&")[0])
+        hit = bool(a.get("cardChanged")) != ("NOT(IS_AFTER" in u)
+        return {"records": [{"id": "recKho3l7jJKk9T0t"}] if hit else []}
+    return {}
+m.api = fake_api
 def fake_search(q, account):
     searches.append([q, account])
     if "newer_than:30d" in q:
@@ -227,6 +238,167 @@ describe('a second email on one task (finding 20261002-agent-dispatch-716, 7 Oct
       to: ['bookings@second-contractor.test'], cc: [], subject: 'Book a gas safety check - 1 Example Road' }];
     const r = run({ cmd: 'send', rows, output: SECOND, approvedAt: '2026-10-07T19:23:10.772Z' });
     expect(r.message).toMatch(/has an unfinished send .*resolve-intent/s);
+    expect(r.calls).toHaveLength(0);
+  });
+});
+
+describe('a second email to the same people goes only on a card that says the first one went (1 Dec 2026)', () => {
+  // 17 Nov to 1 Dec 2026: five approved follow-ups in a thread were refused for their subject, the agent
+  // changed only the subject, and Kevin approved the same words twice. Every name and address is invented.
+  const LATER = '2099-01-01T00:00:00.000Z';
+  const CARD = 'TO: lettings@example-agent.test\nSUBJECT: Re: Flats 1 and 2, 9 Example Street\n---\nHello Sam,\n\n'
+    + 'Before we move the flats to the new agent, which office will hold the keys?\n\nKind regards,\nKevin Brittain';
+  const REPLY = CARD.replace('Before we move the flats to the new agent, which office will hold the keys?',
+    'Thank you for confirming the keys. We will send the signed forms back by return.');
+  // The first send, re-stamped at a fixed time so a card can name it.
+  const sentAt = (ts, card = CARD) => {
+    const a = run({ cmd: 'send', rows: [], output: card });
+    return a.ledger.map((r) => ({ ...r, ts }));
+  };
+  const declare = (time, card) => `FOLLOW-UP TO: ${time}\n${card}`;
+
+  it('a declared follow-up naming the newest send goes, same subject, and the line never reaches the recipient', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER });
+    expect(r.message).toBeUndefined();
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].subject).toBe('Re: Flats 1 and 2, 9 Example Street');
+    expect(r.calls[0].text).not.toMatch(/FOLLOW-UP/);
+  });
+
+  it('a wrong or stale time is refused and says which send it must name', () => {
+    const rows = [...sentAt('2026-11-20T18:03:40.000Z'),
+      ...sentAt('2026-11-22T09:15:02.000Z', REPLY.replace('signed forms', 'signed inventory'))];
+    for (const time of ['2026-11-20T18:03Z', '2026-11-22T09:16Z', '2026-12-01T10:00Z']) {
+      const r = run({ cmd: 'send', rows, output: declare(time, REPLY), approvedAt: LATER });
+      expect(r.calls).toHaveLength(0);
+      expect(r.message).toMatch(/newest send on this task to these people went at 2026-11-22T09:15Z/);
+    }
+  });
+
+  it('a line naming a send when nothing went to these people is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const other = REPLY.replace('lettings@example-agent.test', 'office@other-agent.test');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', other), approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/nothing has been sent on this task to these people/);
+  });
+
+  it('with no line, the subject rule refuses as before and prints the exact line to add, never a new subject', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: REPLY, approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/already went at 2026-11-20T18:03:40.000Z/);
+    expect(r.message).toMatch(/Put this line on the card and submit it, so Kevin approves it knowing the first one went: FOLLOW-UP TO: 2026-11-20T18:03Z\./);
+    expect(r.message).toMatch(/Never change the subject to get past this/);
+  });
+
+  it('an identical body is refused even with a correct FOLLOW-UP line', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', CARD), approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/this exact email already went at 2026-11-20T18:03:40.000Z/);
+    expect(r.message).toMatch(/If nothing new is needed, record that it already went and close the card/);
+    expect(r.message).toMatch(/the email has to say in its own words what is different .* FOLLOW-UP TO: 2026-11-20T18:03Z\. Never change the subject/s);
+    expect(r.message).not.toMatch(/Do not put it back/);
+  });
+
+  it('a changed subject no longer gets the same body past the gate', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const renamed = CARD.replace('9 Example Street', '9 Example Street - update 25 November');
+    const r = run({ cmd: 'send', rows, output: renamed, approvedAt: LATER });
+    expect(r.calls).toHaveLength(0);
+    expect(r.message).toMatch(/this exact email already went/);
+    expect(r.message).not.toMatch(/change the subject(?! to get past)/i);
+  });
+
+  it('hash-only and hash-less rows behave as before: a greeting edit on the same subject is refused, a new subject and new words go', () => {
+    const hashed = sentAt('2026-11-20T18:03:40.000Z');
+    const greeting = CARD.replace('Hello Sam,', 'Dear Sam,');
+    expect(run({ cmd: 'send', rows: hashed, output: greeting, approvedAt: LATER }).calls).toHaveLength(0);
+    const bare = hashed.map(({ bodyHash, ...r }) => r);
+    expect(run({ cmd: 'send', rows: bare, output: greeting, approvedAt: LATER }).calls).toHaveLength(0);
+    const fresh = REPLY.replace('SUBJECT: Re: Flats 1 and 2, 9 Example Street', 'SUBJECT: Signed forms for the flats');
+    expect(run({ cmd: 'send', rows: hashed, output: fresh, approvedAt: LATER }).calls).toHaveLength(1);
+    expect(run({ cmd: 'send', rows: bare, output: CARD.replace('SUBJECT: Re:', 'SUBJECT: Fresh:'), approvedAt: LATER }).calls).toHaveLength(1);
+  });
+
+  it('a FOLLOW-UP line inside the email, or two of them, is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const inBody = REPLY.replace('Hello Sam,', 'Hello Sam,\nFOLLOW-UP TO: 2026-11-20T18:03Z');
+    const a = run({ cmd: 'send', rows, output: inBody, approvedAt: LATER });
+    expect(a.calls).toHaveLength(0);
+    expect(a.message).toMatch(/sits inside the email/);
+    const twice = declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY));
+    expect(run({ cmd: 'send', rows, output: twice, approvedAt: LATER }).calls).toHaveLength(0);
+  });
+
+  it('the line counts only if it was on the card when Kevin approved: a card written since is refused', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const changed = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardChanged: true });
+    expect(changed.calls).toHaveLength(0);
+    expect(changed.message).toMatch(/card text changed after Kevin approved it.*must be submitted again/s);
+    const same = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardChanged: false });
+    expect(same.calls).toHaveLength(1);
+    // Both reads ran, each the other's control, on this task's Agent Output against Approved At.
+    expect(same.cardReads).toHaveLength(2);
+    expect(same.cardReads[0]).toContain("RECORD_ID()='recKho3l7jJKk9T0t'");
+    const unknown = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: LATER, cardUnknown: true });
+    expect(unknown.calls).toHaveLength(0);
+    expect(unknown.message).toMatch(/could not be proved the line was on the card/);
+  });
+
+  it('the shared parser (the submit gate\'s too) takes one line above the headers, keeps it out of the email, refuses the rest', () => {
+    const SHARED = JSON.stringify(path.join(root, 'scripts'));
+    const parse = (output) => JSON.parse(execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, ${SHARED})
+import agent_email_format as f
+try:
+    print(json.dumps({"ok": f.parse_output(sys.stdin.read())}))
+except f.EmailFormatError as e:
+    print(json.dumps({"error": str(e)}))
+`], { input: output, encoding: 'utf8' }));
+    const ok = parse(declare('2026-11-20T18:03Z', REPLY)).ok;
+    expect(ok.followUpTo).toBe('2026-11-20T18:03Z');
+    expect(ok.subject).toBe('Re: Flats 1 and 2, 9 Example Street');
+    expect(ok.body).not.toMatch(/FOLLOW-UP/);
+    expect(parse(REPLY).ok.followUpTo).toBeNull();
+    expect(parse(declare('2026-11-20T18:03Z', declare('2026-11-20T18:03Z', REPLY))).error).toMatch(/2 FOLLOW-UP TO lines/);
+    expect(parse(REPLY.replace('Hello Sam,', 'Hello Sam,\nFOLLOW-UP TO: 2026-11-20T18:03Z')).error).toMatch(/sits inside the email/);
+  });
+
+  it('an ordinary "Follow-up to:" sentence in the email is prose: it parses and sends; a loose head line is refused', () => {
+    const SHARED = JSON.stringify(path.join(root, 'scripts'));
+    const parse = (output) => JSON.parse(execFileSync('python3', ['-c', `
+import json, sys
+sys.path.insert(0, ${SHARED})
+import agent_email_format as f
+try:
+    print(json.dumps({"ok": f.parse_output(sys.stdin.read())}))
+except f.EmailFormatError as e:
+    print(json.dumps({"error": str(e)}))
+`], { input: output, encoding: 'utf8' }));
+    for (const prose of ['Follow-up to: our call on Monday, the quote is fine.', 'FOLLOW-UP TO: our call on Monday, the quote is fine.',
+                         'follow-up to: 2026-11-20T18:03Z']) {
+      const card = REPLY.replace('Hello Sam,', `Hello Sam,\n${prose}`);
+      const p = parse(card);
+      expect(p.error).toBeUndefined();
+      expect(p.ok.body).toContain(prose);
+      expect(p.ok.followUpTo).toBeNull();
+    }
+    // A FOLLOW-UP TO head line with no date-shaped time is refused, never skipped.
+    expect(parse(declare('last Tuesday', REPLY)).error).toMatch(/write the follow-up line exactly as/);
+    // And the send itself goes: a new body with the prose line, no earlier send to these people.
+    const r = run({ cmd: 'send', rows: [], output: REPLY.replace('Hello Sam,', 'Hello Sam,\nFollow-up to: our call on Monday, the quote is fine.') });
+    expect(r.message).toBeUndefined();
+    expect(r.calls[0].text).toContain('Follow-up to: our call on Monday');
+  });
+
+  it('nothing approved since the last send still refuses, line or not', () => {
+    const rows = sentAt('2026-11-20T18:03:40.000Z');
+    const r = run({ cmd: 'send', rows, output: declare('2026-11-20T18:03Z', REPLY), approvedAt: '2026-11-19T00:00:00.000Z' });
+    expect(r.message).toMatch(/nothing has been approved since/);
     expect(r.calls).toHaveLength(0);
   });
 });

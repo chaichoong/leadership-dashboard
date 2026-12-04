@@ -338,7 +338,7 @@ def task(status="Today", outcome="", output="", notes="[24 Sep 2026 09:30 — ro
     return {"id": "recROY00000000001", "fields": {AF["name"]: "ROY: Tell her Tuesday", AF["status"]: status,
         AF["approvalOutcome"]: outcome, AF["agentOutput"]: output, AF["notes"]: notes,
         AF["approvalFeedback"]: feedback, AF["plainSummary"]: summary}}
-EMAIL = "TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nHi Stacey,\\n\\nThe plumber comes Tuesday.\\n\\nRoy Lavin\\nAgile Lets\\n\\n**Carrying this out will involve:** sending the email above."
+EMAIL = "TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nHi Stacey,\\n\\nThe plumber comes Tuesday.\\n\\nAgile Lets\\n\\n**Carrying this out will involve:** sending the email above."
 TEXT = "TO: info@agilelets.co.uk\\nFROM: info@agilelets.co.uk\\nSUBJECT: Re: [SMS] Stacey Cole: boiler\\n---\\nHi Stacey, the plumber comes Tuesday. Roy, Agile Lets\\n\\n> SMS_BRIDGE_ID:conv98765\\n\\n**Carrying this out will involve:** texting Stacey."
 def step(t, tier1=False):
     s = ra.next_note(t, tier1, AF, ad.HANDLED_MARK)
@@ -448,18 +448,21 @@ H = "TO: info@agilelets.co.uk\\nFROM: info@agilelets.co.uk\\nSUBJECT: Re: [SMS] 
   it('the right shape passes; each broken part is refused', () => {
     const r = py(`${V}
 print(json.dumps([
-  v(H + "Tuesday. Roy, Agile Lets\\n\\n> SMS_BRIDGE_ID:conv98765"),
+  v(H + "We can come on Tuesday. Agile Lets\\n\\n> SMS_BRIDGE_ID:conv98765"),
   v(H + "Tuesday. Roy\\n\\nSMS_BRIDGE_ID:conv98765"),
   v(H + "> SMS_BRIDGE_ID:conv98765"),
   v(H + "Tuesday. Roy\\n\\n> no marker here"),
   v(H.replace("Re: [SMS]", "Update:") + "Tuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
   v(H.replace("FROM: info@agilelets.co.uk", "FROM: kevinbrittain@gmail.com") + "Tuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
   v("TO: info@agilelets.co.uk, stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Re: [SMS] x\\n---\\nTuesday\\n\\n> SMS_BRIDGE_ID:conv98765"),
-  v("TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nTuesday.\\n\\nRoy Lavin\\nAgile Lets"),
+  v("TO: stacey@example.com\\nFROM: info@agilelets.co.uk\\nSUBJECT: Your boiler\\n---\\nWe can come on Tuesday.\\n\\nAgile Lets"),
+  v(H + "We can come on Tuesday. Roy, Agile Lets\\n\\n> SMS_BRIDGE_ID:conv98765"),
 ]))`);
     expect(r[0]).toBe('');
     for (const bad of r.slice(1, 7)) expect(bad).toMatch(/only ever a reply to a tenant's text/);
     expect(r[7]).toBe('');
+    // The words above the quote are texted to the tenant, so they are signed as a text is (Kevin, 26 Nov 2026).
+    expect(r[8]).toMatch(/SMS bridge signs with 'Roy'/);
   });
   it("the quote rule matches the bridge's own (drift)", () => {
     const bridge = readFileSync(resolve(ROOT, 'workers/sms-email-bridge/worker.js'), 'utf8')
@@ -588,7 +591,7 @@ exit 0
     const { run } = setup();
     const r = run('');
     expect(r.rc).toBe(0);
-    expect(r.calls).toEqual(['ra poll', 'ra tell', 'ra waiting']);
+    expect(r.calls).toEqual(['ra poll', 'ra replies', 'ra tell', 'ra waiting']);
     expect(r.runs).toEqual([]);
   });
   it("a waiting request: the queue is read WITH the Roy flag, claude works exactly those ids, Roy is told after", () => {
@@ -614,7 +617,7 @@ exit 0
     execFileSync('/bin/mkdir', ['-p', join(dir, 'logs', 'run.lock')]);
     writeFileSync(join(dir, 'logs', 'run.lock', 'pid'), '999999');
     const r = run('');
-    expect(r.calls).toEqual(['ra poll', 'ra tell', 'ra waiting']);
+    expect(r.calls).toEqual(['ra poll', 'ra replies', 'ra tell', 'ra waiting']);
     expect(existsSync(join(dir, 'logs', 'run.lock'))).toBe(false);
   });
 });

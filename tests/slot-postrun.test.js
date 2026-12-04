@@ -491,7 +491,8 @@ print(json.dumps({"who": a[a.index("--who") + 1], "args": a[2:], "serving": os.e
     expect(existsSync(join(wa, 'requests', qname))).toBe(false);
     const res = JSON.parse(readFileSync(join(wa, 'results', qname), 'utf8'));
     expect(res.who).toBe('Pat Example');
-    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60', '--limit', '40']);
+    // No forced cap (finding 20261119-agent-dispatch-1367): the window bounds the read, not a newest-40 limit.
+    expect(res.args).toEqual(['--who', 'Pat Example', '--days', '60']);
     expect(res.serving).toBe('1');          // the refusal of the post-run's own read is final, never re-queued
     expect(res.claudecode).toBe(false);
 

@@ -181,6 +181,9 @@ def read_may_be_stale(now=None, status_path=None, env=None):
 # (regex, retired on, what replaced it). Keep each pattern specific enough that
 # it cannot match a sentence describing the rule as history. Add a line here in
 # the same change that retires the rule; that is the whole protocol.
+SIGNOFF_FIX = ("property mail and texts from info@ are written as \"we\" and signed Agile Lets alone; the head "
+               "of property may be named in the body, in the third person, as the contact for access")
+
 RETIRED = [
     # The certificate price cap (Decisions/2026-10-19 Delete the certificate booking price cap;
     # findings 20261020-phase-2-1006 and 20261018-phase-5-976). Every certificate booking is a
@@ -316,7 +319,7 @@ RETIRED = [
     # robots' files 18 Nov 2026). Four of the losing lines, so a surface that still states one is stale.
     (r"(?i)knows? him as the landlord", "2026-11-16",
      "every email to a letting agent, AGENT RENT LATE included, goes from info@agilelets.co.uk signed "
-     "Roy Lavin, Agile Lets"),
+     "Agile Lets"),
     (r"(?i)one to three (recipients|tradespeople|companies)", "2026-11-16",
      "a quote request is one company per email; several companies are several separate emails"),
     (r"(?i)out of agent work entirely", "2026-11-16",
@@ -324,7 +327,84 @@ RETIRED = [
     (r"90%\+, 30 days", "2026-11-16",
      "the trust bar (20+ decisions, 90%+, clean last 10, rolling 30 days) must hold on every day of "
      "the last 90 days before any robot or category moves up a level"),
+    (r"(?i)should its agent finish it now", "2026-12-01",
+     "no 'shall I?' cards: a task with nothing landed goes back to its agent once to land it, and only a "
+     "second miss (or 48 hours with nothing landed) reaches Kevin, as one card carrying what the robots wrote"),
+    # Property mail is signed Agile Lets (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU), retiring the
+    # sign-off in the head of property's name (16 Nov 2026) and the first-person rule (22 Oct 2026). A surface
+    # that still tells a robot to sign in his name, or to write as him, is stale. "never sign as Roy" (the
+    # signature rule in BINDING-RULES) does not fire: it forbids the old shape. Each carries the exemption
+    # signoff_line_exempt (the attack on PR 1066, finding 8): a dated line from before the ruling, a line that
+    # says the rule changed, and any line about Adobe or the signer box, whose wording is protected.
+    (r"(?i)signed \"?Roy\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)ends \"?Roy Lavin\"? then", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bRoy(?: Lavin)?,? ?(?:[-–|/]|then|at|of|from|for)? ?Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)writing as Roy\b|written as Roy\b|written by Roy\b|write as Roy\b|in Roy['’]s voice", "2026-11-26",
+     SIGNOFF_FIX),
+    (r"^\s*(?:Roy(?: Lavin)?|R\.? ?Lavin|Mr\.? R\.? Lavin)\s*$", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsign(?:s|ed|ing)?[ -]?off (?:as|with|by|in the name of|under) \"?(?:Mr\.? )?R(?:oy\b|\.? ?Lavin\b)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsign-?off ?(?:is|reads|will be|should be|stays|remains|of|:) ?\"?(?:Mr\.? )?R(?:oy\b|\.? ?Lavin\b)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:regards|thanks|thank you|wishes|cheers|sincerely|faithfully|best)[,.]?\s*\"?Roy\b(?!['’]s)",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:in|under) Roy(?: Lavin)?['’]s name\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)(?<!never )\bsign(?:s|ed)? (?:emails?|mail|messages?|texts?|letters?|it|them|each) (?:as|for) Roy\b",
+     "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bfirst person\b.{0,40}\bRoy\b|\bRoy\b.{0,40}\bfirst person\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\b(?:from|as) Roy(?: Lavin)?,? (?:at|of) Agile Lets\b", "2026-11-26", SIGNOFF_FIX),
+    (r"(?i)\bsignature (?:is|reads|of) \"?Roy\b", "2026-11-26", SIGNOFF_FIX),
 ]
+
+# The sign-off patterns read a line about the OLD rule the same as a line stating it, so they carry their own
+# exemptions (the attack on PR 1066, finding 8). A line that starts with a date before the ruling is history (the
+# decision logs); a line with a history word ANYWHERE in it describes the change ("Until 26 Nov 2026 mail was
+# signed Roy Lavin"); and a line about Adobe or the signer box is never read, because "Roy Lavin" is the protected
+# Adobe signer anchor there and a "fix" to it would break the signing.
+SIGNOFF_RULING_DAY = "2026-11-26"
+SIGNOFF_HISTORY_RE = re.compile(
+    r"\b(?:supersed\w*|retired|retire[sd]?|replac\w*|until|previously|formerly|used to|no longer|old rule|"
+    r"was signed|were signed|before 26 Nov|history)\b", re.I)
+SIGNOFF_ADOBE_RE = re.compile(r"\badobe\b|\bsigner box\b|\bsigner[- ]field\b|\bsignature box\b|\bsigner anchor\b|"
+                              r"\bASSIGN_ANCHOR\b|\be-?signature\b", re.I)
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                       "dec"), 1)}
+LINE_DATE_RE = re.compile(r"^[\s>*#|_\[(-]*(?:(20\d\d)-(\d\d)-(\d\d)|(\d{1,2}) ([A-Za-z]{3})[a-z]* (20\d\d))")
+
+
+def line_date(line):
+    """The ISO date a line STARTS with (2026-10-22, [22 Oct 2026, - 22 October 2026), or ""."""
+    m = LINE_DATE_RE.match(line or "")
+    if not m:
+        return ""
+    if m.group(1):
+        return "%s-%s-%s" % (m.group(1), m.group(2), m.group(3))
+    mon = _MONTHS.get(m.group(5).lower())
+    return "%s-%02d-%02d" % (m.group(6), mon, int(m.group(4))) if mon else ""
+
+
+# The new rule as the live files state it (round 4 of PR 1066, 2 Dec 2026): a line that carries the ruling's own
+# date or card id, or that forbids the old way ("never in Roy's name", "not as Roy"), states the new rule.
+SIGNOFF_RULING_MARK_RE = re.compile(r"\b26 Nov(?:ember)? 2026\b|\b2026-11-26\b|\brecVkxhoYY0BrTSJU\b", re.I)
+SIGNOFF_FORBIDS_RE = re.compile(
+    r"\b(?:never|not|nor|no longer)\b[ \t]+(?:[\w'’-]+[ \t]+){0,3}?(?:in|as|under|with|from|by)[ \t]+(?:the[ \t]+)?"
+    r"Roy\b", re.I)
+ISO_DATE_RE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
+
+
+def signoff_line_exempt(line):
+    """True when a sign-off pattern's hit on this line is history, Adobe's, or the new rule, never the old rule."""
+    line = line or ""
+    day = line_date(line)
+    # A date before the ruling anywhere in the line (a past ruling's file name, a log line) makes it history.
+    earlier = any(d < SIGNOFF_RULING_DAY for d in ISO_DATE_RE.findall(line))
+    return bool((day and day < SIGNOFF_RULING_DAY) or earlier or SIGNOFF_HISTORY_RE.search(line)
+                or SIGNOFF_ADOBE_RE.search(line) or SIGNOFF_RULING_MARK_RE.search(line)
+                or SIGNOFF_FORBIDS_RE.search(line))
+
+
+# The patterns signoff_line_exempt applies to: every RETIRED entry dated the day of the ruling.
+SIGNOFF_PATTERNS = frozenset(pat for pat, since, _fix in RETIRED if since == SIGNOFF_RULING_DAY)
 
 # A line that is describing the old rule, not stating it.
 HISTORY = re.compile(
@@ -396,6 +476,8 @@ def scan_text(text, path, retired=RETIRED, history_below_marker=False):
             if not m:
                 continue
             if hist and hist.start() < m.start():
+                continue
+            if pat in SIGNOFF_PATTERNS and signoff_line_exempt(line):
                 continue
             hits.append({"file": path, "line": n, "pattern": pat,
                          "retired": since, "fix": fix,
@@ -545,6 +627,62 @@ Spending over £250 escalate.
 Delegation: AI first, then Mica or Ericamae, then Kevin (Slack cards retired 1 Sep).
 """
 
+# The old sign-off in the shapes an agent file states it (the attack on PR 1066, finding 8): each must fire.
+SIGNOFF_VARIANTS = (
+    "- From info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line.",
+    "Submit with --plain-approve \"The email goes from info@agilelets.co.uk, signed Roy.\"",
+    'Property mail goes from info@agilelets.co.uk signed "Roy Lavin, Agile Lets".',
+    'Property mail goes FROM info@agilelets.co.uk and ends "Roy Lavin" then "Agile Lets".',
+    "TEXT: Hello Sam, your rent has not reached us. Roy, Agile Lets",
+    "**Writing as Roy:** plain, warm, short.",
+    "   Roy Lavin",
+    "Sign off as Roy Lavin on every tenant email.",
+    "Sign-off with Roy, then Agile Lets.",
+    "Close with Regards, Roy",
+    "End every email Kind regards, Roy Lavin.",
+    "Write it in Roy's name, from info@.",
+    "The sign-off is Roy Lavin, Agile Lets.",
+    "Sign-off: Roy Lavin",
+    "Sign emails as Roy from info@agilelets.co.uk.",
+    "Write in the first person as Roy.",
+    "The email goes from Roy at Agile Lets.",
+    "Roy - Agile Lets",
+    "Roy Lavin | Agile Lets",
+    "Write in Roy's voice.",
+    "Under Roy's name, every letting-agent chase.",
+    "   R. Lavin",
+    # Real old-rule lines found live on 2 Dec 2026 (round 4 of PR 1066).
+    'Texts to tenants are signed "Roy, Agile Lets".',
+    'Every chase text ending "Roy, Agile Lets" goes by ClickSend.',
+    "Letting-agent chases go from info@, signed Roy.",
+    "Contractor emails are signed Roy Lavin, each one a card.",
+    "The sign-off is still Roy Lavin then Agile Lets, in his voice.",
+)
+# Lines that name the old sign-off and are NOT stale: each must not fire.
+SIGNOFF_NOT_STALE = (
+    "Property mail goes from info@agilelets.co.uk, written as \"we\" and signed Agile Lets.",
+    "  company's site, paper) is his Your step, and never sign as Roy or anyone else.",
+    "For access, please contact Roy Lavin on the day.",
+    "Roy Lavin, head of property, gives access on the day.",
+    "Adobe sends the signed copy to the tenant and Roy.",
+    "- 2026-10-22 OUTBOUND: \"An email sent as Roy is written by Roy, from info@agilelets.co.uk\".",
+    "[16 Nov 2026] Letting-agent mail goes from info@ signed Roy Lavin, Agile Lets.",
+    "Until 26 Nov 2026 mail was signed Roy Lavin, then Agile Lets.",
+    "Mail from info@ used to be signed Roy Lavin, Agile Lets; it is now signed Agile Lets.",
+    "The 22 Oct rule (written as Roy) was retired on 26 Nov 2026.",
+    "The Adobe signer box reads Roy Lavin: info@agilelets.co.uk signs first.",
+    "ASSIGN_ANCHOR falls back to Roy Lavin for the signature box.",
+    "Roy's assistant answers from info@.",
+    "Thanks to Roy's work, the house is let.",
+    # The new rule as the live files word it, a past ruling's file name, and a dated brain link (round 4).
+    'Property mail is written as "we" and signed "Agile Lets", never in Roy\'s name (26 Nov 2026, card '
+    'recVkxhoYY0BrTSJU), and goes from info@agilelets.co.uk',
+    "signed `Agile Lets`, never in Roy's name (Kevin, 26 Nov 2026, card recVkxhoYY0BrTSJU). The",
+    "Mail to tenants is signed Agile Lets, not as Roy.",
+    "Absorbed today: 2026-10-22 An email sent as Roy is written by Roy, from info@agilelets.co.uk",
+    "Brain: `Decisions/2026-10-22 An email sent as Roy is written by Roy, from info@agilelets.co.uk.md`.",
+)
+
 
 def selftest():
     hits = scan_text(FIXTURE, "fixture")
@@ -564,6 +702,19 @@ def selftest():
     assert scan_text("Roy forwards a message FROM info@agilelets.co.uk TO itself.", "x")
     assert scan_text("Roy forwards from info@ to info@ with one line.", "x")
     assert not scan_text("Roy emails info@ from his own Gmail and Inbox Triage works it.", "x")
+    # Property mail is signed Agile Lets (26 Nov 2026): every old sign-off instruction fires; the new rule,
+    # the signature rule's "never sign as Roy", and naming him for access do not.
+    assert scan_text("- From info@agilelets.co.uk, signed Roy Lavin, then Agile Lets on the next line.", "x")
+    assert scan_text("Submit with --plain-approve \"The email goes from info@agilelets.co.uk, signed Roy.\"", "x")
+    assert scan_text('Property mail goes from info@agilelets.co.uk signed "Roy Lavin, Agile Lets".', "x")
+    assert scan_text('Property mail goes FROM info@agilelets.co.uk and ends "Roy Lavin" then "Agile Lets".', "x")
+    assert scan_text("TEXT: Hello Sam, your rent has not reached us. Roy, Agile Lets", "x")
+    assert scan_text("**Writing as Roy:** plain, warm, short.", "x")
+    assert scan_text("   Roy Lavin", "x")
+    for variant in SIGNOFF_VARIANTS:
+        assert scan_text(variant, "x"), variant
+    for fine in SIGNOFF_NOT_STALE:
+        assert not scan_text(fine, "x"), fine
     # Every wall gets a door (7 Oct 2026): the dead-end wording fires; the MERGE card route does not.
     assert scan_text("TOOL: the setup is repaired; a fix to a protected file needs a Claude Code session.", "x")
     assert scan_text("3 tasks need a Claude Code session to fix the robot.", "x")
@@ -666,6 +817,13 @@ def main(argv=None):
     p.add_argument("--sweep-done", action="store_true",
                    help="the caller's memory sweep has already written today's ruling notes "
                         "(same meaning as %s=1)" % SWEEP_DONE_ENV)
+    # CHECK 4 — IS EVERY MAIN BRAIN PAGE CHECKED? (Kevin, 2 Dec 2026). scripts/brain-pages-check.py.
+    # auto: against another --brain (a fixture estate built for checks 1 to 3) it is off. Against
+    # the LIVE vault it raises the Quality Checker's one task ONLY as the real scheduled job (see
+    # live_job); with --now, or under a test runner, it reports and never raises. A test once ran
+    # this with --now and no --brain and would have created a real task. `report` never raises;
+    # `on` always does; `off` skips it.
+    p.add_argument("--brain-pages", choices=("auto", "on", "report", "off"), default="auto")
     a = p.parse_args(argv)
     now = None
     if a.now:
@@ -712,14 +870,76 @@ def main(argv=None):
     if binding["code"] == 1:
         code = code or 1
 
+    mode = a.brain_pages
+    if mode == "auto":
+        if os.path.abspath(a.brain) != os.path.abspath(BRAIN):
+            mode = "off"
+        else:
+            mode = "on" if live_job(a.brain, a.now) else "report"
+    pages = {"code": 0, "red": 0, "message": ""}
+    if mode != "off":
+        pages = brain_pages_verdict(a.brain, a.agents, a.skills,
+                                    [a.tasks, os.path.join(a.repo, ".claude", "scheduled-tasks")],
+                                    raise_task=(mode == "on"), today=now.date() if now else None,
+                                    live=live_job(a.brain, a.now))
+        if not a.json and pages["code"]:
+            print(pages["message"])
+        if pages["code"] == 2 and code == 0:
+            print("CANNOT VERIFY: %s" % pages["message"], file=sys.stderr)
+            return 2
+        if pages["code"] == 1:
+            code = code or 1
+
     summary = ("estate drift: %d stale lines, %d rulings behind, %d agents missing the binding "
-               "rules, %d files scanned (%d of them CLAUDE.md and memory)"
+               "rules, %d brain pages red, %d files scanned (%d of them CLAUDE.md and memory)"
                % (len(res["hits"]), len(res["rulings_behind"]), binding["offenders"],
-                  res["files_scanned"], res["memory_files_scanned"]))
+                  pages["red"], res["files_scanned"], res["memory_files_scanned"]))
     # In --json mode stdout is the JSON document and nothing else, or the caller
     # cannot parse a clean run (the first version printed the summary after it).
     print(summary, file=sys.stderr if (code or a.json) else sys.stdout)
     return code
+
+
+def live_job(brain, now_arg, env=None):
+    """True only for the real scheduled run: the live vault, no pinned --now, and no test
+    runner (VITEST or CI) in the environment. Only then may check 4 write anything."""
+    env = os.environ if env is None else env
+    return (os.path.abspath(brain) == os.path.abspath(BRAIN) and not now_arg
+            and not env.get("VITEST") and not env.get("CI"))
+
+
+def brain_pages_verdict(brain, agents, skills, tasks, raise_task=False, today=None,
+                        live=False, gate=None):
+    """Check 4: every main brain page carries a check line under 30 days old.
+
+    Delegated to scripts/brain-pages-check.py, so the daily job and the script run by hand
+    can never disagree. A red page makes this job red; a vault it cannot read is code 2."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brain-pages-check.py")
+    try:
+        spec = importlib.util.spec_from_file_location("brain_pages_check", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        today = today or dt.date.today()
+        code, res = mod.run(brain, agents, skills, tasks, today,
+                            state_path=mod.STATE_FILE if live else None)
+        if raise_task and code != 2:
+            res["task"] = mod.raise_task(res, today, gate=gate)
+    except Exception as exc:                                    # noqa: BLE001 - any failure here is "cannot verify"
+        return {"code": 2, "red": 0,
+                "message": "the brain page check could not run (%s)" % str(exc)[:200]}
+    if code == 2:
+        return {"code": 2, "red": 0, "message": "brain pages: %s" % res["reason"]}
+    red = sum(1 for r in res["pages"] if r["verdict"] in mod.RED)
+    task = res.get("task") or {}
+    if task.get("ok") is False:
+        code = 1
+    message = mod.report(code, res)
+    if task:
+        message += "\nbrain check task: %s %s" % (task.get("action"), task.get("name", ""))
+        if task.get("ok") is False:
+            message += " (FAILED: %s)" % str(task.get("why") or "")[:200]
+    return {"code": code, "red": red, "message": message}
 
 
 def binding_rules_verdict():

@@ -303,7 +303,8 @@ def selftest():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "trial":
-        st = json.load(open(os.path.expanduser("~/knowledge-os/logs/content-engine/od-lane.json")))
+        import watch   # for CE_DIR only, inside __main__: od_compose is imported by the lane, watch is not
+        st = json.load(open(os.path.join(watch.CE_DIR, "od-lane.json")))
         p = st["posts"][sys.argv[2]]; tpl = P.SHAPES[p["day"]]["visual"]
         out = sys.argv[3] if len(sys.argv) > 3 else "compose-trial.png"
         print(compose(tpl, p["visual"], p["text"], p["shape"], p["day"], p.get("source_line", ""), out, model=(sys.argv[4] if len(sys.argv) > 4 else None)))

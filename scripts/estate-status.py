@@ -1338,6 +1338,25 @@ def _iso(d):
     return d.strftime("%Y-%m-%dT%H:%M:%S.000Z") if d else None
 
 
+NOTHING_NEEDS_IT = "nothing needs it"        # the panel line's `how`; os/agents/index.html words it for Kevin
+
+
+NEEDED_FRESH_HOURS = 26                     # one daily run, and a late one
+
+
+def nothing_needs(now, keep, host, profile):
+    """True only when the keep-alive's report RECORDED that nothing uses this sign-in (1 Dec 2026). The
+    panel said "28 sign-ins need you" on a day two did: every signed-out site counted, the rule Kevin
+    ended for cards on 7 Oct. A row that was never looked at, a report with no such field (Utilita's
+    flats have an hourly reader and no row here) or an old report says nothing, so the site still counts.
+    A task that stops on a hidden one raises its own card and wall, which the page lists by itself."""
+    at = _utc(keep.get("at"))
+    if not at or now - at > timedelta(hours=NEEDED_FRESH_HOURS):
+        return False
+    key = host if profile == "default" else "%s (%s)" % (host, profile)
+    return ((keep.get("sites") or {}).get(key) or {}).get("needed") is False
+
+
 def signin_payload(now, src):
     """The panel's list, pure: one line per sign-in with its state, when and how it was known."""
     sites = src.get("sites") or {}
@@ -1370,7 +1389,7 @@ def signin_payload(now, src):
         seen = []                                           # (at, signedIn, how)
         if profile == "default":
             ks = keep_sites.get(host) or {}
-            if keep_at and ks.get("state") in ("signed-in", "signed-out", "bot-check"):
+            if keep_at and ks.get("state") in ("signed-in", "unproven", "signed-out", "bot-check"):
                 seen.append((keep_at, ks["state"], "06:40 check"))
             for e in ledger:
                 if e.get("cmd") == "session" and e.get("site") == host and (e.get("profile") or "default") == "default" \
@@ -1380,7 +1399,8 @@ def signin_payload(now, src):
                         # A bot check is its own state: the site stops the robot and a
                         # sign-in button would not help (review, 25 Sep 2026).
                         seen.append((at, "bot-check" if e.get("botCheck") else
-                                     ("signed-in" if e["signedIn"] else "signed-out"), "robot check"))
+                                     ("signed-out" if not e["signedIn"] else "unproven" if e.get("unproven") else "signed-in"),
+                                     "robot check"))
         else:
             if profile in last_read:
                 at, rd = last_read[profile]
@@ -1395,7 +1415,8 @@ def signin_payload(now, src):
                     at = _utc(e.get("at"))
                     if at:
                         seen.append((at, "bot-check" if e.get("botCheck") else
-                                     ("signed-in" if e["signedIn"] else "signed-out"), "robot check"))
+                                     ("signed-out" if not e["signedIn"] else "unproven" if e.get("unproven") else "signed-in"),
+                                     "robot check"))
         last = max(seen, key=lambda s: s[0]) if seen else None
         # Kevin's own sign-in, if it came after the last look.
         mine = [_utc(e.get("at")) for e in ledger
@@ -1409,6 +1430,8 @@ def signin_payload(now, src):
         elif last and last[1] == "signed-out" and profile == "default" \
                 and signin_hold.unheld_signins(history, host, url_host):
             state, at, how = "on-demand", last[0], signin_hold.WHY
+        elif last and last[1] == "signed-out" and nothing_needs(now, keep, host, profile):
+            state, at, how = "on-demand", last[0], NOTHING_NEEDS_IT
         elif last:
             state, at, how = last[1], last[0], last[2]
         else:
@@ -1442,6 +1465,9 @@ def robot_signins_row(now, src=None):
         detail += ", %d sign in when needed" % len(by["on-demand"])
     if by.get("you-signed-in"):
         detail += ", %d signed in by you and not re-checked yet" % len(by["you-signed-in"])
+    if by.get("unproven"):
+        # An empty browser reads the same on these (1 Dec 2026): not signed in, not signed out, not known.
+        detail += ", %d cannot be told from the page" % len(by["unproven"])
     if by.get("unchecked"):
         detail += ", %d not checked yet" % len(by["unchecked"])
     if by.get("bot-check"):
@@ -1831,6 +1857,7 @@ def build_rows(now, with_loop_health=True, with_verdict=True):
     rows.append(blockers_row(now))
     rows.append(built_row(now))
     rows.append(keys_row(now))
+    rows.append(main_checkout_row(now))
     if with_loop_health:
         lh_res, lh_err = loop_health_report()
         rows.append(loop_health_row(now, lh_res, lh_err))
@@ -1877,6 +1904,27 @@ def keys_row(now):
     except BaseException as exc:  # noqa: BLE001 — one row's failure must never lose the whole pass
         return {"key": "keys", "kind": "report", "label": "Robot keys", "lastRun": _iso(now), "status": "Failed",
                 "detail": "The key check stopped: %s" % type(exc).__name__}
+
+
+def main_checkout_row(now, repo=None, log=None):
+    """The main checkout the unattended runs read their code from (findings 20261129-agent-dispatch-1492 and
+    -1493): Failed when it has been behind origin/main for more than 6 hours, so the red pass hands it to the
+    Builder; the detail carries the last --at-start verdict from job-status.jsonl. The check itself lives in
+    scripts/refresh-main-checkout.py (status_row). A module that will not load is a Failed row, never a gap."""
+    label = "Main checkout current"
+    try:
+        spec = importlib.util.spec_from_file_location("refresh_main_checkout_for_status",
+                                                      os.path.join(HERE, "refresh-main-checkout.py"))
+        rm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rm)
+    except Exception as exc:  # noqa: BLE001
+        return {"key": "main-checkout", "kind": "report", "label": label, "lastRun": _iso(now), "status": "Failed",
+                "detail": "The main checkout check could not load: %s" % str(exc)[:240]}
+    try:
+        return rm.status_row(_iso(now), repo=repo or rm.MAIN_CHECKOUT, log=log or STATUS_LOG)
+    except BaseException as exc:  # noqa: BLE001 — one row's failure must never lose the whole pass
+        return {"key": "main-checkout", "kind": "report", "label": label, "lastRun": _iso(now), "status": "Failed",
+                "detail": "The main checkout check stopped: %s" % type(exc).__name__}
 
 
 def ai_team_verdict_row(now, rows, lh_res, lh_err, measures):

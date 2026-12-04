@@ -14,6 +14,10 @@
 // held by an AI agent are parked, never Roy's or Kevin's. Anything else, and any park once the pass is
 // used, becomes the same decision card for every task, quoting its name and the robot's own words.
 //
+// Amended 1 Dec 2026 (one card per job): the first park with no door goes back to its agent once; the card is
+// made only by a later run that lands nothing again. These tests seed that send-back (sentBack, below) so they
+// describe the card; the send-back itself is tests/agent-dispatch-one-card-per-job.test.js.
+//
 // These drive the real cmd_verify (and through it the real cmd_escalate) with only the Airtable reads
 // and writes swapped for an in-memory board. Every name is invented. Times are relative to now:
 // {d:+N} an ISO day, {dm:+N} "15 Oct", {day:+N} "15 Oct 2026" (an agent note's stamp), and
@@ -39,9 +43,12 @@ const GENERIC = 'INBOUND: council asks for the HMO licence renewal form';
 
 // tasks: {id: {name, status, due, notes, description, teamMember, agentOutput, outcome, feedback, history}}
 // owed: the queue's worklist as [[id, kind]]; by default every task the run acted on, as new work.
+// sentBack: the must-land ledger (one card per job, 1 Dec 2026). By default every task was sent back once by
+// an EARLIER run, so these tests describe the second run, the one that makes Kevin's card; null writes no
+// ledger (the first run, which sends the task back instead: tests/agent-dispatch-one-card-per-job.test.js).
 function verify({ tasks, actions, dryRun = false, owed = null, readFails = 0, failWith = 'http', runs = 1,
-                  ledger = null, blankById = [], ownerNow = {} }) {
-  const cfg = { tasks, actions, dryRun, owed, readFails, failWith, runs, ledger, blankById, ownerNow };
+                  ledger = null, blankById = [], ownerNow = {}, sentBack = 'all' }) {
+  const cfg = { tasks, actions, dryRun, owed, readFails, failWith, runs, ledger, blankById, ownerNow, sentBack };
   const script = `
 import importlib.util, json, os, re, io, sys, types, tempfile, contextlib
 import urllib.error
@@ -63,6 +70,10 @@ m.STATE_DIR = tmp
 m.NO_CARD_RETRY_PAUSE = 0
 if cfg["ledger"] is not None:
     open(os.path.join(tmp, m.NO_CARD_PASS_LEDGER), 'w').write(cfg["ledger"] if isinstance(cfg["ledger"], str) else json.dumps(cfg["ledger"]))
+if cfg["sentBack"] == 'all':
+    open(os.path.join(tmp, m.MUST_LAND_LEDGER), 'w').write(json.dumps({tid: {
+        "at": (NOW - timedelta(hours=3)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "run": "/an/earlier/run", "said": "", "why": "it names no task by its id"} for tid in cfg["tasks"]}))
 rundir = os.path.join(tmp, 'run'); os.makedirs(rundir)
 report = {"startedAt": NOW.isoformat(), "queueCounts": {"worklist": len(cfg["tasks"]), "openTasksRead": 50},
           "actions": cfg["actions"], "parkedFlags": [], "skippedTier2": []}
@@ -147,7 +158,7 @@ print('@@@' + json.dumps(${code}))
 const event = (text, at) => pure(`m.no_card_event(${JSON.stringify(text)}, now)`, at);
 
 const noCard = (task, words, extra = {}) => ({ task, kind: 'new', ok: false, error: words, ...extra });
-const isCard = (t) => t.status === 'Approval' && /^DECIDE: A robot left this task with no card/.test(t.agentOutput);
+const isCard = (t) => t.status === 'Approval' && /^DECIDE: Two robot runs left this task with nothing landed/.test(t.agentOutput);
 
 describe('Case A: a task parked with no door comes to Kevin as a card (the 13-14 Oct bug)', () => {
   it('the 13 Oct shape (no tenancy link, "decision" and "submitted" in the name, a lane with no task) is a card quoting the task and the robot', () => {
@@ -174,7 +185,8 @@ describe('Case A: a task parked with no door comes to Kevin as a card (the 13-14
   it('the self-check names the missing door and writes nothing, so the run can fix it first', () => {
     const r = verify({ tasks: { [UC47]: { name: UC47_NAME } }, actions: [noCard(UC47, LANE_WORDS)], dryRun: true });
     expect(r.code).toBe(1);
-    expect(r.err).toContain(`${UC47} was left with no card and no door`);
+    expect(r.err).toContain(`${UC47} was left with nothing landed and no door`);
+    expect(r.err).toContain("put it in Kevin's queue as a card, because it was sent back once already");
     expect(r.err).not.toContain('action failed');
     expect(r.writes).toEqual([]);
   });
@@ -234,7 +246,7 @@ describe('a park is a park whatever it says, in the order the run acted', () => 
     const T = 'recFAILEDSUBMIT01';
     const r = verify({ tasks: { [T]: { name: GENERIC } }, actions: [{ task: T, kind: 'new', ok: false }] });
     expect(r.err).not.toContain('action failed');
-    expect(r.final[T].agentOutput).toContain('It recorded no reason.');
+    expect(r.final[T].agentOutput).toContain('Second run (');
   });
 
   it.each([['no-card: held for the costs check'], ['no new card: the old one stands'], ['left without a card until Monday'],
@@ -482,7 +494,7 @@ except SystemExit as e:
     print('@@@' + str(e))
 `;
       const raw = execFileSync('python3', ['-c', script], { encoding: 'utf8' });
-      expect(raw.slice(raw.indexOf('@@@') + 3)).toContain("refusing a note on recX that writes Kevin's park line or a no-card pass");
+      expect(raw.slice(raw.indexOf('@@@') + 3)).toContain("refusing a note on recX that writes Kevin's park line, a no-card pass or a must-land line");
     }
   });
 
@@ -603,7 +615,7 @@ describe('only the kinds the commands write are an outcome', () => {
     const T = 'recREALKINDTASK01';
     const r = verify({ tasks: { [T]: { name: GENERIC, ...board } }, actions: [{ task: T, kind, ok: true, ...extra }] });
     expect(r.out.cardedNoDoor ?? []).toEqual([]);
-    expect(r.writes.filter((w) => JSON.stringify(w.fields).includes('DECIDE: A robot left'))).toEqual([]);
+    expect(r.writes.filter((w) => JSON.stringify(w.fields).includes('DECIDE: Two robot runs left'))).toEqual([]);
   });
 
   it.each(OUTCOMES)('"%s" reported ok but not on the board is no outcome: a card', (kind, extra) => {
@@ -616,7 +628,7 @@ describe('only the kinds the commands write are an outcome', () => {
     const T = 'recESCALATECLAIM1';
     const r = verify({ tasks: { [T]: { name: GENERIC, status: 'Today' } }, actions: [{ task: T, kind: 'escalate', ok: true }] });
     expect(isCard(r.final[T])).toBe(true);
-    expect(r.final[T].agentOutput).toContain('It recorded no reason.');
+    expect(r.final[T].agentOutput).toContain('Second run (');
   });
 });
 

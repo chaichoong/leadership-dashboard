@@ -8,7 +8,8 @@
 -- numbered file in sql-changes/, applied once by hand with `wrangler d1 execute padel --remote --file`
 -- (not migrations/: that is wrangler's folder for `d1 migrations apply`, which would run them again),
 -- and the same change made here so a fresh build matches. Applied so far: 0001-votes-at.sql, 0002-rate.sql,
--- 0003-booked-details.sql, 0004-people-university.sql, 0005-names-and-paid.sql, 0006-levels.sql, 0007-match-day.sql.
+-- 0003-booked-details.sql, 0004-people-university.sql, 0005-names-and-paid.sql, 0006-levels.sql, 0007-match-day.sql,
+-- 0008-start-level.sql (data only: everyone without a level gets 2.5), 0009-win-chance.sql, 0010-removed.sql.
 --
 -- A slot is "YYYY-MM-DD|HH": the London date and the two-digit start hour (07 to 21).
 
@@ -24,7 +25,8 @@ CREATE TABLE IF NOT EXISTS people (
   -- Levels (sql-changes/0006, 27 Nov 2026): Playtomic's 0 to 7 scale, moved by scores (Nettla's rules).
   level REAL,
   level_matches INTEGER NOT NULL DEFAULT 0,
-  level_active_at TEXT
+  level_active_at TEXT,
+  removed_at TEXT                     -- taken off the list by Kevin's phone (sql-changes/0010); NULL = on it
 );
 
 -- "I can play" ticks. A save adds and removes single hours (POST /api/vote { add, remove }).
@@ -103,7 +105,8 @@ CREATE TABLE IF NOT EXISTS matches (
   feedback_changes TEXT NOT NULL DEFAULT '{}',
   deleted_at TEXT,
   fingerprint TEXT NOT NULL,
-  session_id INTEGER                  -- a Kings and challengers game's session (sql-changes/0007)
+  session_id INTEGER,                 -- a Kings and challengers game's session (sql-changes/0007)
+  win_chance REAL                     -- the winners' chance by the levels at the time (sql-changes/0009)
 );
 CREATE INDEX IF NOT EXISTS matches_played_on ON matches (played_on);
 -- One score per match a day: the same pairs and games (either way round) cannot go in twice, even sent
@@ -130,4 +133,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated_at TEXT NOT NULL,
   token TEXT,
   UNIQUE (slot, group_no)
+);
+
+-- Who was on each paid booking (sql-changes/0009, 28 Nov 2026), for the Turned up most board. Written with
+-- every paid save from the booking's own players; the nightly prune of old bookings never touches it.
+CREATE TABLE IF NOT EXISTS attendance (
+  slot TEXT NOT NULL,
+  person_id INTEGER NOT NULL,
+  PRIMARY KEY (slot, person_id)
 );

@@ -21,6 +21,8 @@ import {
   readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK,
   levelChanges, matchResult, decayedLevel, cleanLevel, cleanScore, kFactor, expectedWin, setDone, FEEDBACK_MS,
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
+  cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -372,25 +374,31 @@ function mapRepo() {
   const alerts = new Map();
   const rate = new Map();
   const cache = new Map();
-  const out = (p) => ({ id: p.id, name: p.name, venues: p.venues.split(',').filter(Boolean), savedAt: p.votes_at || null, ...(p.real_name ? { realName: p.real_name } : {}) });
+  const out = (p) => ({ id: p.id, name: p.name, venues: p.venues.split(',').filter(Boolean), savedAt: p.votes_at || null, ...(p.real_name ? { realName: p.real_name } : {}), ...(p.removed_at ? { removedAt: p.removed_at } : {}) });
+  const onList = () => [...people.values()].filter((p) => !p.removed_at);
   return {
     rows: { alerts: () => [...alerts.values()], people: () => [...people.values()], votes: () => [...votes.values()], rate: () => [...rate.values()] },
     putAlert: (row) => alerts.set(row.slot, { names: '', venues: '', relay_reply: null, ...row }),
     repo: {
-      async listPeople() { return [...people.values()].sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async listPeople() { return onList().sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async listAllPeople() { return [...people.values()].sort((a, b) => a.name.localeCompare(b.name)).map(out); },
+      async removePerson(id, now) { const p = people.get(id); if (!p || p.removed_at) return false; p.removed_at = now; return true; },
+      async restorePerson(id) { const p = people.get(id); if (!p || !p.removed_at || onList().length >= 40) return false; p.removed_at = null; return true; },
       // Levels and scores are tested on the real SQL (makeRepo over SQLite) below; this copy only answers the reads.
       async listLevels() { return [...people.values()].map((p) => ({ id: p.id, level: null, level_matches: 0, level_active_at: null })); },
       async listMatches() { return []; },
       async listFeedback() { return []; },
       async listSessions() { return []; },
-      async getPerson(id) { return people.has(id) ? out(people.get(id)) : null; },
-      async countPeople() { return people.size; },
+      async listSessionsFrom() { return []; },
+      async listAttendance() { return []; },
+      async getPerson(id) { return people.has(id) && !people.get(id).removed_at ? out(people.get(id)) : null; },
+      async countPeople() { return onList().length; },
       async addPerson(name, now) {
         let p = [...people.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
         if (!p) { p = { id: nextId++, name, venues: 'si,pdl,pp,cu', created_at: now }; people.set(p.id, p); }
         return out(p);
       },
-      async setVenues(id, venues) { const p = people.get(id); if (!p) return false; p.venues = venues.join(','); return true; },
+      async setVenues(id, venues) { const p = people.get(id); if (!p || p.removed_at) return false; p.venues = venues.join(','); return true; },
       async listVotes(from) { return [...votes.values()].filter((v) => v.slot >= from).map(({ person_id, slot }) => ({ person_id, slot })); },
       async applyVotes(pid, add, remove, now) {
         if (!add.length && !remove.length) return;
@@ -1267,6 +1275,78 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       // An empty real name gives the chosen name back.
       expect((await t.call('/api/admin', { action: 'name', id: a, real_name: '' }, { admin: ADMIN })).json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
     });
+    // Kevin, 28 Nov 2026: "Can I have the option to remove people from the app please?" Shaped from the live list
+    // that day: one player on the next day's paid booking with ticks later in the week, one who never ticked.
+    it('Remove takes a player off every list and their ticks stop counting; the paid booking and the robot keep their name', async () => {
+      const [k, b, c, d, s] = await t.addPeople(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan', 'Test Stu']);
+      const LATER = '2026-10-30|18';
+      for (const id of [b, c, d]) await t.call('/api/vote', { person_id: id, add: [LATER] });
+      await t.call('/api/booked', { slot: SLOT, person_id: k, venue: 'pdl', booked: true, start: '19:30', minutes: 90, price: 40, players: [k, b, c, d] }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'remove', id: b })).status).toBe(401);                 // not Kevin's phone
+      const r = await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect(r.status).toBe(200);
+      expect(r.json.people.map((p) => p.id)).toEqual([c, d, k, s]);
+      expect(r.json.gone).toEqual([{ id: b, name: 'Test Ben' }]);
+      expect([...r.json.votes[LATER]].sort()).toEqual([c, d].sort());                                     // 3 in, now 2
+      expect(r.json.booked[SLOT].paid.players).toEqual([k, b, c, d]);                                     // the split is still four ways
+      const robot = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings[0];
+      expect(robot.players.map((p) => p.name)).toEqual(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan']); // Splitwise still finds him
+      // His phone can no longer tick or set venues, and no new booking can include him.
+      expect((await t.call('/api/vote', { person_id: b, add: ['2026-10-31|18'] })).status).toBe(404);
+      expect((await t.call('/api/person', { id: b, venues: ['si'] })).status).toBe(404);
+      expect((await t.call('/api/booked', { slot: '2026-10-31|18', person_id: k, venue: 'pdl', booked: true, start: '18:00', minutes: 60, price: 30, players: [k, b] }, { admin: ADMIN })).status).toBe(400);
+      // On the paid booking he was already on, Kevin can keep him or take him off, but once off he cannot be added back.
+      expect((await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 40, players: [k, b, c] }, { admin: ADMIN })).status).toBe(200);
+      expect((await t.call('/api/booked', { slot: SLOT, person_id: k, venue: 'pdl', booked: true, start: '19:30', minutes: 90, price: 40, players: [k, c, d] }, { admin: ADMIN })).status).toBe(200);
+      expect((await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 40, players: [k, b, c, d] }, { admin: ADMIN })).status).toBe(400);
+      // A player who never ticked is simply gone; removing twice, or someone unknown, is refused.
+      expect((await t.call('/api/admin', { action: 'remove', id: s }, { admin: ADMIN })).json.gone.map((p) => p.id).sort()).toEqual([b, s].sort());
+      expect((await t.call('/api/admin', { action: 'remove', id: s }, { admin: ADMIN })).status).toBe(404);
+      expect((await t.call('/api/admin', { action: 'remove', id: 999 }, { admin: ADMIN })).status).toBe(404);
+      // The awards text goes to players on the list only.
+      expect((await t.call('/api/robot/awards', undefined, { robot: ROBOT })).json.people.sort()).toEqual([c, d, k].sort());
+    });
+    it('Put back, or typing their name, brings a removed player back with their ticks; a real name cannot take a removed name', async () => {
+      const [a, b] = await t.addPeople(['Test Ann', 'Test Ben']);
+      await t.call('/api/vote', { person_id: b, add: [SLOT] });
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'restore', id: a }, { admin: ADMIN })).status).toBe(404);   // Ann was never removed
+      expect((await t.call('/api/admin', { action: 'restore', id: b })).status).toBe(401);
+      const back = await t.call('/api/admin', { action: 'restore', id: b }, { admin: ADMIN });
+      expect(back.json.people.map((p) => p.id)).toEqual([a, b]);
+      expect(back.json.gone).toEqual([]);
+      expect(back.json.votes[SLOT]).toEqual([b]);                                                         // his tick counts again
+      // Typing the name puts them back too: the same person, nothing new created.
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      expect((await t.call('/api/person', { name: 'test ben' })).json).toMatchObject({ id: b, name: 'Test Ben', back: true });
+      expect((await t.call('/api/state')).json.people.map((p) => p.id)).toEqual([a, b]);
+      expect((await t.call('/api/person', { name: 'Test Ben' })).json.back).toBeUndefined();              // now just on the list
+      // Two people with one name would make the name find the wrong one, a removed player included.
+      await t.call('/api/admin', { action: 'remove', id: b }, { admin: ADMIN });
+      const clash = await t.call('/api/admin', { action: 'name', id: a, real_name: 'Test Ben' }, { admin: ADMIN });
+      expect(clash.status).toBe(409);
+      expect(clash.json.error).toMatch(/removed player/);
+    });
+    it('the 40-player cap counts players on the list: a removal frees a place, and a full list refuses Put back', async () => {
+      const names = Array.from({ length: 40 }, (_, i) => `Test Player ${String.fromCharCode(65 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`);
+      const ids = [];
+      for (let i = 0; i < names.length; i += 20) {                       // 20 a minute keeps under the rate limit
+        t.setNow(NOW + (i / 20) * 2 * MIN);
+        ids.push(...(await t.addPeople(names.slice(i, i + 20))));
+      }
+      t.setNow(NOW + 6 * MIN);
+      expect(ids.every(Boolean)).toBe(true);
+      expect((await t.call('/api/person', { name: 'Test Newcomer' })).status).toBe(409);
+      await t.call('/api/admin', { action: 'remove', id: ids[0] }, { admin: ADMIN });
+      const n = await t.call('/api/person', { name: 'Test Newcomer' });
+      expect(n.status).toBe(200);
+      const full = await t.call('/api/admin', { action: 'restore', id: ids[0] }, { admin: ADMIN });
+      expect(full.status).toBe(409);
+      expect(full.json.error).toMatch(/full/);
+      expect((await t.call('/api/person', { name: names[0] })).status).toBe(409);                        // typing it is refused too
+      await t.call('/api/admin', { action: 'remove', id: n.json.id }, { admin: ADMIN });
+      expect((await t.call('/api/admin', { action: 'restore', id: ids[0] }, { admin: ADMIN })).status).toBe(200);
+    });
     it('Booked and paid needs a booked hour with its details, a sane price and real players; it shows on the booking', async () => {
       const [a, b, c] = await t.addPeople(['Test Ann', 'Test Bob', 'Test Cat']);
       const paid = (body) => t.call('/api/admin', { action: 'paid', slot: SLOT, ...body }, { admin: ADMIN });
@@ -1767,7 +1847,7 @@ describe('levels: the maths (Nettla\'s rules, our numbers)', () => {
     expect(decayedLevel(3, '2026-08-01', '2026-11-27')).toBe(2.9);  // 118 days
     expect(decayedLevel(3, '2026-03-01', '2026-11-27')).toBe(2.7);  // 271 days
     expect(decayedLevel(0.1, '2025-01-01', '2026-11-27')).toBe(0);
-    expect(decayedLevel(null, '2025-01-01', '2026-11-27')).toBe(null);
+    expect(decayedLevel(null, '2025-01-01', '2026-11-27')).toBe(2.5);   // no level stored: the start level
   });
   it('a level is 0 to 7 with at most 2 decimals; a set is 6 with a 2-game lead, 7-5 or 7-6', () => {
     expect([cleanLevel('3.25'), cleanLevel(4), cleanLevel(0), cleanLevel(7), cleanLevel('7.5'), cleanLevel('3.333'), cleanLevel(-1), cleanLevel('x')]).toEqual([3.25, 4, 0, 7, null, null, null, null]);
@@ -1821,15 +1901,21 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five']);
   });
   const lv = (state, id) => state.levels.players.find((x) => x.id === id);
-  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/level', { person_id: ids[i], level: l })).status).toBe(200); };
+  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/admin', { action: 'level', id: ids[i], level: l }, { admin: ADMIN })).status).toBe(200); };
   let n = 0;
   const score = (extra = {}, opts = {}) => t.call('/api/score', { key: `key-test-${++n}-0000`, entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]], ...extra }, opts);
 
-  it('a player picks a starting level; everyone sees it in the league table; Kevin\'s phone can set anyone\'s', async () => {
-    const r = await t.call('/api/level', { person_id: ids[0], level: '3.5' });
-    expect(lv(r.json, ids[0])).toEqual({ id: ids[0], level: 3.5, matches: 0, reliability: 0, last: null });
-    expect(lv(r.json, ids[1]).level).toBe(null);
-    expect((await t.call('/api/level', { person_id: ids[0], level: 9 })).status).toBe(400);
+  // Kevin, 28 Nov 2026: "start everyone at 2.5"; players no longer pick their own.
+  it('everyone starts at 2.5, a player cannot set their own level, and Kevin\'s phone can set anyone\'s', async () => {
+    const s0 = await t.call('/api/state');
+    expect(lv(s0.json, ids[0])).toEqual({ id: ids[0], level: 2.5, matches: 0, reliability: 0, last: null, streak: 0 });
+    const own = await t.call('/api/level', { person_id: ids[0], level: '3.5' });
+    expect(own.status).toBe(403);
+    expect(own.json.error).toBe('Everyone starts at 2.5: your level moves with your scores, and Kevin can change it');
+    const late = (await t.addPeople(['Zed Late']))[0];
+    expect(lv((await t.call('/api/state')).json, late).level).toBe(2.5);     // added later: 2.5 too
+    const r = await t.call('/api/admin', { action: 'level', id: ids[0], level: '3.5' }, { admin: ADMIN });
+    expect(lv(r.json, ids[0]).level).toBe(3.5);
     expect((await t.call('/api/admin', { action: 'level', id: ids[1], level: 2 }, { admin: ADMIN })).json.levels.players.find((x) => x.id === ids[1]).level).toBe(2);
     expect((await t.call('/api/admin', { action: 'level', id: ids[1], level: 2 })).status).toBe(401);
   });
@@ -1848,15 +1934,11 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     expect(lv(again.json, ids[0]).level).toBe(3.18);
     // The same score with a new form id, from the other team, minutes later: already in.
     expect((await score({ entered_by: ids[2], team_a: [ids[2], ids[3]], team_b: [ids[0], ids[1]], sets: [[4, 6], [3, 6]] })).status).toBe(409);
-    // Once a score has moved your level, only Kevin's phone changes it.
-    expect((await t.call('/api/level', { person_id: ids[0], level: 5 })).status).toBe(409);
+    expect((await t.call('/api/level', { person_id: ids[0], level: 5 })).status).toBe(403);
   });
 
-  it('refused: a player with no level (named), someone who did not play; a friendly score changes no level', async () => {
+  it('refused: someone who did not play; a friendly score changes no level; nobody is ever without a level now', async () => {
     await setAll([3, 2.5, 3]);
-    const r = await score();
-    expect(r.status).toBe(409);
-    expect(r.json.error).toBe('Di Four has no level yet: pick one first, or tick Friendly');
     expect((await score({ entered_by: ids[4] })).status).toBe(400);
     const f = await score({ rated: false });
     expect(f.status).toBe(200);
@@ -1896,12 +1978,22 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     const r = await t.call('/api/admin', { action: 'score-delete', id: mid }, { admin: ADMIN });
     expect(r.status).toBe(200);
     expect([ids[0], ids[1], ids[2], ids[3]].map((id) => lv(r.json, id))).toEqual([
-      { id: ids[0], level: 3, matches: 0, reliability: 0, last: null }, { id: ids[1], level: 2.5, matches: 0, reliability: 0, last: null },
-      { id: ids[2], level: 3, matches: 0, reliability: 0, last: null }, { id: ids[3], level: 3, matches: 0, reliability: 0, last: null },
+      { id: ids[0], level: 3, matches: 0, reliability: 0, last: null, streak: 0 }, { id: ids[1], level: 2.5, matches: 0, reliability: 0, last: null, streak: 0 },
+      { id: ids[2], level: 3, matches: 0, reliability: 0, last: null, streak: 0 }, { id: ids[3], level: 3, matches: 0, reliability: 0, last: null, streak: 0 },
     ]);
     expect(r.json.levels.scores).toEqual([]);
     expect((await t.call('/api/admin', { action: 'score-delete', id: mid }, { admin: ADMIN })).status).toBe(404);
-    expect((await t.call('/api/level', { person_id: ids[0], level: 3.5 })).status).toBe(200);   // no score now: their own pick again
+    expect((await t.call('/api/level', { person_id: ids[0], level: 3.5 })).status).toBe(403);   // still Kevin's phone only
+  });
+
+  it('a player still stored with no level (before the one-off change) shows 2.5 and a score moves them from 2.5, never from 0', async () => {
+    await setAll([3, 3, 3]);
+    await t.repo.setLevel(ids[3], null, null);                         // as the live rows were before sql-changes/0008
+    expect(lv((await t.call('/api/state')).json, ids[3]).level).toBe(2.5);
+    const r = await score();
+    const d = r.json.levels.scores[0].changes[ids[3]];
+    expect(d).toBeLessThan(0);
+    expect(lv(r.json, ids[3]).level).toBeCloseTo(2.5 + d, 2);
   });
 
   it('a level 100 days without a score shows 0.10 lower, and the next score starts from that', async () => {
@@ -2060,9 +2152,13 @@ describe('match day: formats, fair teams and Kings and challengers (pure)', () =
     expect([r.state.kings, r.state.challengers, r.state.queue, r.state.streak]).toEqual([[D, E], [C, A], [B], 1]);
     r = kcApply(r.state, 'kings', C);                                         // C off, B on with A
     expect([r.state.challengers, r.state.queue, r.state.streak]).toEqual([[A, B], [C], 2]);
-    r = kcApply(r.state, 'kings', A);                                         // third in a row: D and E off, A and B (who just lost) step up, C and D come on
+    // Third in a row with five players (Kevin, 28 Nov): D and E come off, but only C is in line. The king who
+    // played better (D) stays on and goes over to the challengers; the challenger who played better (B) moves
+    // across to be king beside C, who comes on. E waits.
+    expect(kcApply(r.state, 'kings', A).error).toBe('Which king played better, and which challenger played better?');
+    r = kcApply(r.state, 'kings', null, { stayKing: D, cross: B });
     expect(r.state.points).toEqual({ 1: 1, 2: 1, 3: 0, 4: 3, 5: 3 });
-    expect([r.state.kings, r.state.challengers, r.state.queue, r.state.streak]).toEqual([[A, B], [C, D], [E], 0]);
+    expect([r.state.kings, r.state.challengers, r.state.queue, r.state.streak]).toEqual([[C, B], [A, D], [E], 0]);
     expect(r.state.games).toBe(5);
     expect(r.state.history).toHaveLength(5);
     // Everyone is somewhere, once.
@@ -2070,10 +2166,10 @@ describe('match day: formats, fair teams and Kings and challengers (pure)', () =
     expect(kcApply(r.state, 'kings', B).error).toBe('Pick the player who lost the last point');   // B is a king, not a loser
     expect(kcApply(r.state, 'draw', A).error).toBe('Who won: the kings or the challengers?');
   });
-  it('six players: three in a row takes both kings off, the challengers step up and the two waiting come on', () => {
+  it('six players: three in a row takes both kings off and the two waiting come on as the kings; the losers stay challengers', () => {
     let st = { players: [1, 2, 3, 4, 5, 6], kings: [1, 2], challengers: [3, 4], queue: [5, 6], streak: 2, points: {}, games: 0, history: [] };
-    const r = kcApply(st, 'kings', 3);
-    expect([r.state.kings, r.state.challengers, r.state.queue]).toEqual([[3, 4], [5, 6], [1, 2]]);
+    const r = kcApply(st, 'kings');                                          // nobody comes off for the last point: the kings all go
+    expect([r.state.kings, r.state.challengers, r.state.queue]).toEqual([[5, 6], [3, 4], [1, 2]]);
     expect([r.state.points[1], r.state.points[2]]).toEqual([1, 1]);
   });
   it('a game counts a quarter of a match on who won, and one session moves a level no more than 0.4', () => {
@@ -2089,6 +2185,37 @@ describe('match day: formats, fair teams and Kings and challengers (pure)', () =
   it('partners are counted from both pairs of every score and game in the window', () => {
     const n = partnerCounts([{ playedOn: '2026-11-20', a: [1, 2], b: [3, 4] }, { playedOn: '2026-11-21', a: [2, 1], b: [4, 5] }, { playedOn: '2026-01-01', a: [1, 2], b: [3, 4] }], '2026-09-01');
     expect([n.get('1-2'), n.get('3-4'), n.get('4-5')]).toEqual([2, 1, 1]);
+  });
+});
+
+describe('Kings and challengers points typed in at the end (Kevin, 28 Nov 2026: no phones on court)', () => {
+  it('a level moves 0.05 per point above or below the group average; the five add up to nothing', () => {
+    const ch = tallyChanges({ 1: 5, 2: 3, 3: 2, 4: 1, 5: 0 }, () => 3);       // average 2.2
+    expect(ch).toEqual({ 1: 0.14, 2: 0.04, 3: -0.01, 4: -0.06, 5: -0.11 });
+    expect(Object.values(ch).reduce((t, d) => t + d, 0)).toBeCloseTo(0, 9);
+    expect(KC_TALLY_STEP).toBe(0.05);
+  });
+  it('no one moves more than 0.4 in a session, and never past 7 or below 0', () => {
+    expect(tallyChanges({ 1: 20, 2: 0, 3: 0, 4: 0, 5: 0 }, () => 3)).toEqual({ 1: 0.4, 2: -0.2, 3: -0.2, 4: -0.2, 5: -0.2 });
+    expect(tallyChanges({ 1: 9, 2: 0 }, (id) => (id === 1 ? 6.9 : 0.1))).toEqual({ 1: 0.1, 2: -0.1 });
+    expect(tallyChanges({ 1: 3, 2: 3, 3: 3 }, () => 2.5)).toEqual({ 1: 0, 2: 0, 3: 0 });
+  });
+  it('points for exactly the players on the court, whole numbers 0 to 99, at least one point', () => {
+    expect(cleanTally([1, 2, 3], { 1: 2, 2: '1', 3: 0 })).toEqual({ points: { 1: 2, 2: 1, 3: 0 } });
+    expect(cleanTally([1, 2, 3], { 1: 2, 2: 1 }).error).toMatch(/everyone on this court/);
+    expect(cleanTally([1, 2, 3], { 1: 2, 2: 1, 3: 0, 4: 1 }).error).toMatch(/everyone on this court/);
+    expect(cleanTally([1, 2], { 1: 1.5, 2: 0 }).error).toMatch(/whole numbers/);
+    expect(cleanTally([1, 2], { 1: -1, 2: 0 }).error).toMatch(/whole numbers/);
+    expect(cleanTally([1, 2], { 1: 100, 2: 0 }).error).toMatch(/whole numbers/);
+    expect(cleanTally([1, 2], { 1: 'x', 2: 0 }).error).toMatch(/whole numbers/);
+    expect(cleanTally([1, 2], { 1: 0, 2: 0 }).error).toMatch(/Nobody has a point/);
+    expect(cleanTally([1, 2], null).error).toMatch(/points/);
+    expect(cleanTally([1, 2], [1, 0]).error).toMatch(/points/);
+  });
+  it('a typed-in session counts as one score towards reliability; a tapped game a quarter', () => {
+    expect(recentWeight({ kind: 'kc', a: [1, 2, 3, 4, 5], b: [] })).toBe(1);
+    expect(recentWeight({ kind: 'kc', a: [1, 2], b: [3, 4] })).toBe(0.25);
+    expect(recentWeight({ kind: 'match', a: [1, 2], b: [3, 4] })).toBe(1);
   });
 });
 
@@ -2108,6 +2235,9 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
   const md = (body, opts) => t.call('/api/matchday', { slot: TODAY_SLOT, person_id: ids[0], ...body }, opts);
   const levelsAll = async (vals) => { for (const [i, v] of vals.entries()) await t.call('/api/admin', { action: 'level', id: ids[i], level: v }, { admin: ADMIN }); };
   const lvl = (state, id) => state.levels.players.find((x) => x.id === id).level;
+  // A kings' win as the phone sends it: on a third in a row with five players, who played better too.
+  const kingsWin = (g, prefer) => (g.streak === 2 && g.queue.length === 1 ? { winner: 'kings', stay_king: g.kings.includes(prefer) ? prefer : g.kings[0], cross: g.challengers[0] }
+    : g.streak === 2 ? { winner: 'kings' } : { winner: 'kings', lost_by: g.challengers[0] });
 
   it('4 players: one match with fair pairs; Shuffle and swap re-pick; someone not playing cannot run it', async () => {
     await levelsAll([5, 4, 3, 2]);
@@ -2166,11 +2296,8 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     let r;
     for (let i = 0; i < 40; i += 1) {
       // Whichever side the star is on wins; the other side's first player lost the last point.
-      const starKing = g.kings.includes(star);
       const starChallenger = g.challengers.includes(star);
-      const winner = starKing ? 'kings' : starChallenger ? 'challengers' : 'kings';
-      const losers = winner === 'kings' ? g.challengers : g.kings;
-      r = await md({ action: 'kc-game', group: 1, version: g.version, winner, lost_by: losers[0] });
+      r = await md({ action: 'kc-game', group: 1, version: g.version, ...(starChallenger ? { winner: 'challengers', lost_by: g.kings[0] } : kingsWin(g, star)) });
       expect(r.status).toBe(200);
       g = r.json.matchday[TODAY_SLOT].groups[0];
     }
@@ -2226,18 +2353,19 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect(after[0].players).toContain(x);
   });
 
-  it('a game with a player who has no level moves nothing and counts nothing; who sits out over 12 is named', async () => {
-    await levelsAll([3, 3, 3, 3]);                                            // Ed has no level
+  it('every game is rated now: a player left at the 2.5 start moves too; who sits out over 12 is named', async () => {
+    await levelsAll([3, 3, 3, 3]);                                            // Ed left at the 2.5 start
     await book(ids.slice(0, 5));
     let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
     // Play until Ed is on court and a game finishes with him in it.
     for (let i = 0; i < 6; i += 1) {
-      const r = await md({ action: 'kc-game', group: 1, version: g.version, winner: 'kings', lost_by: g.challengers[0] });
+      const r = await md({ action: 'kc-game', group: 1, version: g.version, ...kingsWin(g) });
       g = r.json.matchday[TODAY_SLOT].groups[0];
     }
     const s1 = await t.call('/api/state');
-    expect(lvl(s1.json, ids[4])).toBe(null);
-    expect(s1.json.levels.players.find((x) => x.id === ids[4]).reliability).toBe(0);
+    const ed = s1.json.levels.players.find((x) => x.id === ids[4]);
+    expect(ed.level).not.toBe(2.5);                                           // he played, so he moved
+    expect(ed.reliability).toBeGreaterThan(0);
     const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten', 'Ka Eleven', 'Lu Twelve', 'Mo Thirteen']);
     await t.call('/api/booked', { slot: '2026-11-27|20', person_id: ids[0], venue: 'pdl', booked: true, start: '20:00', minutes: 90, courts: 2 });
     await t.call('/api/admin', { action: 'paid', slot: '2026-11-27|20', price: 60, players: [...ids, ...more] }, { admin: ADMIN });
@@ -2261,24 +2389,250 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect(r.json.error).toBe('Someone else just recorded that game: here is the latest');
   });
 
-  it('a first game with an unlevelled player does not stop the session counting once for the others, and Kevin cannot delete a game outside Undo', async () => {
-    await levelsAll([3, 3, 3, 3]);                                            // Ed has no level
+  it('a session counts once in each player\'s tally of scores, and Kevin cannot delete a game outside Undo', async () => {
+    await levelsAll([3, 3, 3, 3]);                                            // Ed left at the 2.5 start
     await book(ids.slice(0, 5));
     let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
     let r;
     for (let i = 0; i < 12; i += 1) {
-      r = await md({ action: 'kc-game', group: 1, version: g.version, winner: 'kings', lost_by: g.challengers[0] });
+      r = await md({ action: 'kc-game', group: 1, version: g.version, ...kingsWin(g) });
       g = r.json.matchday[TODAY_SLOT].groups[0];
     }
     const s1 = r.json.levels.players;
-    for (const id of ids.slice(0, 4)) {
-      const p = s1.find((x) => x.id === id);
-      if (p.last != null) expect(p.matches).toBe(1);                         // played a rated game: the session counts once
-    }
-    expect(s1.find((x) => x.id === ids[4]).matches).toBe(0);
-    expect(s1.filter((x) => x.last != null).length).toBeGreaterThan(0);
+    for (const id of ids.slice(0, 5)) expect(s1.find((x) => x.id === id).matches).toBe(1);   // 12 games, one session each
     const anyGame = (await t.repo.listMatches('2026-11-01')).find((m) => m.kind === 'kc' && Object.keys(m.changes).length);
     expect((await t.call('/api/admin', { action: 'score-delete', id: anyGame.id }, { admin: ADMIN })).status).toBe(400);
+  });
+  // Kevin, 28 Nov 2026: "we need to think of a different way of logging scores so that people don't have
+  // to have their phones on court". Points typed in at the end of the session.
+  it('points typed in at the end move each level by the group average rule; teams lock; Undo takes them back exactly', async () => {
+    await levelsAll([3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 5));
+    let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    const pts = Object.fromEntries(g.players.map((id, i) => [id, [5, 3, 2, 1, 0][i]]));
+    let r = await md({ action: 'kc-tally', group: 1, version: g.version, points: pts });
+    expect(r.status).toBe(200);
+    g = r.json.matchday[TODAY_SLOT].groups[0];
+    expect(g).toMatchObject({ tallied: true, games: 0, canUndo: true, points: pts });
+    expect(g.players.map((id) => lvl(r.json, id))).toEqual([3.14, 3.04, 2.99, 2.94, 2.89]);
+    expect(r.json.levels.scores).toEqual([]);                                // not in the match scores list
+    for (const id of g.players) {
+      const p = r.json.levels.players.find((x) => x.id === id);
+      expect(p).toMatchObject({ matches: 1, reliability: 5 });              // one session = one score of 20
+    }
+    // Once the points are in: no tapped game, no second tally, no new teams.
+    expect((await md({ action: 'kc-game', group: 1, version: g.version, winner: 'kings', lost_by: g.challengers[0] })).status).toBe(409);
+    expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: pts })).status).toBe(409);
+    expect((await md({ action: 'start', mode: 'shuffle' })).status).toBe(409);
+    expect((await md({ action: 'swap', a: g.players[0], b: g.players[1] })).status).toBe(409);
+    // Undo: levels, scores count and the court as they were; games can be tapped again.
+    r = await md({ action: 'kc-undo', group: 1, version: g.version });
+    g = r.json.matchday[TODAY_SLOT].groups[0];
+    expect(g).toMatchObject({ tallied: false, games: 0, canUndo: false });
+    for (const id of g.players) {
+      expect(lvl(r.json, id)).toBe(3);
+      expect(r.json.levels.players.find((x) => x.id === id).matches).toBe(0);
+    }
+    expect((await md({ action: 'kc-game', group: 1, version: g.version, winner: 'kings', lost_by: g.challengers[0] })).status).toBe(200);
+  });
+
+  it('a court with a tapped game takes no typed points; bad points and an old version are refused and change nothing', async () => {
+    await levelsAll([3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 5));
+    let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    const all = (n) => Object.fromEntries(g.players.map((id) => [id, n]));
+    expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: { [g.players[0]]: 3 } })).status).toBe(400);
+    expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: { ...all(1), [g.players[0]]: 'lots' } })).status).toBe(400);
+    expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: all(0) })).status).toBe(400);
+    expect((await md({ action: 'kc-tally', group: 1, version: g.version + 1, points: all(1) })).status).toBe(409);
+    g = (await md({ action: 'kc-game', group: 1, version: g.version, winner: 'kings', lost_by: g.challengers[0] })).json.matchday[TODAY_SLOT].groups[0];
+    const before = (await t.call('/api/state')).json.levels.players;
+    const r = await md({ action: 'kc-tally', group: 1, version: g.version, points: { ...all(0), [g.players[0]]: 4 } });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toBe('Games are tapped in on this court, so its points are already counted');
+    expect((await t.call('/api/state')).json.levels.players).toEqual(before);
+  });
+
+  it('new teams sent while the points are going in: the database refuses them, and the points stand', async () => {
+    await levelsAll([3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 5));
+    const g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    const pts = Object.fromEntries(g.players.map((id, i) => [id, i]));
+    // "Shuffle" reads the court before the points land, so only the SQL guard in replaceSessions can stop it.
+    const replace = t.repo.replaceSessions.bind(t.repo);
+    t.repo.replaceSessions = async (...a) => { t.repo.replaceSessions = replace; expect((await md({ action: 'kc-tally', group: 1, version: g.version, points: pts })).status).toBe(200); return replace(...a); };
+    expect((await md({ action: 'start', mode: 'shuffle' })).status).toBe(409);
+    const s1 = (await t.call('/api/state')).json;
+    expect(s1.matchday[TODAY_SLOT].groups[0]).toMatchObject({ tallied: true, players: g.players });
+    expect(g.players.map((id) => lvl(s1, id))).toEqual([2.9, 2.95, 3, 3.05, 3.1]);
+  });
+
+  it('two phones typing the points for the same court: one lands, the other is told', async () => {
+    await levelsAll([3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 5));
+    const g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    const pts = Object.fromEntries(g.players.map((id, i) => [id, i]));
+    const add = t.repo.addKcGame.bind(t.repo);
+    t.repo.addKcGame = async (...a) => { t.repo.addKcGame = add; await md({ action: 'kc-tally', group: 1, version: g.version, points: pts }); return add(...a); };
+    const r = await md({ action: 'kc-tally', group: 1, version: g.version, points: pts });
+    expect(r.status).toBe(409);
+    const s1 = (await t.call('/api/state')).json;
+    expect(s1.matchday[TODAY_SLOT].groups[0].tallied).toBe(true);
+    expect(g.players.map((id) => lvl(s1, id))).toEqual([2.9, 2.95, 3, 3.05, 3.1]);   // moved once, not twice
+  });
+});
+
+// Kevin, 28 Nov 2026: "league tables... to make it a bit more of a competitive social experience".
+describe('league boards (pure)', () => {
+  const match = (id, playedOn, a, b, sets, extra = {}) => ({ id, playedOn, a, b, sets, rated: true, kind: 'match', changes: {}, feedback: {}, winChance: null, ...extra });
+  const matches = [
+    match(1, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]], { changes: { 1: 0.2, 2: 0.2, 3: -0.2, 4: -0.2 }, feedback: { 1: 0.05 }, winChance: 0.24 }),
+    match(2, '2026-11-12', [1, 3], [2, 4], [[6, 4], [3, 6], [2, 6]], { changes: { 2: 0.1, 4: 0.1, 1: -0.1, 3: -0.1 }, winChance: 0.5 }),
+    match(3, '2026-10-30', [1, 2], [3, 4], [[6, 0], [6, 0]], { changes: { 1: 0.3, 2: 0.3, 3: -0.3, 4: -0.3 }, winChance: 0.1 }),   // last month
+    match(4, '2026-11-15', [1, 2], [3, 4], [[6, 0], [6, 0]], { rated: false, winChance: 0.6 }),                                  // a friendly
+    match(5, '2026-11-20', [5, 6], [7, 8], [], { kind: 'kc', sessionId: 9, changes: { 5: 0.05, 6: 0.05, 7: -0.05, 8: -0.05 } }),  // a tapped game
+    match(6, '2026-11-29', [1, 2], [3, 4], [[6, 0], [6, 0]], { changes: { 1: 1, 2: 1, 3: -1, 4: -1 }, winChance: 0.05 }),     // after today
+    match(7, '2026-11-16', [1, 2], [3, 4], [[4, 2]], { changes: {} }),                                                         // no finished set: no winner
+  ];
+  const sessions = [
+    { kind: 'kc', slot: '2026-11-20|19', state: { players: [5, 6, 7, 8, 9], games: 6, points: { 5: 3, 6: 3, 7: 1, 8: 0, 9: 0 } } },
+    { kind: 'kc', slot: '2026-11-22|19', state: { players: [5, 7, 8, 9, 10], games: 0, tallied: true, points: { 5: 2, 7: 4, 8: 0, 9: 1, 10: 0 } } },
+    { kind: 'kc', slot: '2026-11-25|19', state: { players: [5, 6, 7, 8, 9], games: 0, points: { 5: 9 } } },                     // never played
+    { kind: 'kc', slot: '2026-10-31|19', state: { players: [5, 6, 7, 8, 9], games: 4, points: { 6: 9 } } },                     // last month
+    { kind: 'match', slot: '2026-11-21|19', state: { players: [1, 2, 3, 4] } },
+  ];
+  const attendance = [
+    ...[1, 2, 3, 4].map((person_id) => ({ slot: '2026-11-10|19', person_id })),
+    ...[1, 5, 6].map((person_id) => ({ slot: '2026-11-20|19', person_id })),
+    { slot: '2026-11-29|10', person_id: 1 },                                                                                   // after today
+    { slot: '2026-10-29|19', person_id: 2 },                                                                                   // last month
+  ];
+  const b = monthBoards({ matches, sessions, attendance, month: '2026-11', today: '2026-11-28' });
+
+  it('climbers: level gained from this month\'s results, feedback included; nobody who went down; ties by who joined first', () => {
+    expect(b.climbers).toEqual([{ id: 2, gain: 0.3 }, { id: 1, gain: 0.15 }, { id: 5, gain: 0.05 }, { id: 6, gain: 0.05 }]);
+  });
+  it('kings of the month: points from tapped and typed-in courts that were played; fewer courts wins a tie', () => {
+    expect(b.kings).toEqual([{ id: 5, points: 5, sessions: 2 }, { id: 7, points: 5, sessions: 2 }, { id: 6, points: 3, sessions: 1 }, { id: 9, points: 1, sessions: 2 }]);
+  });
+  it('match wins and best partnership count every match with a winner, friendlies included', () => {
+    expect(b.wins).toEqual([{ id: 2, won: 3, lost: 0 }, { id: 1, won: 2, lost: 1 }, { id: 4, won: 1, lost: 2 }]);
+    expect(b.partners).toEqual([{ ids: [1, 2], won: 2, played: 2 }, { ids: [2, 4], won: 1, played: 1 }]);
+  });
+  it('giant killers: wins below an even chance, the least likely first; a score from before odds were kept never shows', () => {
+    expect(b.giants).toEqual([{ on: '2026-11-10', win: [1, 2], lose: [3, 4], sets: [[6, 2], [6, 3]], chance: 0.24 }]);
+    expect(monthBoards({ matches: [match(8, '2026-11-10', [1, 2], [3, 4], [[6, 2], [6, 3]])], sessions: [], attendance: [], month: '2026-11', today: '2026-11-28' }).giants).toEqual([]);
+  });
+  it('turned up most: paid bookings up to today; top five', () => {
+    expect(b.turnedUp).toEqual([{ id: 1, sessions: 2 }, { id: 2, sessions: 1 }, { id: 3, sessions: 1 }, { id: 4, sessions: 1 }, { id: 5, sessions: 1 }]);
+  });
+  it('last month is its own month; an empty month has empty boards', () => {
+    const oct = monthBoards({ matches, sessions, attendance, month: '2026-10', today: '2026-11-28' });
+    expect(oct.climbers).toEqual([{ id: 1, gain: 0.3 }, { id: 2, gain: 0.3 }]);
+    expect(oct.kings).toEqual([{ id: 6, points: 9, sessions: 1 }]);
+    expect(oct.giants.map((g) => g.chance)).toEqual([0.1]);
+    expect(oct.turnedUp).toEqual([{ id: 2, sessions: 1 }]);
+    expect(monthBoards({ matches: [], sessions: [], attendance: [], month: '2026-12', today: '2026-12-01' })).toEqual({ month: '2026-12', climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+    expect(monthBefore('2026-01')).toBe('2025-12');
+    expect(monthBefore('2026-12')).toBe('2026-11');
+    expect(monthLabel('2026-11')).toBe('November 2026');
+  });
+  it('the awards text names who leads each board, everyone on a tie at the top, and is empty for an empty month', () => {
+    const names = { 1: 'Ann', 2: 'Bob', 3: 'Cat', 4: 'Dan', 5: 'Eve', 6: 'Fay', 7: 'Gus', 9: 'Ivy' };
+    expect(awardsText(b, (id) => names[id]).split('\n')).toEqual([
+      'Padel awards, November 2026',
+      'Climber of the month: Bob (+0.30)',
+      'King of the month: Eve and Gus (5 points)',
+      'Most match wins: Bob (3 wins)',
+      'Best partnership: Ann and Bob (2 wins together)',
+      'Giant killer: Ann and Bob won with a 24% chance',
+      'Turned up most: Ann (2 sessions)',
+      'All the boards: https://padel.runpreneur.org.uk',
+    ]);
+    expect(awardsText(monthBoards({ matches: [], sessions: [], attendance: [], month: '2026-12', today: '2026-12-01' }), String)).toBe('');
+  });
+  it('a winning streak: match wins in a row up to today, newest first, ended by the latest loss', () => {
+    const levels = [1, 2, 3, 4].map((id) => ({ id, level: 3, level_active_at: '2026-11-01', level_matches: 0 }));
+    const ms = [
+      match(1, '2026-11-01', [1, 3], [2, 4], [[6, 0], [6, 0]]),        // 1 and 3 win
+      match(2, '2026-11-05', [1, 2], [3, 4], [[0, 6], [0, 6]]),        // 3 and 4 win: 1 and 2 lose
+      match(3, '2026-11-08', [1, 2], [3, 4], [[6, 0], [6, 0]]),        // 1 and 2 win
+      match(4, '2026-11-09', [1, 4], [2, 3], [[6, 1], [6, 1]]),        // 1 and 4 win
+      match(5, '2026-11-10', [1, 3], [2, 4], [[6, 1], [6, 1]], { kind: 'kc' }),   // a Kings and challengers row is not a match
+    ];
+    const out = computeLevels({ levels, matches: ms, today: '2026-11-28', nowMs: Date.parse('2026-11-28T12:00:00Z') });
+    expect(Object.fromEntries(out.players.map((p) => [p.id, p.streak]))).toEqual({ 1: 2, 2: 0, 3: 0, 4: 1 });
+  });
+});
+
+describe('league boards on the live database shape (makeRepo SQL on SQLite)', () => {
+  let t;
+  let ids;
+  beforeEach(async () => {
+    t = harness(sqlRepo);
+    t.setNow(Date.parse('2026-11-27T18:00:00Z'));
+    ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five']);
+  });
+  const setAll = async (levels) => { for (const [i, l] of levels.entries()) expect((await t.call('/api/admin', { action: 'level', id: ids[i], level: l }, { admin: ADMIN })).status).toBe(200); };
+
+  it('a score keeps the winners\' chance; an underdog win is a giant killer, and the boards read this month and last', async () => {
+    await setAll([2, 2, 3, 3]);
+    const r = await t.call('/api/score', { key: 'key-test-board-1-0000', entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]] });
+    expect(r.status).toBe(200);
+    const stored = (await t.repo.listMatches('2026-11-01'))[0];
+    expect(stored.winChance).toBe(0.24);                                          // a 1.0 gap: the weaker pair had 24%
+    const boards = await t.call('/api/boards');
+    expect(boards.status).toBe(200);
+    expect(boards.json.today).toBe('2026-11-27');
+    const [nov, oct] = boards.json.months;
+    expect(nov.month).toBe('2026-11');
+    expect(oct.month).toBe('2026-10');
+    expect(nov.giants).toEqual([{ on: '2026-11-27', win: [ids[0], ids[1]], lose: [ids[2], ids[3]], sets: [[6, 4], [6, 3]], chance: 0.24 }]);
+    expect(nov.wins.map((w) => [w.id, w.won, w.lost])).toEqual([[ids[0], 1, 0], [ids[1], 1, 0], [ids[2], 0, 1], [ids[3], 0, 1]].filter((w) => w[1] > 0));
+    expect(nov.climbers.map((c) => c.id).sort()).toEqual([ids[0], ids[1]].sort());
+    expect(oct).toMatchObject({ climbers: [], kings: [], wins: [], partners: [], giants: [], turnedUp: [] });
+    // The streak shows in the Levels table.
+    const st = (await t.call('/api/state')).json;
+    expect(st.levels.players.find((p) => p.id === ids[0]).streak).toBe(1);
+    expect(st.levels.players.find((p) => p.id === ids[2]).streak).toBe(0);
+  });
+
+  it('turned up most survives the prune of old bookings; a change of players, a price taken off and an Undo all follow', async () => {
+    const SLOT1 = '2026-11-27|19';
+    const turned = async () => (await t.call('/api/boards')).json.months[0].turnedUp;
+    expect((await t.call('/api/booked', { slot: SLOT1, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 60 })).status).toBe(200);
+    expect(await turned()).toEqual([]);                                             // booked, not paid: nobody counted yet
+    expect((await t.call('/api/admin', { action: 'paid', slot: SLOT1, price: 40, players: [ids[0], ids[1], ids[2], ids[3]] }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[2], ids[3]]);
+    expect((await t.call('/api/admin', { action: 'paid', slot: SLOT1, price: 30, players: [ids[0], ids[1], ids[4]] }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[4]]);   // Change: Cy and Di out, Ed in
+    // The booking itself goes in the prune a week on; who played stays.
+    await t.repo.prune('2026-12-30');
+    expect(await t.repo.getBooked(SLOT1)).toBeNull();
+    t.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    expect((await turned()).map((r) => r.id)).toEqual([ids[0], ids[1], ids[4]]);
+    // A second booking, paid then Undone (removed): it never counts.
+    const SLOT2 = '2026-11-28|09';
+    await t.call('/api/booked', { slot: SLOT2, person_id: ids[0], venue: 'pdl', booked: true, start: '09:00', minutes: 60 });
+    await t.call('/api/admin', { action: 'paid', slot: SLOT2, price: 20, players: [ids[0], ids[1]] }, { admin: ADMIN });
+    expect((await turned()).find((r) => r.id === ids[0]).sessions).toBe(2);
+    expect((await t.call('/api/booked', { slot: SLOT2, booked: false }, { admin: ADMIN })).status).toBe(200);
+    expect((await turned()).find((r) => r.id === ids[0]).sessions).toBe(1);
+  });
+
+  it('the robot\'s awards text: last month\'s winners, its key only; empty when last month had nothing', async () => {
+    await setAll([3, 3, 3, 3]);
+    expect((await t.call('/api/score', { key: 'key-test-board-2-0000', entered_by: ids[0], played_on: '2026-11-27', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 4], [6, 3]] })).status).toBe(200);
+    expect((await t.call('/api/robot/awards')).status).toBe(401);
+    const nov = await t.call('/api/robot/awards', null, { robot: ROBOT });
+    expect(nov.json).toMatchObject({ ok: true, month: '2026-10', text: '' });      // still November: last month (October) had nothing
+    expect(nov.json.people.sort()).toEqual([...ids].sort());
+    t.setNow(Date.parse('2026-12-01T10:00:00Z'));                               // the 1st: November's winners
+    const dec = await t.call('/api/robot/awards', null, { robot: ROBOT });
+    expect(dec.json.month).toBe('2026-11');
+    expect(dec.json.text.split('\n')[0]).toBe('Padel awards, November 2026');
+    expect(dec.json.text).toContain('Most match wins: Ann One and Bo Two (1 win)');
+    expect(dec.json.text).toContain('Best partnership: Ann One and Bo Two (1 win together)');
   });
 });
 

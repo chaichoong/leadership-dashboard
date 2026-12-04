@@ -53,6 +53,8 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tool_path  # noqa: E402
 
 # ─── WHAT NEVER MERGES ITSELF ────────────────────────────────────────
 #
@@ -106,7 +108,8 @@ def sh(args, cwd=None, timeout=1800, env=None):
     if env:
         full = dict(os.environ)
         full.update(env)
-    return subprocess.run(args, cwd=cwd or REPO, capture_output=True, text=True,
+    # gh by its path, not PATH (finding 20261128-agent-dispatch-1483): launchd's PATH has no ~/tools/bin.
+    return subprocess.run(tool_path.argv(args, full), cwd=cwd or REPO, capture_output=True, text=True,
                           timeout=timeout, env=full)
 
 
@@ -747,4 +750,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(tool_path.main_guard(main))

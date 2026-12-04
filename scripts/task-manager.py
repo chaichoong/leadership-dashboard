@@ -1646,12 +1646,45 @@ CLOCK_FIELDS = [
     "Created Time", "Team Member", "Sent For Approval By", "Hard Deadline", "Some Day",
     "Agent Output", "Due Date", "Deferred Until", "Description",
 ]
+# THE STUCK CARD (gap found 29 Nov 2026; Kevin's no-silent-parking rule of 14 Oct 2026).
+# A tenant's tenancy pack was approved at 12:41 on 22 Nov and met a TOOL wall at 13:05: the
+# Adobe send door refused robots until a code fix landed. The wall went to the fixer alone, this clock
+# raised its finding to critical on 25 Nov, and the fix landed on 29 Nov. Seven days, and no card ever
+# reached Kevin: the no-card rule leaves a walled task to this clock (agent-dispatch.py settle_no_cards,
+# "a wall has its own owner"), and this clock only ever spoke to the fixer about a TOOL wall. A SIGN-IN,
+# SITE or KEVIN wall already puts the task in his queue as a card; a TOOL wall never did. So approved
+# work stuck on a TOOL wall for STUCK_CARD_HOURS gets ONE decision card for Kevin, once per wall: a child
+# task of the stuck one (create-agent-task.py --parent, which is its own duplicate check) put in his
+# queue through agent-dispatch.py escalate, the one decision-card door. The card closes itself when its
+# wall clears or its task closes, unless he has answered it (then it is the Operations Manager's).
+STUCK_CARD_HOURS = 48
+# PAUSED (Kevin, 30 Nov 2026, "Yes, pause them"). The first three cards gave wrong advice: an OPEN finding
+# was called "a fix on its way" when no fixer had claimed it in 3 to 23 days, approving "wait" closed the
+# card for good, and one card recommended reviving work Kevin had already ruled dropped. While this is
+# False no card is made; unanswered ones still close themselves. Kevin sees the corrected card before this
+# goes back to True.
+STUCK_CARDS_ON = False
+# Stuck cards per slot, oldest first (the Roy reminder cap's pattern). The first live dry run, 29 Nov 2026,
+# found 17 approved tasks already stuck 2 to 65 days: three a slot is nine a day, so a backlog clears in
+# days without putting a stack of cards on Kevin in one go.
+STUCK_CARD_CAP = 3
+# Attempts per slot, apart from cards made: a run of refusals (cancelled at once) never churns the board.
+STUCK_CARD_TRIES = 5
+STUCK_CARD_MARK = "STUCK CARD"
+STUCK_CARD_PREFIX = "STUCK: "
+STUCK_CLOSED_MARK = "STUCK CARD CLOSED"
+# The card's Description names the stuck task and its wall, so the card can tell when that wall is gone.
+STUCK_WALL_RE = re.compile(r"STUCK WALL: (rec[A-Za-z0-9]{14}) \(TOOL wall since ([^)\n]+)\)")
+# The card task's own fields, create-agent-task.py F.
+CARD_F = {"name": "fldgFjGBw6bTKJFCD", "status": "fldx4qCw17UfrKpaN", "due": "fld7XP8w8kbxfETV4",
+          "team": "flduCtmQGpOA4eWaj", "desc": "fldRGhBQViKZKtkQ6", "outcome": "fldrHBSr6qoUfaKuZ"}
 LINE_STAMP_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: (\d{1,2}):(\d{2}))?")
 # Roy's own words on a task: his Property Manager page signs "[YYYY-MM-DD HH:MM Roy Lavin]"
 # (workers/property-manager/compute.mjs appendNote); his assistant signs
-# "[DD Mon YYYY HH:MM Roy Lavin via his assistant, rec...]" (roy-assistant.py ROY_TASK_NOTE_TAG).
+# "[DD Mon YYYY HH:MM Roy Lavin via his assistant, rec...]" (roy-assistant.py ROY_TASK_NOTE_TAG); his
+# emailed reply is "[D Mon YYYY HH:MM Roy Lavin by email, <id>]" (roy_mail.py, 1 Dec 2026).
 ROY_PAGE_NOTE_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}) \d{1,2}:\d{2} Roy Lavin\]", re.M)
-ROY_ASSISTANT_NOTE_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: \d{1,2}:\d{2})? Roy Lavin via his assistant", re.M)
+ROY_ASSISTANT_NOTE_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})(?: \d{1,2}:\d{2})? Roy Lavin (?:via his assistant|by email),", re.M)
 
 
 def _sel(v):
@@ -1792,6 +1825,318 @@ def wall_decision(row, f, now, d, findings_error="", resolve=None):
     else:
         out["action"] = "tick"
     return out
+
+
+def stuck_marker(key):
+    return "%s (TOOL wall since %s)" % (STUCK_CARD_MARK, key)
+
+
+def _day(dt):
+    """A plain day for Kevin's card: "22 Nov 2026"."""
+    return dt.astimezone(LONDON).strftime("%-d %b %Y")
+
+
+def _for_days(hours):
+    days = int(hours // 24)
+    return "%d day%s" % (days, "" if days == 1 else "s") if days >= 1 else "%d hours" % int(hours)
+
+
+# A fix is on its way only while the finding is open, claimed or on a PR, and the wall row does not say
+# nothing will clear it (agent-dispatch.py tool_wall_state's words). Deferred, rejected, tasked, unfiled
+# or out of every fixer's reach: no fix is coming, so the card must never recommend waiting (review of
+# this change: the oldest stuck task's finding was deferred under a ruling to drop the work).
+FIX_COMING_STATUSES = ("open", "claimed", "pending", "tasked")
+NO_FIX_RE = re.compile(r"nothing will clear|no fixer can reach|rejected", re.I)
+# The line cmd_escalate stamps on a card it put in Kevin's queue.
+ESCALATED_MARK = "Escalated to Kevin as a decision card"
+
+
+def fix_coming(dec):
+    """A finding moved to a task clears when that task does; one deferred TO A DATE comes back open on it
+    (tool_wall_state's "deferred until"). Both are a fix on its way. A plain deferral is final."""
+    tool = str(dec.get("tool") or "")
+    status = dec.get("findingStatus")
+    on_way = status in FIX_COMING_STATUSES or (status == "deferred" and "deferred until" in tool.lower())
+    return bool(dec.get("finding")) and on_way and not NO_FIX_RE.search(tool)
+
+
+def stuck_decision(row, f, now, d, findings_error=""):
+    """The stuck card for one open wall, or None when the wall is not approved work stuck on a code fix.
+    Pure. Stuck since the LATER of the wall's opening and Kevin's approval: work he approved after it met
+    the wall has only been stuck, for him, since he approved it."""
+    if row.get("kind") != "TOOL" or _sel(f.get("Approval Outcome")) not in d.APPROVED:
+        return None
+    if _sel(f.get("Status")) in ("Completed", "Cancelled"):
+        return None
+    notes = str(f.get("Notes") or "")
+    b = d.task_blocker(notes)
+    if not b or b["kind"] != "TOOL" or not str(row.get("subject") or "").startswith(b["subject"]):
+        return None                       # the wall decision says the wall changed under the read
+    if b.get("subject") == BUILD_WALL_SUBJECT:
+        return None                       # an approved build waits its turn in the build lane by design
+    days, key = wall_age(b, notes, now, d)
+    opened = now - timedelta(days=days) if days is not None else None
+    starts = [t for t in (opened, parse_iso(f.get("Approved At"))) if t]
+    start = max(starts) if starts else None
+    hours = (now - start).total_seconds() / 3600 if start else None
+    out = {"task": row.get("task"), "name": str(f.get("Task Name") or row.get("name") or "")[:90],
+           "kind": "STUCK", "subject": str(row.get("subject") or "")[:80], "clock": STUCK_CARD_HOURS / 24,
+           "past": False, "action": None, "why": "",
+           "days": round(hours / 24, 1) if hours is not None else None}
+    if hours is not None and hours < STUCK_CARD_HOURS:
+        return out
+    # Past it. A wall and an approval nothing can date are treated as past, never as fresh.
+    out.update({"past": True, "marker": stuck_marker(key), "wallKey": key, "hours": hours,
+                "openedAt": opened.isoformat() if opened else "", "approvedAt": str(f.get("Approved At") or ""),
+                "finding": row.get("finding") or b.get("finding") or "", "findingStatus": row.get("findingStatus") or "",
+                "wallSubject": b.get("subject") or "", "tool": str(row.get("tool") or "")[:200]})
+    # The marks of a real approval, by the one shared check: create-agent-task.py --parent refuses a card
+    # without them, and a card that can never be made would hold a place under the cap every slot.
+    evidence = _load_script("approval_evidence.py", "od_approval_evidence").approval_evidence_problem(
+        {"fld30Yw8SWYVp049g": f.get("Sent For Approval By"), "fldr4Mvf2RzKvhZhi": f.get("Approved At")},
+        str(f.get("Created Time") or ""))
+    if out["marker"] in notes:
+        out["why"], out["already"] = "the one card for this wall was made already", True
+    elif findings_error:
+        # Every finding reads as unknown then, so the card would say no fix is coming when one may be.
+        # Once made, a card is never remade, so a wrong one would stand (second review of this change).
+        out["why"] = "the findings queue could not be read (%s), so no card this slot" % findings_error[:120]
+    elif not STUCK_CARDS_ON:
+        out["why"] = "stuck cards are paused (Kevin, 30 Nov 2026): no card"
+    elif evidence:
+        out["why"] = "its approval carries no real approval marks (%s), so no card can be raised under it" % evidence
+    elif parked_on_purpose(f, now):
+        out["why"] = "parked on purpose (Some Day, a standing hold or Kevin's own date): no card"
+    else:
+        out["action"] = "stuck_card"
+    return out
+
+
+def stuck_card_name(name, dec, d):
+    """The card's name. The stuck task's own name, unless that would read as a machine alert to the
+    clear-alerts sweep, which takes such a card off Kevin's queue (review of this change)."""
+    card = (STUCK_CARD_PREFIX + name)[:250]
+    if d.system_alert_match(None, card):
+        approved = parse_iso(dec.get("approvedAt"))
+        card = STUCK_CARD_PREFIX + "work you approved%s, waiting on a code fix" % (
+            (" on %s" % _day(approved)) if approved else "")
+    return card
+
+
+def stuck_card_texts(dec, name, now, d):
+    """(ask, brief, plain task, plain approve) for the card. Plain words, no ids in the two plain lines
+    (agent-dispatch.py plain_summary_problem refuses machine detail there). What it recommends depends on
+    whether a fix is on its way: waiting is never the default when nothing will clear the wall."""
+    approved = parse_iso(dec.get("approvedAt"))
+    opened = parse_iso(dec.get("openedAt"))
+    hours = dec.get("hours")
+    waited = _for_days(hours) if hours is not None else "more than two days"
+    on_day = ("on %s" % _day(approved)) if approved else "earlier"
+    finding = dec.get("finding") or ""
+    status = dec.get("findingStatus") or ""
+    coming = fix_coming(dec)
+    if not finding:
+        fix = "No fix is filed for it, so no code fix is coming as things stand."
+    elif coming:
+        fix = "The fix is filed for the robot fixer as %s (%s)." % (finding, status)
+    else:
+        fix = "The fix was filed as %s, but no fix is coming as things stand: %s." % (
+            finding, (dec.get("tool") or status or "the fixer has closed it").rstrip("."))
+    happened = ("WHAT HAS HAPPENED: The robot stopped %s, and the work has now waited %s since your approval. "
+                "What it is waiting for: %s. %s This card is made once, 48 hours in, so approved work never sits "
+                "stuck without you knowing (your 14 Oct 2026 rule: no silent parking). If the wall clears before "
+                "you answer, this card closes itself." % (
+                    ("on %s" % _day(opened)) if opened else "on an undated day", waited,
+                    dec.get("wallSubject") or dec.get("subject") or "a code fix", fix))
+    what = ("WHAT THIS IS: You approved \"%s\" %s. A robot started carrying it out and stopped, because it needs "
+            "a code fix that has not landed. Until then, nothing on it moves." % (name, on_day))
+    if coming:
+        ask = "Leave it with the fixer, or have it done another way? Work you approved %s has waited %s on a code fix." % (
+            on_day, waited)
+        options = ["OPTIONS:",
+                   "A. Wait for the fix. The card closes, and the robot finishes the job by itself the moment the fix lands.",
+                   "B. Have it done another way today. Say how in the note (for example: do it from my Chrome, or "
+                   "bring it to me to do) and press Request changes. The stuck work goes back to its agent with your note."]
+        rec = ("RECOMMENDED: A, because a fix is on its way and the robot finishes the job without you once it lands. "
+               "Choose B if it cannot wait: a tenant, a deadline or money.")
+        plain_approve = "The card closes and the work waits for the fix: the robot finishes the job the moment the fix lands."
+    else:
+        ask = "Find another way, or drop it? Work you approved %s has waited %s on a code fix that is not coming." % (
+            on_day, waited)
+        options = ["OPTIONS:",
+                   "A. Find another way. The stuck work goes back to its agent today to get round the missing fix, "
+                   "and its card comes to you.",
+                   "B. Drop it. Say so in the note and press Request changes: the stuck work is closed as not done."]
+        rec = "RECOMMENDED: A, because no code fix is coming, so waiting would leave it stuck for good."
+        plain_approve = ("The stuck work goes back to its agent today to find a way round the missing fix, and its "
+                         "card comes to you.")
+    brief = "\n".join([what, "", happened, ""] + options + ["", rec])
+    if d.MONEY_ASK_RE.search("%s %s" % (ask, name)) and not d.MONEY_FIGURE_RE.search(brief):
+        brief += ("\n\nAMOUNT NOT KNOWN: this card is about a robot being stuck, not a payment; any amount is in "
+                  "the approved work itself, under its own card.")
+    plain_task = "You approved this %s and it has not been done: a robot has been stuck %s on a code fix that has not landed." % (
+        on_day, waited)
+    return ask, brief, plain_task, plain_approve
+
+
+def _brief_dir():
+    base = os.environ.get("TASK_MANAGER_SCRATCH")
+    if base:
+        Path(base).mkdir(parents=True, exist_ok=True)
+        return base
+    import tempfile
+    return tempfile.mkdtemp(prefix="stuck-card-")
+
+
+def stuck_cards_for(parent, key):
+    """Every card ever made for this wall, at ANY status. create-agent-task.py's --parent check sees open
+    children only, so a card the Operations Manager closed before the marker landed would otherwise be
+    made a second time (review of this change)."""
+    needle = "STUCK WALL: %s (TOOL wall since %s)" % (parent, key)
+    records, offset = [], None
+    while True:
+        params = [("pageSize", "100"), ("filterByFormula", 'FIND("%s", {Description})' % needle.replace('"', ""))]
+        params += [("fields[]", f) for f in ("Task Name", "Status", "Approval Outcome", "Notes")]
+        if offset:
+            params.append(("offset", offset))
+        page = airtable_request("GET", "%s?%s" % (TASKS_TABLE, urllib.parse.urlencode(params)), None,
+                                "stuck card lookup")
+        if not isinstance(page.get("records"), list):
+            # CLAUDE.md: a reply with no records key is an error, never "no card yet" (that makes a second card).
+            raise RuntimeError("the stuck card lookup came back with no records list")
+        records += page["records"]
+        offset = page.get("offset")
+        if not offset:
+            return records
+
+
+def _write_stuck_marker(dec, now, card, notes_before):
+    fresh = clock_get(dec["task"])
+    fnotes = str(fresh.get(TF["notes"]) or "")
+    if notes_before.strip() and not fnotes.strip():
+        # CLAUDE.md: a field about to be appended to that reads blank is a STOP. The next slot finds the
+        # card through stuck_cards_for and writes the marker then.
+        return False
+    line = _note_line(now, "%s: approved work stuck %s on a code fix, so one card went to Kevin: %s."
+                      % (dec["marker"], _for_days(dec["hours"]) if dec.get("hours") is not None else "48 hours or more",
+                         card))
+    clock_patch(dec["task"], {TF["notes"]: (fnotes.rstrip() + "\n\n" + line).strip()[-90000:]})
+    return True
+
+
+def apply_stuck_card(dec, now, d):
+    """Make the one card for this wall, or find the one made before. Each step is safe to repeat: a card
+    already escalated or answered is only marked; an open one never escalated is escalated, not remade; a
+    card the escalate gate refuses is cancelled at once, so no robot ever holds it as work."""
+    live = clock_get(dec["task"])
+    notes = str(live.get(TF["notes"]) or "")
+    b = d.task_blocker(notes)
+    if not b or b["kind"] != "TOOL" or stuck_marker(wall_age(b, notes, now, d)[1]) != dec["marker"]:
+        return {"why": "the wall changed since the read; the next slot judges it"}
+    if dec["marker"] in notes:
+        return {"why": "the one card for this wall was made already", "already": True}
+    prior = stuck_cards_for(dec["task"], dec["wallKey"])
+    made = [c for c in prior if _sel((c.get("fields") or {}).get("Approval Outcome"))
+            or ESCALATED_MARK in str((c.get("fields") or {}).get("Notes") or "")]
+    if made:
+        card = made[0]["id"]
+        if not _write_stuck_marker(dec, now, card, notes):
+            return {"why": "card %s was made earlier; the marker was not written: Notes read blank" % card, "already": True}
+        return {"why": "card %s was made earlier; the task is now marked" % card, "already": True, "card": card}
+    name = str(live.get(TF["name"]) or dec["name"])
+    ask, brief, plain_task, plain_approve = stuck_card_texts(dec, name, now, d)
+    here = Path(__file__).resolve().parent
+    spare = [c for c in prior if _sel((c.get("fields") or {}).get("Status")) not in ("Completed", "Cancelled")]
+    if spare:
+        card = spare[0]["id"]
+    else:
+        fields = {
+            CARD_F["name"]: stuck_card_name(name, dec, d),
+            CARD_F["status"]: "Today",
+            CARD_F["due"]: london_today(now).isoformat(),
+            CARD_F["team"]: [d.TASKMGR_REC_ID],
+            CARD_F["desc"]: ("Approved work stuck on a code fix for 48 hours or more. One decision card for Kevin, "
+                             "made by the task-manager clock.\nSTUCK WALL: %s (TOOL wall since %s)"
+                             % (dec["task"], dec["wallKey"])),
+        }
+        rc, out, err = clock_run([sys.executable, str(here / "create-agent-task.py"), "create",
+                                  "--fields-json", json.dumps(fields), "--parent", dec["task"]])
+        got = _last_json(out)
+        card = str(got.get("taskId") or "")
+        if rc != 0 or got.get("action") not in ("created", "exists") or not card.startswith("rec"):
+            raise RuntimeError("create-agent-task.py did not make the card (exit %d): %s"
+                               % (rc, (out or err).strip()[-200:]))
+    path = os.path.join(_brief_dir(), "%s-stuck-brief.md" % dec["task"])
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(brief + "\n")
+    rc, out, err = clock_run([sys.executable, str(here / "agent-dispatch.py"), "escalate", card,
+                              "--reason", ask, "--brief-file", path, "--plain-task", plain_task,
+                              "--plain-approve", plain_approve, "--no-gmail"])
+    got = _last_json(out)
+    if rc != 0 or not (got.get("escalated") or got.get("alreadyEscalated")):
+        why = (err or out).strip()[-200:]
+        cnotes = str(clock_get(card).get(TF["notes"]) or "")
+        clock_patch(card, {TF["status"]: "Cancelled", TF["notes"]: (cnotes.rstrip() + "\n\n" + _note_line(
+            now, "%s: the decision gate refused this card, so it is cancelled and no robot holds it; the next "
+                 "slot tries again. Gate said: %s" % (STUCK_CARD_MARK, why[:160]))).strip()[-90000:]})
+        raise RuntimeError("agent-dispatch.py escalate did not put card %s in Kevin's queue (exit %d), so it was "
+                           "cancelled: %s" % (card, rc, why))
+    # The card is in his queue from here on: a failed marker write must not read as "nothing made" (it
+    # would free a place under the cap). The next slot finds the card through stuck_cards_for and marks it.
+    try:
+        marked = _write_stuck_marker(dec, now, card, notes)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — said on the move, and the next slot repairs it
+        return {"done": "card %s is in Kevin's queue; the marker was not written (%s)" % (card, str(exc)[:120]),
+                "card": card}
+    if not marked:
+        return {"done": "card %s is in Kevin's queue; the marker was not written: Notes read blank" % card,
+                "card": card}
+    return {"done": "card %s is in Kevin's queue" % card, "card": card}
+
+
+def stuck_close_decision(rec, by_id, now, d):
+    """An unanswered stuck card whose wall has cleared, or whose task has closed, or None. Pure."""
+    f = rec.get("fields") or {}
+    name = str(f.get("Task Name") or "")
+    if not name.startswith(STUCK_CARD_PREFIX):
+        return None
+    m = STUCK_WALL_RE.search(str(f.get("Description") or ""))
+    if not m or _sel(f.get("Approval Outcome")):
+        return None                       # not ours, or answered: the Operations Manager carries it out
+    if _sel(f.get("Status")) in ("Completed", "Cancelled"):
+        return None
+    parent, key = m.group(1), m.group(2).strip()
+    pf = by_id.get(parent)
+    closed = pf is None or _sel(pf.get("Status")) in ("Completed", "Cancelled")
+    if not closed:
+        pnotes = str(pf.get("Notes") or "")
+        b = d.task_blocker(pnotes)
+        if b and b["kind"] == "TOOL" and wall_age(b, pnotes, now, d)[1] == key:
+            return None                   # still stuck on the same wall
+    reason = "its task is closed" if closed else "the wall it was about has cleared or changed"
+    return {"task": rec["id"], "name": name[:90], "kind": "UNSTUCK", "subject": parent, "clock": None,
+            "past": True, "action": "close_stuck", "why": "", "parent": parent, "wallKey": key, "reason": reason}
+
+
+def apply_close_stuck(dec, now, d):
+    """Close an unanswered stuck card, from fresh reads of the card AND its stuck task."""
+    live = clock_get(dec["task"])
+    m = STUCK_WALL_RE.search(str(live.get(CARD_F["desc"]) or ""))
+    if (not str(live.get(TF["name"]) or "").startswith(STUCK_CARD_PREFIX) or _sel(live.get(CARD_F["outcome"]))
+            or _sel(live.get(TF["status"])) in ("Completed", "Cancelled") or not m or m.group(1) != dec["parent"]):
+        return {"why": "answered, closed or changed since the read; left as it is"}
+    parent = clock_get(dec["parent"])
+    pnotes = str(parent.get(TF["notes"]) or "")
+    b = d.task_blocker(pnotes)
+    if (_sel(parent.get(TF["status"])) not in ("Completed", "Cancelled") and b and b["kind"] == "TOOL"
+            and wall_age(b, pnotes, now, d)[1] == m.group(2).strip()):
+        return {"why": "the wall still stands on the fresh read; left as it is"}
+    notes = str(live.get(TF["notes"]) or "")
+    line = _note_line(now, "%s: %s, so the robot is no longer stuck and this card is closed with no answer "
+                           "needed." % (STUCK_CLOSED_MARK, dec["reason"]))
+    clock_patch(dec["task"], {TF["status"]: "Completed",
+                              TF["notes"]: (notes.rstrip() + "\n\n" + line).strip()[-90000:]})
+    return {"done": "closed: %s" % dec["reason"]}
 
 
 def scheduled_ahead(f, now):
@@ -2085,6 +2430,17 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
     findings_error = str(walls.get("findingsError") or "")
     resolve = resolve or finding_resolver()
     decisions = []
+    # Approved work stuck 48 hours on a code fix comes first: the one card for Kevin is made this slot,
+    # and the same wall's finding escalation (one move per task per slot) follows next slot.
+    stuck = []
+    for row in walls.get("open") or []:
+        f = by_id.get(row.get("task"))
+        s = stuck_decision(row, f, now, d, findings_error) if f is not None else None
+        if s:
+            stuck.append(s)
+    # Oldest first (an undated one counts as oldest), so the per-slot cap takes the longest waits.
+    stuck.sort(key=lambda x: -(x["days"] if x.get("days") is not None else float("inf")))
+    decisions += stuck
     for row in walls.get("open") or []:
         f = by_id.get(row.get("task"))
         if f is None:
@@ -2108,15 +2464,25 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
     # The clock's own ticks whose walls have cleared come off (one move per task: a task already
     # moved above this slot is skipped below).
     decisions += [u for u in (untick_decision(r, now, d) for r in recs) if u]
+    # Stuck cards whose wall has cleared, or whose task has closed, close themselves if unanswered.
+    decisions += [c for c in (stuck_close_decision(r, by_id, now, d) for r in recs) if c]
     rr = None
     moved = set()
-    budget = {"royNotify": ROY_NOTIFY_CAP}
+    budget = {"royNotify": ROY_NOTIFY_CAP, "stuckCards": STUCK_CARD_CAP, "stuckTries": STUCK_CARD_TRIES}
     for dec in decisions:
         if not dec.get("action"):
             continue
         if dec["task"] in moved:
             dec["why"], dec["action"] = "one move per task per slot: already moved this slot", None
             continue
+        if dec["action"] == "stuck_card":
+            if budget["stuckCards"] <= 0 or budget["stuckTries"] <= 0:
+                dec["why"], dec["action"] = ("over this slot's cap of %d stuck cards (or %d attempts); the next "
+                                             "slot makes it" % (STUCK_CARD_CAP, STUCK_CARD_TRIES)), None
+                continue
+            budget["stuckTries"] -= 1
+            if not apply:
+                budget["stuckCards"] -= 1      # a dry run shows the cap as a real slot would meet it
         if not apply:
             dec["done"] = "dry run: would %s" % dec["action"]
             continue
@@ -2127,14 +2493,20 @@ def run_clock(walls, recs, now, activity_ids, d, apply=True, rr_loader=None, res
                 res = apply_untick(dec, now, d)
             elif dec["action"] == "escalate":
                 res = apply_escalate(dec, now, d)
+            elif dec["action"] == "stuck_card":
+                res = apply_stuck_card(dec, now, d)
+            elif dec["action"] == "close_stuck":
+                res = apply_close_stuck(dec, now, d)
             else:
                 if rr is None:
                     rr = (rr_loader or (lambda: _load_script("reroute-roy-admin.py", "od_reroute")))()
                 res = apply_roy(dec, now, d, rr, budget)
         except (Exception, SystemExit) as exc:  # noqa: BLE001 — every failure is in clock.json and fails verify
             dec["failed"] = ("%s: %s" % (type(exc).__name__, exc))[:300]
-            continue
+            continue                           # no card reached Kevin: the attempt is spent, the card place is not
         dec.update(res)
+        if dec["action"] == "stuck_card" and res.get("done"):
+            budget["stuckCards"] -= 1          # a card reached Kevin this slot
         if res.get("done"):
             moved.add(dec["task"])
     return {"at": now.isoformat(), "walls": len(walls.get("open") or []), "tasksRead": len(recs),
@@ -2164,7 +2536,9 @@ def clock_summary(decisions):
 CLOCK_LABELS = (("KEVIN", "KEVIN walls (3-day clock)"), ("TOOL", "TOOL walls (3-day clock)"),
                 ("SIGN-IN", "SIGN-IN walls (1-day clock)"), ("SITE", "SITE walls (no clock)"),
                 ("ROY", "Roy hand-offs (7 days with no movement)"),
-                ("UNTICK", "Clock ticks taken off (their wall cleared)"))
+                ("UNTICK", "Clock ticks taken off (their wall cleared)"),
+                ("STUCK", "Approved work stuck on a code fix (48 hours: one card for Kevin)"),
+                ("UNSTUCK", "Stuck cards closed (their wall cleared or their task closed)"))
 
 
 def clock_markdown(result):

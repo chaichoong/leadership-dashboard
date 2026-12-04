@@ -156,6 +156,49 @@ describe('a broken read is NOT CHECKED, never an empty population', () => {
       .toMatch(/^NOT CHECKED: entry 96186 picks GW11: site answered 'No pick history'/);
   });
 
+  it('a team-id shift between the two sites is CAUGHT, not passed', () => {
+    // Build review, 30 Nov 2026: the control comparing the draft and fantasy fixture lists
+    // was the only guard against every difficulty moving one club sideways. Here the draft
+    // site's ids are shifted by one; the run must stop, not score on the wrong clubs.
+    expect(readError('fail-team-id-mismatch'))
+      .toMatch(/^NOT CHECKED: team ids do not line up between the draft and fantasy sites: 0 fixtures matched of 1/);
+  });
+
+  it('a control that cannot run (no draft fixtures for the gameweek) is NOT CHECKED, never a pass', () => {
+    expect(readError('fail-no-draft-fixtures'))
+      .toMatch(/^NOT CHECKED: team ids could not be checked: the draft site lists no fixtures/);
+  });
+
+  it('every passing fixture really runs the team-id control on the gameweek it scores', () => {
+    // The scenarios that pass must reach the control with fixtures to compare, so a pass is
+    // proof the ids matched and not a skipped check. live-20261127 is the real recording
+    // that targets GW12; gw11-expected and edge target GW11.
+    const py = `
+import importlib.util, json, sys
+from datetime import datetime
+spec = importlib.util.spec_from_file_location('m', ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+r = m.Reader(fixtures=sys.argv[1]); b = m.read_bootstrap(r)
+gw, _ = m.next_deadline(b, datetime.fromisoformat(sys.argv[2]))
+draft = (b.get('fixtures') or {}).get(str(gw)) or []
+fantasy = m.read_fixtures(r, gw)
+m.team_map(b, fantasy, draft)
+print('---JSON---')
+print(json.dumps({'gw': gw, 'draft': len(draft), 'fantasy': len(fantasy)}))
+`;
+    const cases = [['live-20261127', '2026-11-27T07:00:00+00:00', 12],
+      ['gw11-expected', '2026-11-20T09:00:00+00:00', 11], ['edge', '2026-11-20T09:00:00+00:00', 11]];
+    for (const [scenario, when, gw] of cases) {
+      const got = JSON.parse(execFileSync('python3', ['-c', py, join(FIXTURES, scenario), when], { encoding: 'utf8' })
+        .split('---JSON---')[1]);
+      expect(got.gw).toBe(gw);
+      expect(got.draft).toBeGreaterThan(0);
+      expect(got.draft).toBe(got.fantasy);
+    }
+    // And the real GW12 recording builds a whole plan through that control.
+    expect(plan('live-20261127', '2026-11-27T07:00:00+00:00').gameweek).toBe(12);
+  });
+
   it('no card is ever built from a failed read (the create call is never reached)', () => {
     const py = `
 import importlib.util, sys
@@ -169,7 +212,8 @@ m.existing_card = boom
 code = m.main(['card', '--fixtures', sys.argv[1]])
 print('exit %d' % code)
 `;
-    for (const scenario of ['fail-game-500', 'fail-no-waivers-key', 'fail-no-pick-history']) {
+    for (const scenario of ['fail-game-500', 'fail-no-waivers-key', 'fail-no-pick-history',
+      'fail-team-id-mismatch', 'fail-no-draft-fixtures']) {
       const out = execFileSync('python3', ['-c', py, join(FIXTURES, scenario)],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       expect(out.trim()).toBe('exit 2');

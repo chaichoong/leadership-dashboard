@@ -63,6 +63,11 @@ from datetime import date, timedelta
 sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 spec = importlib.util.spec_from_file_location("tl", ${JSON.stringify(TL_SCRIPT)})
 tl = importlib.util.module_from_spec(spec); spec.loader.exec_module(tl)
+class _NoSend:   # no test may reach a real sender or Roy's mobile (see tests/tenant-leads.test.js)
+    SEND_URL = "blocked-in-tests"
+    def worker_call(self, *a, **k): raise AssertionError("a test reached the real email sender")
+tl._MODS["se"] = _NoSend()
+tl.ROY_MOBILE_FILE, tl.TEXT_SWITCH = "/nonexistent/roy-mobile", "/nonexistent/text-sending-on"
 tl._pat = _no_network                     # no case may read the Airtable token
 L, R, U, TY, TN, P, G, TK = tl.L, tl.R, tl.U, tl.TY, tl.TN, tl.P, tl.G, tl.TK
 DAY = date(2026, 11, 16)
@@ -203,7 +208,7 @@ out["desc"] = cards[0]["description"]
 out["plain"] = cards[0]["plainTask"]
 `);
     expect(r.names).toEqual(['TENANT MAILOUT: Haverhill rooms 16 Nov 2026']);
-    expect(r.body).toMatch(/^- Haverhill: 4 rooms free now, in shared houses on Fennick Way, Larkspur Row\.$/m);
+    expect(r.body).toMatch(/^- Haverhill: 4 rooms free now, in shared houses on Fennick Way, Larkspur Row\. The rent is £897\.52 a month for each room\.$/m);
     expect(r.body).not.toMatch(/Quillon/);
     expect(r.plain).toMatch(/we have 4 rooms free/);
     expect(r.desc).toMatch(/Rooms counted as free, vacant and ready today \(read from Rental Units\): 4\n/);
@@ -283,7 +288,7 @@ tl.run(w, DAY, fw, only="referral", replies=lambda: [])
 out = {c["kind"]: body(c) for c in fw.cards}
 `);
     expect(r.pastmail).toMatch(/We have 4 rooms free now in Haverhill, in shared houses on Fennick Way and Larkspur Row,/);
-    expect(r.referral).toMatch(/^Hello,\n\nWe have 4 rooms free in Haverhill\./);
+    expect(r.referral).toMatch(/^Hello,\n\nWe have 4 rooms free in Haverhill, at £897\.52 a month each\./);
   });
 
   it('advert copy is only made for ready rooms, and lists only those', () => {

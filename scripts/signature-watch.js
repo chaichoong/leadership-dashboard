@@ -51,7 +51,10 @@ const path = require('path');
 const os = require('os');
 
 const REPO = path.resolve(__dirname, '..');
-const PROFILE = path.join(os.homedir(), '.config', 'od', 'agent-browser', 'default');
+// The same root agent-browser.js and session-keepalive.py read (29 Nov 2026): the tests point it at a
+// temp folder, because a test that opened the live profile ran on every npm test and every merge.
+const PROFILE = path.join(process.env.AGENT_BROWSER_PROFILE_ROOT ||
+  path.join(os.homedir(), '.config', 'od', 'agent-browser'), 'default');
 const LEDGER = process.env.SIGNATURE_WATCH_LEDGER ||
   path.join(os.homedir(), 'knowledge-os', 'logs', 'signature-watch', 'watch.jsonl');
 const OUT_DIR = path.join(os.homedir(), 'knowledge-os', 'attachments');
@@ -99,8 +102,16 @@ async function withPage(fn) {
     try { ({ chromium } = require(m)); break; } catch { /* next */ }
   }
   if (!chromium) die('playwright not found. Run npm install in the repo.');
+  // The installed Google Chrome, like every other robot launch (29 Nov 2026). Chrome 157 and later
+  // save sign-ins in a format Playwright's bundled Chromium cannot read, and Chromium deletes what
+  // it cannot read: each run of this watch signed the robot out of every site on its main profile
+  // (Splitwise, Adobe, Xero), four times a day from 24 Nov. Proved on a copy of the profile:
+  // bundled 21 cookies -> 0, Chrome 21 -> 19. Guarded by tests/robot-profile-launch.test.js.
+  const chrome = fs.existsSync('/Applications/Google Chrome.app');
   const ctx = await chromium.launchPersistentContext(PROFILE, {
     headless: true, viewport: { width: 1400, height: 950 }, acceptDownloads: true,
+    channel: chrome ? 'chrome' : undefined,
+    ignoreDefaultArgs: chrome ? ['--enable-automation'] : undefined,
   });
   try { return await fn(ctx.pages()[0] || await ctx.newPage()); }
   finally { await ctx.close().catch(() => {}); }

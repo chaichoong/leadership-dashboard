@@ -137,7 +137,7 @@ def record_name(day, ctype):
 
 
 TOTAL_RE = re.compile(r"Total distance so far\s*([\d,]+(?:\.\d+)?)\s*km", re.I)
-KM_CACHE = os.path.join(os.path.dirname(watch.LEDGER), "strava_day_totals.json")
+KM_CACHE = os.path.join(watch.CE_DIR, "strava_day_totals.json")
 
 
 def total_from_run(name, description):
@@ -165,7 +165,7 @@ def km_for_day(day):
             total = total_from_run(det.get("name"), det.get("description"))
             if total: break
         if total is None:
-            st = json.load(open(os.path.join(os.path.dirname(watch.LEDGER), "runpreneur_sync.json")))
+            st = json.load(open(os.path.join(watch.CE_DIR, "runpreneur_sync.json")))
             if int(st.get("day") or 0) == day: total = float(st["total_km"])
     except Exception as ex:
         print("km_for_day %d: Strava lookup failed (%s); the copy will state no distance" % (day, str(ex)[:120]), file=sys.stderr)

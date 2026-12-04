@@ -153,11 +153,26 @@ def lane():
     return os.path.join(os.path.dirname(HERE), "agent-browser.js")
 
 
+# One look per run (1 Dec 2026). Every episode and clip asked for itself, so an hourly run with thirty
+# episodes waiting opened Facebook's sign-in page thirty times: 5,719 looks in two weeks, 3,315 of them
+# signed out, on Kevin's own account. Nothing inside a run signs the robot in, so the first answer stands.
+_signed_in = None
+
+
 def signed_in():
-    """The lane's own session walk (code, never a judgement of a screenshot)."""
+    """The lane's own session walk (code, never a judgement of a screenshot), taken once per run."""
+    global _signed_in
+    if _signed_in is None:
+        _signed_in = _look_signed_in()
+    return _signed_in
+
+
+def _look_signed_in():
     r = subprocess.run(["node", lane(), "session", "--site", "www.facebook.com"], capture_output=True, text=True, timeout=240)
     out = r.stdout
-    try: return bool(json.loads(out[out.index("{"):]).get("signedIn"))
+    try:
+        d = json.loads(out[out.index("{"):])
+        return bool(d.get("signedIn")) and not d.get("unproven")
     except Exception: return False
 
 

@@ -8,8 +8,9 @@ const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
 const SCRIPTS = resolve(ROOT, 'scripts');
 
 // KEVIN'S SIX RULINGS BECOME REFUSALS (decision card recinoFWz6fQ6JVVB, approved as-is, option A, 16 Nov 2026).
-//   1  every email to a letting agent goes FROM info@agilelets.co.uk signed "Roy Lavin" then "Agile Lets",
-//      AGENT RENT LATE included; mail from info@ is signed that way; Kevin's Gmail is refused on property mail
+//   1  every email to a letting agent goes FROM info@agilelets.co.uk, AGENT RENT LATE included; Kevin's Gmail is
+//      refused on property mail. Its sign-off was "Roy Lavin" then "Agile Lets"; since Kevin's ruling of 26 Nov
+//      2026 (decision card recVkxhoYY0BrTSJU) mail from info@ is signed "Agile Lets" alone, on every task
 //   3  a Haverhill certificate goes to the designated engineer first (a private file names them)
 //   6  a quote request is one email per company, never two firms on one
 // (Ruling 5, the 90-day trust bar, is in tests/autonomy-30-days.test.js and tests/agent-accuracy.test.js.)
@@ -40,61 +41,134 @@ def refused(output, task_name=None):
         return None
     except ef.EmailFormatError as e:
         return str(e)
-ROY = "Kind regards\\nRoy Lavin\\nAgile Lets"
+SIGN = "Kind regards\\nAgile Lets"
 # Roy's own address, read from the code's list of our addresses rather than typed into a public test.
 ROY_ADDR = sorted(a for a in ef.RULE_OWN_ADDRESSES if a.startswith("roy"))[0]
 `;
 
-describe('ruling 1: mail from info@ is signed Roy Lavin, then Agile Lets', () => {
+// Kevin, 26 Nov 2026 (decision card recVkxhoYY0BrTSJU, approved as it was): mail from info@ is signed `Agile Lets`
+// alone and written as "we", on every task. It replaces the 16 Nov rule (`Roy Lavin` then `Agile Lets`) and folds in
+// the 24 Nov rule that allowed `Agile Lets` alone only for contractors around two towns. The head of property may
+// still be named in the body as the contact for access.
+describe('mail from info@ is signed Agile Lets alone, on every task (Kevin, 26 Nov 2026)', () => {
+  const r = run(EF + `
+BODY = "Hi Sam,\\n\\nPlease book the gas check at 9 Example Road, Haverhill. For access, contact Roy Lavin.\\n\\nThanks\\n\\nAgile Lets"
+CASES = {
+  "compliance": ("COMPLIANCE (follow-up): gas check, 9 Example Road", BODY),
+  "maintenance": ("MAINTENANCE: 9 Example Road - gutter", BODY),
+  "team": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Agile Lets", "The Agile Lets team")),
+  "inbound": ("INBOUND (follow-up): reply to the electrician, 9 Example Road", BODY),
+  # What the 24 Nov rule refused, and the 26 Nov ruling lets through: any town, any lane, no task name at all.
+  "elsewhere": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Haverhill", "Exampletown")),
+  "noName": (None, BODY),
+  "tenant": ("TENANT MAILOUT: Haverhill rooms", BODY),
+  "rent": ("RENT LATE: Unit 1, 9 Example Road", BODY),
+  "agentRent": ("AGENT RENT LATE: Fixture Lettings", BODY),
+  "inboundTenant": ("INBOUND: reply to the tenant at 9 Example Road", BODY),
+  "inboundAgent": ("INBOUND: letting agent asks about 9 Example Road", BODY),
+  # He may be named in the third person in the body, and "we" is never refused.
+  "royInBody": ("INBOUND: reply to the tenant", "Hi Sam,\\n\\nRoy Lavin will meet the engineer at 9am. We will text you the day before.\\n\\nKind regards\\nAgile Lets"),
+  # Signed in his name, any way round: refused on every task, with what to write instead.
+  "royFull": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets")),
+  "royFirst": ("RENT LATE: Unit 1, 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Thanks,\\nRoy\\nAgile Lets")),
+  "royThanks": ("INBOUND: reply to the tenant", BODY.replace("Thanks\\n\\nAgile Lets", "Thanks, Roy\\nAgile Lets")),
+  "royComma": ("INBOUND: reply to the tenant", BODY.replace("Thanks\\n\\nAgile Lets", "Roy, Agile Lets")),
+  "royTitle": ("INBOUND: reply to the tenant", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin, Head of Property\\nAgile Lets")),
+  "royNoPhrase": ("INBOUND: reply to the tenant", BODY.replace("Thanks\\n\\nAgile Lets", "Roy Lavin\\nAgile Lets")),
+  "royHaverhill": ("COMPLIANCE (follow-up): gas check, 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets")),
+  "kevin": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nKevin Brittain")),
+  "phone": ("COMPLIANCE: EICR 9 Example Road", BODY.replace("Agile Lets", "07700 900123\\nAgile Lets")),
+}
+out = {k: refused(mail(b), n) for k, (n, b) in CASES.items()}
+def rule(name, body):
+    return ef.rule_send_problem("quote-request", {"to": ["s@fixture-trade.test"], "cc": [], "from": "info@agilelets.co.uk", "attach": None, "toEach": [],
+        "subject": "Quote request: gas check", "body": body}, {"name": name, "notes": ef.RULE_COVERAGE_MARK, "taskType": "Correspondence"}, require_stamp=False)
+Q = "Please could you quote for a gas safety check at 9 Example Road, Exampletown?\\n\\nThanks\\n\\nAgile Lets"
+out["ruleAgileLets"] = rule("COMPLIANCE: quotes", Q)
+# A rule send is stamped and sent inside one submit, so none signed the old way can be waiting: refused.
+out["ruleOldSigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Kind regards\\nRoy Lavin\\nAgile Lets"))
+out["ruleUnsigned"] = rule("COMPLIANCE: quotes", Q.replace("Thanks\\n\\nAgile Lets", "Thanks"))
+print(json.dumps(out))
+`);
+  it.each(['compliance', 'maintenance', 'inbound', 'elsewhere', 'noName', 'tenant', 'rent', 'agentRent',
+    'inboundTenant', 'inboundAgent', 'royInBody'])('signed Agile Lets alone goes through (%s)', (k) => expect(r[k]).toBeNull());
+  it.each(['royFull', 'royFirst', 'royThanks', 'royComma', 'royTitle', 'royNoPhrase', 'royHaverhill'])(
+    'signed in the head of property\'s name is refused, saying what to write (%s)', (k) => {
+      expect(r[k]).toMatch(/signed in the head of property's name/);
+      expect(r[k]).toMatch(/End the email with these two lines and nothing under them/);
+      expect(r[k]).toMatch(/[Ww]rite it as "we", never "I"/);
+      expect(r[k]).toMatch(/recVkxhoYY0BrTSJU/);
+    });
+  it('"The Agile Lets team" is not the sign-off: `Agile Lets` alone is (the attack on PR 1066, 2 Dec 2026)', () => {
+    expect(r.team).toMatch(/the sign-off is the exact words `Agile Lets`, alone/);
+    expect(r.team).toMatch(/Kind regards\n {4}Agile Lets/);
+  });
+  it('another signer, and a phone number under the sign-off, are still refused', () => {
+    expect(r.kevin).toMatch(/is signed 'Kevin Brittain'/);
+    expect(r.phone).toMatch(/phone number/);
+  });
+  it('a quote request that goes out by rule is signed Agile Lets, never in the head of property\'s name', () => {
+    expect(r.ruleAgileLets).toBe('');
+    expect(r.ruleOldSigned).toMatch(/signed Agile Lets/);
+    expect(r.ruleUnsigned).toMatch(/signed Agile Lets/);
+  });
+});
+
+describe('ruling 1: mail from info@ to someone outside carries the info@ sign-off', () => {
   it('refuses the old and wrong sign-offs to someone outside, and lets every right one through', () => {
     const r = run(EF + `
 out = {
   "kevinOnBehalf": refused(mail("Please send your earliest date.\\n\\nKind regards\\nKevin Brittain\\non behalf of Agile Lets")),
   "kevinAlone": refused(mail("Thanks for the invoice.\\n\\nBest regards,\\nKevin")),
   "teamOnly": refused(mail("Thank you both.\\n\\nKind regards\\nAgile Lets")),
-  "agileEstates": refused(mail("Noted.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets\\nAgile Estates")),
+  "agileEstates": refused(mail("Noted.\\n\\nKind regards\\nAgile Lets\\nAgile Estates")),
   "noSignoff": refused(mail("Please send your earliest date.")),
-  "roy": refused(mail("Please send your earliest date.\\n\\n" + ROY)),
-  "royOwner": refused(mail("Please send your earliest date.\\n\\n" + ROY + "\\nOn behalf of the owner")),
-  "royLtd": refused(mail("Please send your earliest date.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets Ltd")),
+  "signed": refused(mail("Please send your earliest date.\\n\\n" + SIGN)),
+  "underOwner": refused(mail("Please send your earliest date.\\n\\n" + SIGN + "\\nOn behalf of the owner")),
+  "oldRoy": refused(mail("Please send your earliest date.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
   # A note to Roy, a reply to a tenant's text through the bridge, and a ClickSend text carry no email sign-off.
   "toRoy": refused(mail("Please chase the plumber.\\n\\nThanks,\\nKevin", to=ROY_ADDR)),
-  "text": refused(mail("Hi Sam, the engineer comes Friday morning.", to="447700900318@sms.clicksend.com")),
+  # A ClickSend text is signed as a text is: Agile Lets at the end, no name before it (the attack on PR 1066).
+  "text": refused(mail("Hi Sam, the engineer comes Friday morning. Agile Lets", to="447700900318@sms.clicksend.com")),
+  "textUnsigned": refused(mail("Hi Sam, the engineer comes Friday morning.", to="447700900318@sms.clicksend.com")),
   # Kevin's own mail from his Gmail keeps his own sign-off.
   "gmail": refused(mail("Thank you.\\n\\nKind regards\\nKevin Brittain", frm="kevinbrittain@gmail.com", to="help@fixture-bank.test")),
-  "quotedBelow": refused(mail("Thanks, noted.\\n\\n" + ROY + "\\n\\nOn Mon, 2 Nov 2026 at 09:00, Sam wrote:\\n> Thanks\\n> Kevin")),
-  # Review of this PR: an inline reply signs BELOW the quote, and an Outlook header block can sit above the signature.
-  "inline": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\n> And the keys?\\n\\nThey are in the lockbox.\\n\\n" + ROY)),
-  "headerBlock": refused(mail("Thanks, Friday is fine.\\n\\nFrom: Sam <sam@fixture-trade.test>\\nSent: 10 November 2026\\nSubject: Friday\\n\\nCan you do Friday?\\n\\n" + ROY)),
-  # A quoted thread below a top-posted reply carries other people's sign-offs, Kevin's own earlier ones included.
-  "topPosted": refused(mail("Thanks, noted.\\n\\n" + ROY + "\\n\\nFrom: Kevin Brittain <kb@fixture-old.test>\\nSent: 1 Nov 2026\\n\\nHello\\n\\nKind regards\\nKevin Brittain")),
+  "quotedBelow": refused(mail("Thanks, noted.\\n\\n" + SIGN + "\\n\\nOn Mon, 2 Nov 2026 at 09:00, Sam wrote:\\n> Thanks\\n> Kevin")),
+  # Review of PR 951: an inline reply signs BELOW the quote, and an Outlook header block can sit above the signature.
+  "inline": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\n> And the keys?\\n\\nThey are in the lockbox.\\n\\n" + SIGN)),
+  "inlineRoy": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
+  "headerBlock": refused(mail("Thanks, Friday is fine.\\n\\nFrom: Sam <sam@fixture-trade.test>\\nSent: 10 November 2026\\nSubject: Friday\\n\\nCan you do Friday?\\n\\n" + SIGN)),
+  # A quoted thread below a top-posted reply carries other people's sign-offs, the old "Roy Lavin / Agile Lets" and
+  # Kevin's own earlier ones included: never this email's.
+  "topPosted": refused(mail("Thanks, noted.\\n\\n" + SIGN + "\\n\\nFrom: Kevin Brittain <kb@fixture-old.test>\\nSent: 1 Nov 2026\\n\\nHello\\n\\nKind regards\\nKevin Brittain")),
   "inlineKevin": refused(mail("On Tue, 10 Nov 2026, Sam wrote:\\n> Can you do Friday?\\n\\nYes, Friday works.\\n\\nKind regards\\nKevin Brittain")),
-  # Second review: a quoted earlier "Roy Lavin / Agile Lets" under a top-posted reply or a forward is not this email's.
-  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nKind regards\\nAgile Lets Team\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
-                                    "Sent: 1 Nov 2026\\nSubject: Visit\\n\\nHello\\n\\n" + ROY)),
+  "outlookQuotedRoy": refused(mail("Noted, thanks.\\n\\nKind regards\\nAgile Lets\\n\\nFrom: Roy Lavin <ops@fixture-old.test>\\n"
+                                    "Sent: 1 Nov 2026\\nSubject: Visit\\n\\nHello\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
   "forwardRoy": refused(mail("Please see below.\\n\\n---------- Forwarded message ---------\\nFrom: Sam <sam@fixture-trade.test>\\n"
-                              "Subject: Visit\\n\\nHello\\n\\n" + ROY)),
+                              "Subject: Visit\\n\\nHello\\n\\nKind regards\\nRoy Lavin\\nAgile Lets")),
 }
 print(json.dumps(out))`);
     expect(r.kevinOnBehalf).toMatch(/goes from info@agilelets.co.uk but is signed 'Kevin Brittain'/);
-    expect(r.kevinOnBehalf).toMatch(/`Roy Lavin` with `Agile Lets` on the next line/);
+    expect(r.kevinOnBehalf).toMatch(/End the email with these two lines and nothing under them/);
     expect(r.kevinOnBehalf).toMatch(/send it from kevinbrittain@gmail.com instead/);
     expect(r.kevinAlone).toMatch(/is signed 'Kevin'/);
-    expect(r.teamOnly).toMatch(/ends with the sign-off `Roy Lavin` and `Agile Lets`/);
     expect(r.agileEstates).toMatch(/is signed 'Agile Estates'/);
-    expect(r.noSignoff).toMatch(/ends with the sign-off `Roy Lavin`/);
-    for (const k of ['roy', 'royOwner', 'royLtd', 'toRoy', 'text', 'gmail', 'quotedBelow', 'inline', 'topPosted']) {
+    expect(r.noSignoff).toMatch(/so it ends with the sign-off `Agile Lets`/);
+    expect(r.underOwner).toMatch(/so it ends with the sign-off `Agile Lets`/);
+    for (const k of ['teamOnly', 'signed', 'toRoy', 'text', 'gmail', 'quotedBelow', 'inline', 'topPosted', 'outlookQuotedRoy']) {
       expect(r[k], k).toBeNull();
     }
-    expect(r.inlineKevin).toMatch(/ends with the sign-off `Roy Lavin`/);
-    expect(r.outlookQuotedRoy).toMatch(/ends with the sign-off `Roy Lavin`/);
+    expect(r.textUnsigned).toMatch(/does not end with `Agile Lets`/);
+    expect(r.oldRoy).toMatch(/signed in the head of property's name \('Roy Lavin'\)/);
+    expect(r.inlineRoy).toMatch(/signed in the head of property's name/);
+    expect(r.inlineKevin).toMatch(/is signed 'Kevin Brittain'|ends with the sign-off `Agile Lets`/);
     // Signed below an Outlook header block with no ">" quoting: it cannot be told from a forwarded old sign-off, so it
     // is refused (the safe side); sign above the quoted message instead.
-    expect(r.headerBlock).toMatch(/ends with the sign-off `Roy Lavin`/);
-    expect(r.forwardRoy).toMatch(/ends with the sign-off `Roy Lavin`/);
+    expect(r.headerBlock).toMatch(/ends with the sign-off `Agile Lets`/);
+    expect(r.forwardRoy).toMatch(/ends with the sign-off `Agile Lets`/);
   });
 
-  it('an AGENT RENT LATE email goes from info@, signed Roy, never from Kevin\'s Gmail (the 5 Oct rule is retired)', () => {
+  it('an AGENT RENT LATE email goes from info@, signed Agile Lets, never from Kevin\'s Gmail (the 5 Oct rule is retired)', () => {
     const r = run(EF + `
 name = "AGENT RENT LATE: Fixture Lettings, rent due 10 Nov (2 units)"
 out = {
@@ -102,7 +176,7 @@ out = {
                         frm="kevinbrittain@gmail.com", to="accounts@fixture-lettings.test"), name),
   "infoKevin": refused(mail("Please tell us when the November rent will be paid.\\n\\nKind regards\\nKevin Brittain",
                             to="accounts@fixture-lettings.test"), name),
-  "infoRoy": refused(mail("Please tell us when the November rent will be paid.\\n\\n" + ROY, to="accounts@fixture-lettings.test"), name),
+  "infoSigned": refused(mail("Please tell us when the November rent will be paid.\\n\\n" + SIGN, to="accounts@fixture-lettings.test"), name),
   "otherTask": refused(mail("Thank you.\\n\\nKind regards\\nKevin Brittain", frm="kevinbrittain@gmail.com",
                             to="help@fixture-bank.test"), "INBOUND: the bank asks for a statement"),
   # A note to Roy on the task is not the email to the letting agent.
@@ -113,7 +187,7 @@ print(json.dumps(out))`);
     expect(r.gmail).toMatch(/an AGENT RENT LATE email goes to the letting agent FROM info@agilelets.co.uk/);
     expect(r.gmail).toMatch(/replacing the 5 Oct 2026 rule/);
     expect(r.infoKevin).toMatch(/is signed 'Kevin Brittain'/);
-    expect(r.infoRoy).toBeNull();
+    expect(r.infoSigned).toBeNull();
     expect(r.otherTask).toBeNull();
     expect(r.noteToRoy).toBeNull();
   });
@@ -122,7 +196,7 @@ print(json.dumps(out))`);
 describe('ruling 6: one company per quote request', () => {
   it('refuses two firms on one quote email, points to TO-EACH, and leaves every other shape alone', () => {
     const r = run(EF + `
-ask = "Please could you send us a quote for a gas safety check at 7 Example Road, Testville TE1 1AA?\\n\\n" + ROY
+ask = "Please could you send us a quote for a gas safety check at 7 Example Road, Testville TE1 1AA?\\n\\n" + SIGN
 out = {
   "twoFirms": refused(mail(ask, to="jobs@fixture-gas.test, office@other-gas.test", subject="Quote request: gas safety check")),
   "ccFirm": refused(mail(ask, to="jobs@fixture-gas.test", cc="office@other-gas.test", subject="Gas safety check")),
@@ -131,22 +205,22 @@ out = {
   "firmAndRoy": refused(mail(ask, to="jobs@fixture-gas.test", cc=ROY_ADDR, subject="Quote request")),
   "toEach": refused(mail(ask, to="", subject="Quote request", head="").replace("TO: \\n", "TO-EACH: jobs@fixture-gas.test, office@other-gas.test\\n")),
   # Two companies with no quote asked: a reply that copies a managing agent's sister branch.
-  "noQuote": refused(mail("Please release the October rent and quote the clause you rely on.\\n\\n" + ROY,
+  "noQuote": refused(mail("Please release the October rent and quote the clause you rely on.\\n\\n" + SIGN,
                           to="manager@fixture-agent.test", cc="lettings@fixture-agent-group.test", subject="Re: October rent")),
-  "quoteRef": refused(mail("Please send the policy schedule.\\n\\n" + ROY, to="renewals@fixture-broker.test",
+  "quoteRef": refused(mail("Please send the policy schedule.\\n\\n" + SIGN, to="renewals@fixture-broker.test",
                            cc="service@fixture-insurer.test", subject="RE: Renewal [Quote Ref: 931520229]")),
   # Review of this PR: accepting a quote in its own thread, copying the tenant, asks no firm for a price.
-  "acceptReply": refused(mail("Thank you, we accept. Please call Sam to arrange access.\\n\\n" + ROY, to="jobs@fixture-gas.test",
+  "acceptReply": refused(mail("Thank you, we accept. Please call Sam to arrange access.\\n\\n" + SIGN, to="jobs@fixture-gas.test",
                               cc="sam.tenant@gmail.com", subject="Re: Quote for boiler repair")),
   "subdomain": refused(mail(ask, to="jobs@fixture-gas.co.uk, office@mail.fixture-gas.co.uk", subject="Quote request")),
-  "howMuch": refused(mail("How much would it cost to clear the garden at 7 Example Road?\\n\\n" + ROY,
+  "howMuch": refused(mail("How much would it cost to clear the garden at 7 Example Road?\\n\\n" + SIGN,
                           to="jobs@fixture-waste.test, office@other-waste.test", subject="Garden clearance")),
   "btconnect": refused(mail(ask, to="gas.one@btconnect.com, gas.two@btconnect.com", subject="Gas safety check")),
   "replyAsk": refused(mail(ask, to="jobs@fixture-gas.test", cc="office@other-gas.test", subject="Re: gas safety check")),
   # Second review: only a mail-system label is folded; per-user and per-tenant provider domains are different firms.
   "plusnet": refused(mail(ask, to="gas@smithgas.plus.test.co.uk, gas@jonesgas.plus.test.co.uk", subject="Gas safety check")),
   "tenantsOnProvider": refused(mail(ask, to="jobs@smithgas.onmicrosoft.test, jobs@jonesgas.onmicrosoft.test", subject="Gas safety check")),
-  "howMuchOrder": refused(mail("Please tell us how much it would cost to clear the garden.\\n\\n" + ROY,
+  "howMuchOrder": refused(mail("Please tell us how much it would cost to clear the garden.\\n\\n" + SIGN,
                                to="jobs@fixture-waste.test, office@other-waste.test", subject="Garden clearance")),
 }
 print(json.dumps(out))`);
@@ -172,7 +246,7 @@ task = {"name": "COMPLIANCE: GSC renewal due 2026-12-01 - 7 Example Road", "task
         "notes": "COVERAGE CHECKED: TE1\\n" + ef.RULE_STAMP + ": quote-request"}
 def q(to):
     return {"to": to, "cc": [], "from": "info@agilelets.co.uk", "subject": "Quote: gas safety check",
-            "body": "Please could you quote for a gas safety check?\\n\\nRoy Lavin\\nAgile Lets", "attach": None, "toEach": []}
+            "body": "Please could you quote for a gas safety check?\\n\\nKind regards\\nAgile Lets", "attach": None, "toEach": []}
 out = {"two": ef.rule_send_problem("quote-request", q(["jobs@fixture-gas.test", "office@other-gas.test"]), task),
        "sameFirm": ef.rule_send_problem("quote-request", q(["jobs@fixture-gas.test", "lee@fixture-gas.test"]), task),
        "one": ef.rule_send_problem("quote-request", q(["jobs@fixture-gas.test"]), task)}
@@ -214,7 +288,7 @@ m.certificate_purchase_problem = lambda *a, **k: ""
 m.fetch_bank_lines = lambda since: []
 TENANT_ROWS = [{"id": "recTenantAaaaaaaa", "fields": {m.TENANT_EMAIL: "sam.tenant@fixture-mail.test"}}]
 AGENT_ROWS = [{"id": "recAgentLateAaaaa", "fields": {AF["name"]: "AGENT RENT LATE: Fixture Lettings, rent due 1 Oct (1 unit)",
-               AF["agentOutput"]: "TO: accounts@fixture-lettings.test\\nFROM: info@agilelets.co.uk\\nSUBJECT: Rent\\n---\\nHi\\n\\nRoy Lavin\\nAgile Lets"}}]
+               AF["agentOutput"]: "TO: accounts@fixture-lettings.test\\nFROM: info@agilelets.co.uk\\nSUBJECT: Rent\\n---\\nHi\\n\\nAgile Lets"}}]
 READ_FAIL = set()
 def records(table, formula=None, fields=None, max_records=None):
     if table in READ_FAIL: raise RuntimeError("read failed")
@@ -283,7 +357,7 @@ def submit(output, agent=None, type_="Correspondence", tier1=False, declined="",
 def email(body, to, frm="kevinbrittain@gmail.com", subject="Your visit", sign="Kind regards\\nKevin Brittain"):
     return (f"TO: {to}\\nFROM: {frm}\\nSUBJECT: {subject}\\n---\\n{body}\\n\\n{sign}\\n\\n"
             "**Carrying this out will involve:** one email goes.")
-ROY = "Kind regards\\nRoy Lavin\\nAgile Lets"
+SIGN = "Kind regards\\nAgile Lets"
 ROY_ADDR = sorted(a for a in m.RULE_OWN_ADDRESSES if a.startswith("roy"))[0]
 `;
 
@@ -303,7 +377,7 @@ out["agent"] = one("INBOUND: the letting agent asks about Apartment 7", "manager
 out["contractor"] = one("INBOUND: the gas engineer asks for a date", "fixturegascare@gmail.com")
 print(json.dumps(out))`);
     expect(r.rent).toMatch(/goes from kevinbrittain@gmail.com, but it is a rent-lane email to a tenant or a letting agent/);
-    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Roy Lavin` then `Agile Lets`/);
+    expect(r.rent).toMatch(/goes FROM info@agilelets.co.uk, signed `Agile Lets`/);
     expect(r.agentLate).toMatch(/AGENT RENT LATE email goes to the letting agent FROM info@agilelets.co.uk|rent-lane email/);
     expect(r.maintenance).toMatch(/it is a MAINTENANCE email \(a repair\)/);
     expect(r.cert).toMatch(/it is certificate work \(EICR\)/);
@@ -326,7 +400,7 @@ out["roy"] = one("COMPLIANCE: EICR renewal due 2026-12-01 - 7 Example Road", ROY
 out["tier1"] = one("INBOUND: the letting agent asks about Apartment 7", "manager@fixture-lettings.test", tier1=True)
 out["creditor"] = one("INBOUND: the letting agent asks about Apartment 7", "manager@fixture-lettings.test", agent=CREDITOR)
 task("RENT LATE: Unit 1 – 7 Example Road, rent due 1 Nov")
-out["rentInfo"] = [submit(email("Please let us know.", "sam.tenant@fixture-mail.test", frm="info@agilelets.co.uk", sign=ROY))["err"]]
+out["rentInfo"] = [submit(email("Please let us know.", "sam.tenant@fixture-mail.test", frm="info@agilelets.co.uk", sign=SIGN))["err"]]
 print(json.dumps(out))`);
     for (const k of ['insurer', 'licence', 'lender', 'roy', 'tier1', 'creditor']) {
       expect(r[k][0], k).toBeNull();
@@ -353,7 +427,7 @@ print(json.dumps({"err": res["err"], "status": res["status"], "stamp": re.findal
 });
 
 describe('ruling 3: a Haverhill certificate goes to the designated engineer first', () => {
-  const quote = `email("Please could you send us a quote for a gas safety check at 12 Example Lane, Haverhill CB9 9ZZ?", to, frm="info@agilelets.co.uk", subject="Quote request: gas safety check", sign=ROY)`;
+  const quote = `email("Please could you send us a quote for a gas safety check at 12 Example Lane, Haverhill CB9 9ZZ?", to, frm="info@agilelets.co.uk", subject="Quote request: gas safety check", sign=SIGN)`;
   it('refuses a gas or EICR quote that leaves the designated contractor out, and names the way through', () => {
     const r = run(PRE + `
 out = {}
@@ -395,7 +469,7 @@ out["named"] = submit(book, type_="Admin", tenant_notice="2026-12-04: Roy texts 
 other = book.replace("Fixture Gas", "Other Gas Ltd")
 out["other"] = submit(other, type_="Admin", tenant_notice="2026-12-04: Roy texts every tenant by ClickSend")["err"]
 chase = email("Any update on the report from your visit?", "jobs@other-gas.test", frm="info@agilelets.co.uk",
-              subject="Chasing the gas safety record", sign=ROY)
+              subject="Chasing the gas safety record", sign=SIGN)
 out["chase"] = submit(chase)["err"]
 print(json.dumps(out))`);
     expect(r.named).toBeNull();
@@ -436,7 +510,7 @@ NOTICE = "2026-12-04: the tenants are told by this email and a ClickSend text"
 def go(to, body="Fixture Gas Care is booked for Friday 4 December at 10am for the gas safety check.", cc=""):
     task(N)
     head = f"TO: {to}\\n" + (f"CC: {cc}\\n" if cc else "")
-    out_ = (head + "FROM: info@agilelets.co.uk\\nSUBJECT: Gas safety check on Friday\\n---\\nHello,\\n\\n" + body + "\\n\\n" + ROY +
+    out_ = (head + "FROM: info@agilelets.co.uk\\nSUBJECT: Gas safety check on Friday\\n---\\nHello,\\n\\n" + body + "\\n\\n" + SIGN +
             "\\n\\n**Carrying this out will involve:** one email goes.")
     return submit(out_, tenant_notice=NOTICE)["err"]
 out["tenant"] = go("sam.tenant@fixture-mail.test")
@@ -451,7 +525,7 @@ out["newTenant"] = go("new.tenant@fixture-mail.test")
 task(N)
 each = ("TO-EACH: fixturegascare@gmail.com, office@other-gas.test, jobs@third-gas.test\\nFROM: info@agilelets.co.uk\\n"
         "SUBJECT: Quote request: gas safety check\\n---\\nHello,\\n\\nPlease could you send us a quote for a gas safety check at "
-        "12 Example Lane, Haverhill CB9 9ZZ?\\n\\n" + ROY + "\\n\\n**Carrying this out will involve:** three separate emails go.")
+        "12 Example Lane, Haverhill CB9 9ZZ?\\n\\n" + SIGN + "\\n\\n**Carrying this out will involve:** three separate emails go.")
 out["toEachFirst"] = submit(each)["err"]
 # Third review: a failed letting-agent read refuses only when a recipient is left that it might have set aside.
 AGENT_ROWS[:] = []
@@ -482,7 +556,7 @@ def q(name, data=None):
     if data is not None: contractors(data)
     task(name)
     res = submit(email("Please could you send us a quote for a gas safety check?", "jobs@other-gas.test", frm="info@agilelets.co.uk",
-                       subject="Quote request: gas safety check", sign=ROY))
+                       subject="Quote request: gas safety check", sign=SIGN))
     return {"err": res["err"], "nc": re.findall(r"NOT CHECKED BY CODE[^\\n]*designated-contractor[^\\n]*", res["notes"])}
 out = {"road": q("COMPLIANCE: GSC renewal due 2026-12-01 - 3 Haverhill Road")}
 strings = {"contractors": [{"certificate": "gas", "towns": "Haverhill", "districts": "CB9", "name": "Fixture Gas Care",

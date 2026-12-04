@@ -161,8 +161,14 @@ LINES = (
      "rule": "Green means 10 or fewer cards wait for you and none has waited over 2 days; amber is up "
              "to 25 cards and 5 days; red is more."},
     {"key": "firsttime", "noun": "your verdicts", "group": "keep", "question": "Drafts are right first time", "better": "higher", "unit": "%",
-     "rule": "Green means you approved 85% or more of the agents' drafts without changes in the last "
-             "14 days; amber is 70% to 85%; red is under 70%."},
+     # 2 Dec 2026: the figure is the share approved on your FIRST verdict (first_time_approval.py), and
+     # the colour is judged on it too (Kevin, 2 Dec 2026: "Yes, use 73%"). The trust gates are untouched.
+     "rule": "The figure is the share of the agents' cards you approved on your first verdict in the last "
+             "14 days, with no words asking for a change, and never sent back later. A card sent back and "
+             "approved on a later round does not count as first time. A knock-back, a done-your-step and an "
+             "I-can't-do-this are not verdicts. Green means 85% or more were approved first time; amber is "
+             "70% to 85%; red is under 70%. The share of final verdicts approved is shown beside it and "
+             "sets the colour only on a day the first-time figure cannot be worked out."},
     # Kevin, 16 Oct 2026: he does four things only (approve, correct wrong work, pay, give access).
     # This line counts the cards that asked him for anything else. Verdicts are not counted here:
     # wrong work is the line above's, and the accuracy score's.
@@ -615,24 +621,94 @@ def judge_queue(f):
                 keys=["task:" + c["id"] for c in old if c.get("id")], short=short)
 
 
+# The day's first-time figure is kept under its own name: the days before 2 Dec 2026 hold the old
+# final-verdict figure under "firsttime", and a trend across the two would be a false drop.
+FIRSTTIME_HISTORY_KEY = "firsttimeFirst"
+
+
 def judge_firsttime(f):
-    src = "Your verdicts on agent drafts, last 14 days (form cards left out)"
+    """The figure shown is "Approved first time" (first_time_approval.py, 2 Dec 2026): every
+    press is in the card's history, and a card sent back twice and then approved is not first
+    time. The COLOUR is judged on that figure too (Kevin, 2 Dec 2026: "Yes, use 73%"), with the
+    thresholds the line always had. The old figure, the share of FINAL verdicts approved as-is,
+    stays beside it as information. It sets the colour only when the first-time figure is not
+    there to judge: it could not be read, or no card had its first verdict in the window. The
+    line then says which figure the colour came from."""
+    src = ("Your verdicts on agent cards, last 14 days, each card's whole history: Feedback History and "
+           "the FEEDBACK ANSWERED receipts in Notes (form cards left out)")
     if f.get("error"):
         return grey("firsttime", f["error"], src)
     total = int(f.get("total") or 0)
-    if not total:
+    first = f.get("first") or {}
+    cards = int(first.get("cards") or 0) if not f.get("firstError") else 0
+    if not total and not cards:
+        if f.get("firstError"):   # nothing was read: say why, never "no verdicts" (review of PR 1063)
+            return grey("firsttime", "the first-time figure could not be read (%s)" % f["firstError"], src)
         return grey("firsttime", "no verdicts in the last 14 days", src)
     as_is = int(f.get("asIs") or 0)
-    pct = round(100.0 * as_is / total)
-    colour = "green" if pct >= 85 else "amber" if pct >= 70 else "red"
-    extra = [["Approved as-is", as_is], ["Approved with minor edits", f.get("minor", 0)],
-             ["Changes requested", f.get("changes", 0)], ["Rejected", f.get("rejected", 0)]]
-    if f.get("other"):
-        extra.append(["Other verdicts", f["other"]])
-    extra.append(["All verdicts", total])
-    # A rate, not a count of problems: it drives the "It can keep going" light only.
-    return line("firsttime", colour, "%d%% approved without changes" % pct, pct, (), extra, src,
-                short=("%d%% of drafts right first time" % pct) if colour != "green" else None)
+    final_pct = round(100.0 * as_is / total) if total else None
+    pct = round(100.0 * int(first.get("firstTime") or 0) / cards) if cards else None
+    band = lambda p: "green" if p >= 85 else "amber" if p >= 70 else "red"   # noqa: E731
+    final_text = ("final verdict approved %d%%" % final_pct) if final_pct is not None else \
+        "no final verdict in the last 14 days"
+    if pct is not None:
+        colour, judged_on = band(pct), "your first verdict (Kevin, 2 Dec 2026)"
+        answer, short = "%d%% approved first time (%s)" % (pct, final_text), "%d%% approved first time" % pct
+    elif f.get("firstError"):
+        # The old figure and its colour stand, under the old figure's own history key.
+        colour, judged_on = band(final_pct), "the final verdict today, because the first-time figure could not be read"
+        answer, pct, short = "%s (the first-time figure could not be read)" % final_text.capitalize(), final_pct, final_text
+    else:
+        colour, judged_on = band(final_pct), "the final verdict today, because no card had its first verdict in the last 14 days"
+        answer, short = "No card had its first verdict in the last 14 days (%s)" % final_text, final_text
+    extra = []
+    if f.get("firstError"):
+        extra.append(["First-time figure could not be read", f["firstError"]])
+    elif first:
+        # "Approved first, then sent back later" is not shown: the fields this line reads cannot
+        # see a bare approval later sent back, so the count would always read 0 (review of PR 1062).
+        extra += [["Approved first time", int(first.get("firstTime") or 0)],
+                  ["Changed on the first verdict (changes asked, edited, or approved with a change)",
+                   int(first.get("corrected") or 0)],
+                  ["Rejected on the first verdict", int(first.get("rejected") or 0)],
+                  ["Cards with a first verdict in the last 14 days", cards],
+                  ["What the fields cannot see", "a bare approval later sent back, and a verdict taken back "
+                   "with Undo (about 1 point on the 18 Nov to 2 Dec count)"]]
+    if total:
+        extra += [["Final verdict approved as-is (the old figure, not the score above)",
+                   "%d%% (%d of %d)" % (final_pct, as_is, total)],
+                  ["Final verdict: approved as-is", as_is], ["Final verdict: approved with minor edits", f.get("minor", 0)],
+                  ["Final verdict: changes requested", f.get("changes", 0)], ["Final verdict: rejected", f.get("rejected", 0)]]
+        if f.get("other"):
+            extra.append(["Final verdict: other", f["other"]])
+    extra += [["All final verdicts", total], ["The colour is judged on", judged_on]]
+    # A rate, not a count of problems: it never adds to "Things needing a fix". Its colour feeds the
+    # "It can keep going" light, and through it the overall and team verdicts.
+    out = line("firsttime", colour, answer, pct, (), extra, src, short=short if colour != "green" else None)
+    if not f.get("firstError"):
+        out["historyKey"] = FIRSTTIME_HISTORY_KEY
+    if final_pct is not None:
+        out["finalColour"] = band(final_pct)   # the colour the old way: see lights_the_old_way()
+    return out
+
+
+# The day the line's colour moved from the final verdict to the first-time figure (Kevin, 2 Dec 2026).
+FIRSTTIME_COLOUR_FROM = "2026-12-02"
+
+
+def lights_the_old_way(lines, last_week_day):
+    """{light key: colour} with "Drafts are right first time" coloured on the final verdict, as it
+    was before FIRSTTIME_COLOUR_FROM, or None when last week's lights were already judged the new
+    way. The verdict compares this week's lights with last week's stored ones; for the one week
+    that straddles the change it compares both the old way, so the change of rule alone never
+    reads as the team getting worse (review of PR 1063). What is shown is always the new way."""
+    if not last_week_day or str(last_week_day)[:10] >= FIRSTTIME_COLOUR_FROM:
+        return None
+    if not any(l.get("key") == "firsttime" and l.get("finalColour") for l in lines):
+        return None
+    old = [dict(l, colour=l["finalColour"]) if l.get("key") == "firsttime" and l.get("finalColour") else l
+           for l in lines]
+    return {x["key"]: x["colour"] for x in build_lights(old, group_verdicts(old))}
 
 
 def handback_colour(score):
@@ -866,7 +942,10 @@ def apply_history(lines, history, now, head=None, lights=None):
     today = london_day(now)
     hist = merge_history(history)
     snap = dict(hist.get(today) or {})
-    snap.update({l["key"]: l["number"] for l in lines
+    # A line whose figure changed meaning keeps its days under a new name (`historyKey`), so it is
+    # never compared with a week of the old figure (2 Dec 2026: "Drafts are right first time").
+    hkey = lambda l: l.get("historyKey") or l["key"]   # noqa: E731
+    snap.update({hkey(l): l["number"] for l in lines
                  if isinstance(l.get("number"), (int, float)) and not l.get("partial")})
     # Each line's last real colour today, with its London time (review 2 of PR #790): a line
     # that goes grey later keeps it, so the verdict never calls a red line "Healthy" by losing it.
@@ -908,10 +987,10 @@ def apply_history(lines, history, now, head=None, lights=None):
     week = (now.astimezone(LONDON).date() - timedelta(days=TREND_DAYS)).isoformat()
     for l in lines:
         after = l.get("number")
-        earlier = sorted(d for d in hist if d < today and d >= week and l["key"] in hist[d])
+        earlier = sorted(d for d in hist if d < today and d >= week and hkey(l) in hist[d])
         # The day exactly a week back when it exists, otherwise the oldest day inside the week.
         vs = week if week in earlier else (earlier[0] if earlier else None)
-        before = hist[vs][l["key"]] if vs else None
+        before = hist[vs][hkey(l)] if vs else None
         seeded = l.pop("_trendSeed", None)
         if seeded and vs != week:
             vs, before = seeded
@@ -923,8 +1002,9 @@ def apply_history(lines, history, now, head=None, lights=None):
                 direction = "better"
             else:
                 direction = "worse"
+        own = [d for d in hist if hkey(l) in hist[d]] if l.get("historyKey") else lined
         l["trend"] = {"vsDate": vs, "before": before, "after": after, "direction": direction,
-                      "fullWeek": vs == week, "since": min(lined) if lined else today}
+                      "fullWeek": vs == week, "since": min(own) if own else today}
         if l.get("partial"):
             l["trend"]["partial"] = True
     return hist
@@ -1167,7 +1247,7 @@ def weekly_series(hist, now, head):
     return weeks, first.isoformat()
 
 
-def team_verdict(head, last_week, lights, prev_lights, lines):
+def team_verdict(head, last_week, lights, prev_lights, lines, compare_lights=None):
     """The answer at the top right, never better than the truth. In this order:
       1. red "Getting worse": with a number from last week, a light red now that was not on
          record as red at the end of last week (green, amber, grey or no record at all: review
@@ -1185,12 +1265,15 @@ def team_verdict(head, last_week, lights, prev_lights, lines):
     lw_floor = bool((last_week or {}).get("atLeast"))
     prev = prev_lights or {}
     reds = [x for x in lights if x["colour"] == "red"]
+    # `compare_lights` (lights_the_old_way): the colour to hold against last week's stored light when
+    # the rule behind a light changed in between. Every red light is still named below, as shown.
+    was = lambda x: (compare_lights or {}).get(x["key"], x["colour"])   # noqa: E731
     # Only red on record at the end of last week is "red last week". With no week to compare at
     # all (the first week), nothing is said to have gone red: the answer is "Can't tell" anyway.
-    turned = [x for x in reds if prev.get(x["key"]) != "red"] if isinstance(lw, int) else []
+    turned = [x for x in reds if was(x) == "red" and prev.get(x["key"]) != "red"] if isinstance(lw, int) else []
     unrecorded = [x for x in turned if prev.get(x["key"]) not in ("green", "amber")]
-    worse = [x for x in lights if x["colour"] in RANK and prev.get(x["key"]) in RANK
-             and RANK[x["colour"]] > RANK[prev[x["key"]]]]
+    worse = [x for x in lights if was(x) in RANK and prev.get(x["key"]) in RANK
+             and RANK[was(x)] > RANK[prev[x["key"]]]]
     greys = [l for l in lines if l["colour"] == "grey"]
     known = isinstance(n, int)
     higher = known and isinstance(lw, int) and n > lw and not lw_floor
@@ -1272,7 +1355,12 @@ def build_payload(lines, history, now, history_check=None):
     compare = head
     if last_week and not last_week.get("perFault") and isinstance(head.get("perTask"), int):
         compare = dict(head, number=head["perTask"])
-    verdict = team_verdict(compare, last_week, lights, prev, lines)
+    old_way = lights_the_old_way(lines, last_week["day"]) if last_week else None
+    verdict = team_verdict(compare, last_week, lights, prev, lines, old_way)
+    if old_way and any(old_way.get(x["key"]) != x["colour"] for x in lights):
+        verdict["reason"] += (" (the lights are compared with last week the old way: from 2 Dec 2026 "
+                              "\"Drafts are right first time\" is coloured on first-time approvals)")
+        verdict["comparedOldLights"] = True
     if compare is not head:
         verdict["reason"] += " (both weeks counted the old way, one per blocked task, to compare like with like)"
         verdict["comparedPerTask"] = True
@@ -1943,7 +2031,29 @@ def facts_firsttime(decided, tasks, aar, now):
         counts[names.get(d.get("outcome"), "other")] += 1
     counts["total"] = len(rows)
     counts["control"] = len(seen)
+    # Its own try (review of PR 1062): a fault in the first-time figure, which is only shown, must
+    # never grey the line or move its colour. It is said on the line and on stderr, never swallowed.
+    try:
+        counts["first"] = first_time_tally(decided, aar, cut)
+    except Exception as exc:  # noqa: BLE001
+        counts["firstError"] = str(exc)[:160] or exc.__class__.__name__
+        print("ai_team_health: first-time figure could not be read: %s" % counts["firstError"], file=sys.stderr)
     return counts
+
+
+def first_time_tally(decided, aar, cut):
+    """Approved first time over the read (first_time_approval.py): each agent card, form cards left
+    out as the final-verdict count leaves them, judged on its whole history from its fields."""
+    fta = _load("first_time_approval_for_verdict", "first_time_approval.py")
+    results = []
+    for r in decided:
+        f = r.get("fields") or {}
+        if not (aar.first_link(f.get("Sent For Approval By")) or aar.first_link(f.get("Team Member"))):
+            continue
+        if aar.form_card(f.get("Task Name"), f.get("Notes")):
+            continue
+        results.append(fta.first_time(fta.events_from_fields(f), cut, None))
+    return fta.tally(results)
 
 
 # ─── the hand-back line (Kevin, 16 Oct 2026) ──────────────────────────
@@ -2279,11 +2389,16 @@ def _get_all(es, table, params):
 
 
 def read_decided(es, aar, now):
+    """Every task with a final verdict in the window, and (2 Dec 2026) every task touched in it that
+    carries an earlier verdict's trail: Feedback History, or a FEEDBACK ANSWERED receipt. A card sent
+    back and now waiting again has no stored verdict, and its first verdict still counts."""
     since = (now - timedelta(days=DECIDED_DAYS + 1)).strftime("%Y-%m-%d")
-    formula = ("AND(LEN({Approval Outcome}&'')>0, IS_AFTER({Approved At}, DATETIME_PARSE('%s'))%s)"
-               % (since, aar.FORM_KEY_CLAUSE))
+    formula = ("AND(OR(AND(LEN({Approval Outcome}&'')>0, IS_AFTER({Approved At}, DATETIME_PARSE('%s'))), "
+               "AND(OR(LEN({Feedback History}&'')>0, FIND('FEEDBACK ANSWERED (round', {Notes}&'')), "
+               "IS_AFTER(LAST_MODIFIED_TIME(), DATETIME_PARSE('%s'))))%s)"
+               % (since, since, aar.FORM_KEY_CLAUSE))
     fields = ["Approval Outcome", "Approved At", "Task Type", "Sent For Approval By", "Team Member",
-              "Verdict Reason", "Task Name"]
+              "Verdict Reason", "Task Name", "Feedback History", "Notes", "Approval Feedback"]
     return _get_all(es, es.TASKS_TABLE, [("filterByFormula", formula)] + [("fields[]", f) for f in fields])
 
 

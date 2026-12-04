@@ -22,7 +22,9 @@ describe('agent-browser credential-name guard', () => {
 
 describe('agent-browser plan steps', () => {
   it('has a wait step so a redirect chain can finish before the next step or the screenshot', () => {
-    const steps = src.slice(src.indexOf('async function runSteps'), src.indexOf('async function runSteps') + 6000);
+    // The whole function, not a fixed 6,000 characters: runSteps grew (labelIs and frame steps, 2 Dec 2026).
+    const start = src.indexOf('async function runSteps');
+    const steps = src.slice(start, src.indexOf('\n}\n', start));
     expect(steps).toMatch(/case 'wait':/);
     expect(steps).toMatch(/waitForSelector\(s\.for/);
     expect(steps).toMatch(/waitForTimeout\(Math\.min/);

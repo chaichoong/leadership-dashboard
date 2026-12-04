@@ -98,6 +98,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import merge_card  # noqa: E402
+import tool_path  # noqa: E402
 from approval_evidence import approval_evidence_problem  # noqa: E402
 
 STATE_DIR = os.environ.get("MERGE_APPROVED_DIR") or os.path.expanduser("~/knowledge-os/logs/merge-approved")
@@ -110,6 +111,9 @@ for _d in (os.path.expanduser("~/tools/bin"),):
 ATTEMPTS = "attempts.json"
 MERGE_TIMEOUT = 45 * 60          # merge-pr.py takes 5 to 15 minutes; its own suites cap at 30
 PAGES_WORKFLOW = "253912194"     # pages-build-deployment (memory reference_deploy_poll.md)
+# The Cloudflare stand-in (scripts/od-app-mirror.sh, 28 Nov 2026) writes the main commit it deployed
+# here. While GitHub has the account flagged, Pages never runs, so this file is where a deploy shows.
+MIRROR_STATE = os.path.expanduser("~/knowledge-os/logs/od-app-mirror/last-deployed-sha")
 DEPLOY_WAIT = 15 * 60
 DEPLOY_POLL = 20
 # A red gate never sends the card back to Kevin (13 Nov 2026). PR #890's card was approved 33
@@ -203,7 +207,8 @@ def _entry(attempts, pr):
 
 
 def sh(args, timeout=120):
-    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=REPO)
+    # gh by its path, not PATH (finding 20261128-agent-dispatch-1483): launchd's PATH has no ~/tools/bin.
+    return subprocess.run(tool_path.argv(args), capture_output=True, text=True, timeout=timeout, cwd=REPO)
 
 
 def py(script, *args, timeout=300):
@@ -647,9 +652,24 @@ def merged_before_change(card, attempts, sha, moved_on, landed, deploy):
     return out
 
 
+def mirror_deployed(sha):
+    """Whether the Cloudflare stand-in has deployed SHA, or a later main that contains it."""
+    try:
+        with open(MIRROR_STATE) as fh:
+            live = fh.read().strip()
+    except OSError:
+        return False
+    if not live or not sha:
+        return False
+    if live.startswith(sha):
+        return True
+    return sh(["git", "merge-base", "--is-ancestor", sha, live]).returncode == 0
+
+
 def deploy_state(sha, wait=DEPLOY_WAIT, poll=DEPLOY_POLL, clock=time.time, sleep=time.sleep):
     """Whether GitHub Pages deployed SHA: 'live', 'failed (<why>)' or 'not confirmed in N minutes'.
-    A run cancelled because a newer push superseded it counts once a newer run succeeds."""
+    A run cancelled because a newer push superseded it counts once a newer run succeeds.
+    The Cloudflare stand-in's record counts too (28 Nov 2026): 'live (Cloudflare stand-in)'."""
     end = clock() + wait
     while True:
         r = sh(["gh", "run", "list", "--workflow", PAGES_WORKFLOW, "--branch", "main", "--limit", "10",
@@ -671,6 +691,8 @@ def deploy_state(sha, wait=DEPLOY_WAIT, poll=DEPLOY_POLL, clock=time.time, sleep
                      and x.get("status") == "completed" and x.get("conclusion") == "success"]
             if newer:
                 return "live (through a newer deploy)"
+        if mirror_deployed(sha):
+            return "live (Cloudflare stand-in)"
         if clock() >= end:
             return "not confirmed in %d minutes" % (wait // 60)
         sleep(poll)
@@ -1780,4 +1802,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(tool_path.main_guard(main))

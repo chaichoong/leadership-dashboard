@@ -153,7 +153,23 @@ Can it keep going?
     Updated is not it: any edit moves it. A card with no stamp is aged from its creation and says so.
 38. **Drafts approved first time %** — T4 over 14 days, the accuracy report's own population (form
     cards left out), checked against the task board's read: a verdict the board shows that the
-    14-day read missed makes the line grey.
+    14-day read missed makes the line grey. Redefined 2 Dec 2026: the figure is the share of cards
+    whose FIRST verdict in the window was Approved as-is with no words asking for a change and that
+    were never sent back later (`scripts/first_time_approval.py`). Why: Approval Outcome holds one
+    verdict that every press overwrites, so a card sent back twice and then approved counted as
+    approved, and the line read 93% while the first-time rate was 73% (18 Nov to 2 Dec 2026,
+    392 of 422 final verdicts against 307 of 418 first verdicts). The history comes from Feedback
+    History (Kevin's words at each press; a bare press leaves none; words with no stored verdict
+    beside them count as a correction) and the FEEDBACK ANSWERED receipts in Notes, stamped in London
+    time. Production reads the fields only; the record comments hold one line per press and gave 73%
+    (301 of 410) on the same fortnight, so the field rebuild is within a point. The fields cannot see
+    a bare approval later sent back, or a verdict taken back with Undo. The colour is judged
+    on the first-time figure (Kevin, 2 Dec 2026: "Yes, use 73%"): green 85% or more, amber 70% to
+    85%, red under 70%, and the "It can keep going" light follows it. The old figure stays beside it
+    as "final verdict approved" and sets the colour only on a day the first-time figure cannot be
+    worked out (the line says which). The trust bar, the 90-day hold and the weekly trust review
+    still count the stored final verdict until Kevin moves them. The new figure keeps its own day history (`firsttimeFirst`), so it is
+    never trended against the old one.
 38a. **Agent hand-back score %** (Kevin, 16 Oct 2026) — T4 over 14 days. Kevin does four things
     only: approve, correct wrong work, pay and give access (a legal signature is an approval, after
     which the agent signs for him). The score is the share of the agents' cards that asked him for

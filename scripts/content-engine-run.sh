@@ -194,7 +194,10 @@ python3 scripts/content-engine/performance.py sync || echo "performance sync: sk
 [ "$(date +%d)" = "01" ] && { python3 scripts/content-engine/performance.py run || echo "performance read: skipped (see above)"; }
 # As many cards as the night planned episodes, never fewer than two (2 Oct 2026: at a fixed two, the third episode of a
 # three-a-night run waited for the 07:15 job to get its card).
-python3 scripts/content-engine/approval.py run --pending --limit "$COPY_LIMIT" || exit 1
+# A card that cannot be raised never ends the night (4 Dec 2026: 2212's refused resubmit ended `approval.py run` and
+# nothing after it ran for two nights). Every other day still gets its card, the steps below still run, and the job
+# goes red at the very end so the failure is seen.
+python3 scripts/content-engine/approval.py run --pending --limit "$COPY_LIMIT" || CARDS_NOT_RAISED=1
 python3 scripts/content-engine/publish.py sync || exit 1
 python3 scripts/content-engine/publish.py run --limit 2 || exit 1
 # 8b. runpreneur sync: latest Strava run -> running total, Stripe donations -> total raised, the four
@@ -227,3 +230,7 @@ python3 scripts/content-engine/runpreneur_sync.py report
 # The publishing report (Kevin, 15 Sep 2026): one Airtable row read by the Publishing page and the 08:00 DM.
 python3 scripts/content-engine/content_report.py write || echo "content report: not written this run (see above)"
 python3 scripts/content-engine/od_lane.py report
+if [ -n "${CARDS_NOT_RAISED:-}" ]; then
+  echo "approval run: a card was not raised tonight (see 'content cards NOT raised' above); the rest of the night ran"
+  exit 1
+fi

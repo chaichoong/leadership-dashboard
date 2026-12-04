@@ -188,7 +188,7 @@ print(json.dumps({"onTrial": sorted(TRIAL_AGENTS), "ended": TRIAL_ENDED.get("${R
   });
 
   it('the approval card still guards every send: no approval, no email; an approval after the cut-over sends', () => {
-    const OUT = 'TO: tenant@example.com\nFROM: info@agilelets.co.uk\nSUBJECT: Your rent\n---\nHello.\n\nKind regards\nRoy Lavin\nAgile Lets';
+    const OUT = 'TO: tenant@example.com\nFROM: info@agilelets.co.uk\nSUBJECT: Your rent\n---\nHello.\n\nKind regards\nAgile Lets';
     const r = pyReal(`
 se = load_mod("se", "send-email.py")
 se.rule_send_problem = lambda *x, **y: ""
@@ -211,7 +211,7 @@ print(json.dumps({"none": load(None, None), "changes": load("Changes requested",
 });
 
 describe('3. send-email.py never sends a trial card', () => {
-  const OUTPUT = 'TO: tenant@example.com\nFROM: info@agilelets.co.uk\nSUBJECT: Your rent\n---\nHello.\n\nKind regards\nRoy Lavin\nAgile Lets';
+  const OUTPUT = 'TO: tenant@example.com\nFROM: info@agilelets.co.uk\nSUBJECT: Your rent\n---\nHello.\n\nKind regards\nAgile Lets';
   const load = (fields, opts = {}) => py(`
 se = load_mod("se", "send-email.py")
 F = {se.AF[k]: v for k, v in a["fields"].items()}
@@ -506,7 +506,6 @@ describe('7. the card the agent file describes passes the real submit gates', ()
     'Your rent of £500.00 was due on 30 September and we have not received it yet. Please pay it today, or reply to this email to tell us what has happened.',
     '',
     'Kind regards',
-    'Roy Lavin',
     'Agile Lets',
     '',
     '**Carrying this out will involve:** Trial card. Approving it records your verdict and sends nothing to the tenant.',
@@ -524,7 +523,7 @@ print(json.dumps({"from": parsed["from"], "to": parsed["to"], "body": parsed["bo
     expect(r.from).toBe('info@agilelets.co.uk');
     expect(r.to).toEqual(['tenant@example.com']);
     expect(r.gates).toEqual(['', '', '', '', '', 'trial guard: passes']);
-    expect(r.body).toMatch(/Kind regards\nRoy Lavin\nAgile Lets$/);
+    expect(r.body).toMatch(/Kind regards\nAgile Lets$/);
     expect(r.body).not.toMatch(/Carrying this out|TRACK RECORD/);
   });
 
@@ -532,7 +531,9 @@ print(json.dumps({"from": parsed["from"], "to": parsed["to"], "body": parsed["bo
     const f = readFileSync(AGENT_FILE, 'utf8');
     expect(f).toMatch(/^name: cash-flow-voids$/m);
     expect(f).toContain('FROM: info@agilelets.co.uk');
-    expect(f).toContain('Roy Lavin\n   Agile Lets');
+    // Signed Agile Lets alone (Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU).
+    expect(f).toContain('Kind regards\n   Agile Lets');
+    expect(f).not.toContain('Roy Lavin\n   Agile Lets');
     expect(f).toContain('--agent rec7aHLK1Q8fMLRXH');
     // The trial ended on 5 Oct 2026: the file says so, and that every card still waits for Kevin's approval.
     expect(f).toMatch(/Your trial ended \(Kevin, 5 Oct 2026/);

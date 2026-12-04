@@ -47,7 +47,8 @@ a card in Kevin's queue. Nothing here reads or answers his Gmail mail: from
 24 Sep to 5 Oct a reply told him "Nothing was done, forward from info@" four
 times, while triage had worked every one of them. The poll still runs, to
 archive the triage-inbox copies of info@-to-info@ notes and to finish the
-requests already open.
+requests already open. One thing does read his Gmail mail since 1 Dec 2026:
+`replies` writes each answer to a task email onto that task, and answers nobody.
 
 USAGE
   roy-assistant.py poll [--dry-run]          new requests -> tasks + "Got it"
@@ -59,6 +60,9 @@ USAGE
   roy-assistant.py tenant-note TENANT --task ROYTASK   (text on STDIN)
                                              one dated line on a tenant's Notes,
                                              the only tenant write the agent has
+  roy-assistant.py replies [--dry-run] [--days N]
+                                             his emailed replies onto the task each
+                                             answers; his "done" closes it (1 Dec 2026)
   roy-assistant.py selftest                  offline checks, no network
 """
 
@@ -322,8 +326,12 @@ def strip_label(output, label_re):
 
 
 def parse_email(output):
+    # A standalone SPEND line comes out before the parse, as send-email.py's own paths do (finding
+    # 20261118-agent-dispatch-1363, sibling sweep): these are the same approved cards, and a SPEND
+    # line Kevin declared for himself must not turn the note into "no email found".
     try:
-        return mod("se").parse_output(output, "roy-assistant")
+        se = mod("se")
+        return se.parse_output(se.strip_spend_declaration(output)[0], "roy-assistant")
     except SystemExit:
         return None
 
@@ -832,6 +840,102 @@ def cmd_task_update(args):
     return 0
 
 
+# ─── HIS EMAILED REPLIES, ONTO THE TASK EACH ONE ANSWERS (Kevin, 1 Dec 2026) ───
+#
+# Every task email ends "Reply to this email with what you have done, or done when it is finished. The
+# agents read your reply." From 6 Oct 2026 they did not: he answers from his own Gmail and nothing wrote
+# it onto the task (scripts/roy_mail.py, which says what counts as a reply). Nothing is sent to anyone.
+REPLIES_DAYS = 14           # each tick's window; `--days 75` was the one-off catch-up of 1 Dec 2026
+# His "done" closes a task he holds (Kevin's 24 Sep 2026 rule for task-update), but only while it is fresh:
+# an old "done" found late is written down for the Operations Manager, never acted on unseen.
+REPLIES_CLOSE_DAYS = 7
+# Lanes whose own robot reads his words and decides: never closed here.
+REPLIES_OWN_LANES = ("TENANT ", "NEW TENANT", "NEW TENANCY", "RENT ", "AGENT RENT", "ROY:")
+
+
+def list_replies(days):
+    tri, ad = mod("tri"), mod("ad")
+    msgs, truncated = tri.worker_list(q=f'newer_than:{int(days)}d from:{ad.ROY_EMAIL} subject:"a task is yours"',
+                                      account=ROY_INBOX, max_pages=12)
+    return msgs, truncated
+
+
+def cmd_replies(args):
+    """Each reply of Roy's becomes one dated line on the task it answers; his "done" closes it."""
+    import roy_mail
+    ad = mod("ad")
+    AF = ad.AF
+    state = read_state()
+    seen = state.setdefault("replies", {})
+    now = now_utc()
+    now_ms = int(now.timestamp() * 1000)
+    msgs, truncated = list_replies(args.days)
+    todo = [r for r in roy_mail.parse(msgs, ad.ROY_EMAIL) if r[1] not in seen]
+    noted, closed, left, errors = [], [], [], []
+    ids = sorted({tid for tid, _, _, _ in todo})
+    tasks = {}
+    for i in range(0, len(ids), 40):
+        # A GET by id ignores the table, so each is proven a TASK by listing Tasks.
+        for r in airtable_all(TASKS, "OR(%s)" % ",".join("RECORD_ID()='%s'" % x for x in ids[i:i + 40]),
+                              fields=[AF[k] for k in ("name", "description", "notes", "status", "teamMember",
+                                                      "assignee", "maintenanceTicket", "attachments")]):
+            tasks[r["id"]] = r.get("fields", {}) or {}
+    for tid, mid, when, words in todo:
+        f = tasks.get(tid)
+        done_with = "" if f is not None else "not in the Tasks table"
+        if not done_with and not roy_task_scope(f, AF, ad.ROY_REC_ID, ad.ROY_EMAIL):
+            done_with = "no longer his task"
+        name = str((f or {}).get(AF["name"]) or "")
+        if not done_with and ad.tier_match(ad.TIER1_PATTERNS, name, f.get(AF["description"]) or "", words):
+            done_with = "private matter: left for Kevin"
+        notes = str((f or {}).get(AF["notes"]) or "")
+        if not done_with and roy_mail.has_line(notes, mid):
+            done_with = "already on the task"
+        if not done_with and not notes.strip():
+            # A Notes that reads blank is never rebuilt (28 Sep 2026). Tried again next tick.
+            errors.append(f"{tid} reads with blank Notes, so his reply was not added")
+            continue
+        status = (f or {}).get(AF["status"])
+        status = status.get("name") if isinstance(status, dict) else (status or "")
+        if not done_with and status == "Approval":
+            left.append({"task": tid, "why": "in Kevin's queue: added when he has answered"})
+            continue
+        if done_with:
+            left.append({"task": tid, "why": done_with})
+            if not args.dry_run:
+                seen[mid] = {"at": now_ms, "task": tid, "skip": done_with}
+            continue
+        fields = {AF["notes"]: (notes.rstrip() + "\n\n" + roy_mail.line(mid, when, words))[-90000:]}
+        close = (roy_mail.says_done(words) and status not in ("Completed", "Cancelled")
+                 and (now - when).days < REPLIES_CLOSE_DAYS and not name.startswith(REPLIES_OWN_LANES))
+        owed = ad.task_fields_owe_certificate(tid, f) if close else ""
+        if close and not owed:
+            fields[AF["status"]] = "Completed"
+            fields[AF["completion"]] = now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        if args.dry_run:
+            noted.append({"task": tid, "name": name[:70], "said": words[:90], "closes": bool(close and not owed)})
+            continue
+        try:
+            airtable("PATCH", f"{TASKS}/{tid}", {"fields": fields})
+        except RuntimeError as e:
+            errors.append(f"{tid}: {e}")
+            continue
+        f.update(fields)               # a second reply on the same task builds on this one
+        seen[mid] = {"at": now_ms, "task": tid}
+        noted.append(tid)
+        if AF["status"] in fields:
+            closed.append(tid)
+        elif owed:
+            left.append({"task": tid, "why": f"he says it is done, but {owed}"})
+    if not args.dry_run:
+        cut = now_ms - max(PROCESSED_KEEP_DAYS, args.days + 7) * 86400 * 1000
+        state["replies"] = {k: v for k, v in seen.items() if int((v or {}).get("at", now_ms)) >= cut}
+        write_state(state)
+    print(json.dumps({"replies": len(msgs), "truncated": bool(truncated), "noted": noted, "closed": closed,
+                      "left": left, "errors": errors}))
+    return 1 if errors or truncated else 0
+
+
 def cmd_selftest(args):
     cases = []
     base = {"labelIds": ["SENT", "INBOX"], "internalDate": "2000",
@@ -882,6 +986,10 @@ def main():
     n.add_argument("tenant")
     n.add_argument("--task", required=True)
     n.set_defaults(func=cmd_tenant_note)
+    r = sub.add_parser("replies")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--days", type=int, default=REPLIES_DAYS)
+    r.set_defaults(func=cmd_replies)
     st = sub.add_parser("selftest")
     st.set_defaults(func=cmd_selftest)
     args = p.parse_args()

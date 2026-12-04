@@ -327,7 +327,7 @@ print(json.dumps({c["id"]: [round(c["days"], 1), c["dated"]] for c in f["cards"]
     expect(out.undated).toBe(1);
   });
 
-  it('13 Drafts are right first time: green 85%+, amber 70-85%, red under 70%; grey on no verdicts or a read that missed some', () => {
+  it('13 Drafts are right first time, with no first-time figure to judge (the fall-back to the final verdict): green 85%+, amber 70-85%, red under 70%; grey on no verdicts or a read that missed some', () => {
     const j = (asIs, total) => `A.judge_firsttime({"asIs": ${asIs}, "total": ${total}})`;
     expect(colours(`[${j(85, 100)}, ${j(84, 100)}, ${j(70, 100)}, ${j(69, 100)}, ${j(0, 0)}]`))
       .toEqual(['green', 'amber', 'amber', 'red', 'grey']);

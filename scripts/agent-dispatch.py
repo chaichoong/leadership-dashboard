@@ -91,10 +91,12 @@ import certificate_watch  # noqa: E402
 import merge_card  # noqa: E402
 # The CLI's own usage-limit line (no silent parking reads a capacity failure as a pause, 14 Oct 2026).
 import allowance  # noqa: E402
+import kevin_notes  # noqa: E402
 from secret_redact import redact_secrets  # noqa: E402
 # The one check of a real approval (send-email.py, calendar-write.py); the robot's signature uses it too.
 from approval_evidence import approval_evidence_problem  # noqa: E402
 from agent_email_format import (  # noqa: E402
+    fold_for_compare,
     CARRY_OUT_MARKER,
     CARRY_OUT_RE,
     CARRY_OUT_TAIL_MAX,
@@ -106,6 +108,7 @@ from agent_email_format import (  # noqa: E402
     strip_track_record,
     validate_submission as validate_email_submission,
     validate_submission_any as validate_any_submission,
+    parse_post_output,
     PERSONAL_SENDER,
     REDIRECT_BODY,
     RULE_STAMP,
@@ -130,6 +133,7 @@ from agent_email_format import (  # noqa: E402
     rent_chase_card,
     AGENT_RENT_LATE_PREFIX,
     SIX_RULINGS,
+    SIGNOFF_RULING,
     FREE_MAIL_DOMAINS,
     address_domain,
     company_key,
@@ -1851,6 +1855,70 @@ def run_window_problem(task_id, live_view, snapshot):
             "it is approved work) before you rest or close it")
 
 
+# ONE CARD PER JOB, part 3: A SUBMIT NEVER ANSWERS AN APPROVAL IT DID NOT SEE (Kevin, 1 Dec 2026: "No
+# more 'shall I?' cards. The agent prepares the work first, and you approve it once"). A run read its
+# queue, submitted a card, Kevin gave his approval minutes later, and the same run then submitted a second
+# round of the same work (a reformat, a fix to its draft). Submit clears Approval Outcome and Approved
+# At by design, so his approval was wiped and the same job came back to him as a new card: 4 times in
+# 17 Nov to 1 Dec 2026. Staleness is decided from two recorded times only, never from words: when the
+# run last read its queue (the `generatedAt` of the queue it was handed, AGENT_RUN_QUEUE, or of a queue
+# file in the folder its output file sits in, the latest of these) and the task's live Approved At. A
+# run that read its queue after the approval is not touched: it saw the approval.
+RUN_QUEUE_FILE_RE = re.compile(r"^queue[\w.-]*\.json$")
+
+
+def run_read_at(output_file=None):
+    """(the latest time this run read its queue, where it was read from), or (None, '') when no queue
+    of the run's own is on record. Read from AGENT_RUN_QUEUE and from `queue*.json` files beside the
+    run's output file (RUNDIR/TASKID.md) or one folder up (RUNDIR/TASKID/<file>), each a queue only
+    when it carries both `generatedAt` and `worklist`."""
+    paths = []
+    env = os.environ.get(RUN_QUEUE_ENV, "").strip()
+    if env:
+        paths.append(env)
+    if output_file:
+        here = os.path.dirname(os.path.abspath(output_file))
+        for folder in dict.fromkeys((here, os.path.dirname(here))):
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            paths += [os.path.join(folder, n) for n in names if RUN_QUEUE_FILE_RE.match(n)]
+    best, where = None, ""
+    for path in dict.fromkeys(paths):
+        try:
+            with open(path) as fh:
+                q = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(q, dict) or "worklist" not in q:
+            continue
+        at = _utc(q.get("generatedAt"))
+        if at and (best is None or at > best):
+            best, where = at, path
+    return best, where
+
+
+def stale_submit_problem(task_id, tf, output_file=None):
+    """Why this submit may not go ahead, or ''. Kevin approved the task AFTER this run last read its
+    queue, so the run is about to resubmit work he has already approved, which would wipe his
+    approval and ask him again. `tf` is the task's live fields (by field id)."""
+    outcome = sel(tf.get(AF["approvalOutcome"]))
+    if outcome not in APPROVED:
+        return ""
+    approved = _utc(tf.get(AF["approvedAt"]))
+    read_at, where = run_read_at(output_file)
+    if not approved or not read_at or read_at >= approved:
+        return ""
+    at = approved.astimezone(LONDON).strftime("%d %b %Y %H:%M")
+    return (f"Kevin approved this task ({outcome}) at {at}, after this run read its queue at "
+            f"{read_at.astimezone(LONDON).strftime('%H:%M')} ({where}). Your view of it is older than his "
+            "approval, and a submit would wipe that approval and ask him again for the same job.\n"
+            "       Re-read the task (python3 scripts/airtable-read.py Tasks --record "
+            f"{task_id}) and carry out what he approved: `complete` (or `complete --keep-open --until "
+            "YYYY-MM-DD`) when it is done, or `block` with a named wall. Never resubmit approved work")
+
+
 def rest_due_cap(until_day, due_raw, start_day):
     """A rest never runs past the task's own due date, when that date was still ahead as the rest began."""
     try:
@@ -1917,7 +1985,7 @@ def idle_handback(t, last, now=None, fingerprint=None):
     a task still Approved with no keep-open mark in its Notes is NOT rested —
     that is an incomplete close and the run must look at it. A verdict on a
     Your step card is not one that moves (your_step_reapproved)."""
-    if t.get("outcome") not in APPROVED:
+    if t.get("outcome") not in APPROVED and not t.get("decidedVerdict"):
         return ""
     step_wait = your_step_reapproved(t)
     if step_wait:
@@ -2118,6 +2186,41 @@ QUOTE_WORDS_RE = re.compile(
     r"\bquot|certificat|\bEICR\b|gas safety|\bGSC\b|\bEPC\b|fire alarm|emergency lighting|"
     r"\binspection\b|\bboiler\b|\belectrician|\bplumb|\bengineer", re.I)
 PROPERTY_LANE_RE = re.compile(r"^\s*(COMPLIANCE|CORRESPONDENCE|MAINTENANCE)\s*:", re.I)
+# A COPY OF A RECORD IS NOT A QUOTE REQUEST (finding 20261129-agent-dispatch-1498). QUOTE_WORDS_RE reads the
+# trade's words, so a plain email sending a tenant their copy of the gas safety record matched "gas safety" and
+# was refused for want of a coverage file for a contractor nobody was writing to (task recsGMT4CKyiPoetj, 29 Nov
+# 2026, deadline 4 Dec). The one shape set aside is narrow on purpose: the email ATTACHES a document and its own
+# words (subject and body) ask for no price and arrange no visit. Any price word, any booking or access word, or
+# a trade named as someone who comes out keeps the coverage check. Back-tested on the 564 emails submitted in
+# the 60 days to 2 Dec 2026: see the PR for the numbers and every email that changed sides.
+#
+# NARROWED (the attack on PR 1066, finding 6): with only "no price word, no visit word", nine of ten disguised
+# contractor requests with a file attached escaped ("send your rate", "what would you need to renew it",
+# "service the boiler again next week", "reply with your figure", "do the annual test on 12 December", "send us
+# a proposal"). Now the email must ALSO be plainly a copy going to the person (COPY_PHRASE_RE: "your copy",
+# "keep this copy", "for your records", "attached is your ... certificate", a resend of files that did not go
+# through) or go only to a tenant or the letting agent on the task's own record (task_copy_recipients). The
+# price and visit words still veto either way, and they read more of the shapes a request takes.
+COPY_PRICE_RE = re.compile(
+    r"\bquot(?:e|es|ed|ation|ations|ing)\b|\bpric(?:e|es|ed|ing)\b|\bestimates?\b|\bcosts?\b|\bfees?\b"
+    r"|\bhow much\b|\bcharge[sd]?\b|\binvoices?\b|\brates?\b|\bfigures?\b|\bproposals?\b|\btotal\b|\btender\w*"
+    r"|\bbudget\w*", re.I)
+COPY_VISIT_RE = re.compile(
+    r"\bbook(?:s|ed|ing|ings)?\b|\bappointments?\b|\bavailab(?:le|ility)\b|\bvisit(?:s|ed|ing)?\b"
+    r"|\battend(?:s|ed|ing|ance)?\b|\baccess\b|\bkey ?safe\b|\block ?box\b|\bslots?\b|\barriv(?:e|es|al|ing)\b"
+    r"|\bre-?schedul\w*|\bre-?arrang\w*|\barrang\w*|\bcome (?:out|round|in|back)\b|\bcarry out\b|\bon site\b"
+    r"|\bengineers?\b|\belectricians?\b|\bplumbers?\b|\bassessors?\b|\bcontractors?\b|\btradesm[ae]n\b"
+    r"|\bwhen (?:can|could|would) you\b|\bwhat (?:date|day|time)s?\b"
+    r"|\brenew(?:s|ed|al|ing)?\b|\bservic(?:e|ed|ing) (?:the|it|them)\b|\b(?:do|carry out|complete|produce) "
+    r"(?:the|a|an|it|them|this|that|our)\b|\bfix(?:es|ed|ing)?\b|\brepair(?:s|ed|ing)?\b|\breissu\w*"
+    r"|\bfree to\b|\bnext (?:week|month|time)\b|\bwould you need\b|\bneed from us\b|\bare you able\b"
+    r"|\bcan you\b|\bcould you (?!keep)|\bwould you\b|\bplease (?:do|carry|complete|fix|service|test|inspect|attend)\b",
+    re.I)
+COPY_PHRASE_RE = re.compile(
+    r"\byour (?:own )?cop(?:y|ies)\b|\bkeep (?:this|the|your) cop(?:y|ies)\b|\bfor your (?:own )?(?:records|file|files)\b"
+    r"|\b(?:attached is|attached are|please find attached|here is|here are) your\b"
+    r"|\bkeep (?:it|this|them) (?:with|for|safe)\b|\bre-?send(?:ing)?\b|\bsending (?:it|them|these) again\b"
+    r"|\b(?:did not|didn['’]t) go (?:with|through)\b", re.I)
 
 
 def postcode_district(text):
@@ -2209,11 +2312,66 @@ def quote_scope(output):
     return QUOTE_REF_RE.sub(" ", email)
 
 
-def coverage_problem(coverage_text, output, task_name, task_type):
-    """Why a quote-related email may not go, or '' when every property is covered."""
+def record_copy_only(output, copy_to=()):
+    """True when the email attaches a document, its own words ask for no price and arrange no visit, and it is
+    plainly a copy going to the person (COPY_PHRASE_RE) or goes only to addresses in `copy_to` (the tenants and
+    the letting agent on the task's own record, task_copy_recipients). An email that cannot be parsed, or carries
+    no attachment, is never a copy."""
+    text = strip_track_record(output or "")
+    start = re.search(r"^\s*(?:TO|TO-EACH):", text, re.M | re.I)
+    try:
+        mail = parse_email_output(text[start.start():] if start else text)
+    except EmailFormatError:
+        return False
+    if not mail.get("attach"):
+        return False
+    words = QUOTE_REF_RE.sub(" ", f"{mail.get('subject', '')}\n{mail.get('body', '')}")
+    if COPY_PRICE_RE.search(words) or COPY_VISIT_RE.search(words):
+        return False
+    if COPY_PHRASE_RE.search(words):
+        return True
+    to = {a.strip().lower() for a in (mail.get("to") or []) + (mail.get("cc") or []) + (mail.get("toEach") or [])
+          if a and a.strip()}
+    known = {str(a).strip().lower() for a in (copy_to or ()) if a}
+    return bool(to) and bool(known) and to <= known
+
+
+def quote_request_signal(output, copy_to=()):
+    """True when the coverage check applies: the email names a trade's work (QUOTE_WORDS_RE) and is not only a
+    copy of a record (record_copy_only)."""
+    return bool(QUOTE_WORDS_RE.search(quote_scope(output))) and not record_copy_only(output, copy_to)
+
+
+def task_copy_recipients(task_fields):
+    """(addresses, unread) for record_copy_only: the email of every tenant the task links, and the letting agent
+    (Properties: manager email) of every property the task links. Read only; a read that fails is named in
+    `unread` and adds nothing, so the email keeps its coverage check."""
+    out, unread = set(), []
+    ids = [t for t in links((task_fields or {}).get(TASK_TENANTS)) if re.fullmatch(r"rec[A-Za-z0-9]{14}", t)]
+    if ids:
+        try:
+            formula = "OR(" + ",".join(f"RECORD_ID()='{t}'" for t in ids) + ")"
+            rows = query_records(TENANTS_TABLE, formula, [TENANT_EMAIL])
+            out |= {str((r.get("fields") or {}).get(TENANT_EMAIL) or "").strip().lower() for r in rows}
+        except (Exception, SystemExit) as exc:               # noqa: BLE001 — said, never a pass
+            unread.append(f"the task's tenants ({type(exc).__name__})")
+    props = links((task_fields or {}).get(TASK_PROPERTIES_FIELD))
+    if props:
+        try:
+            for p in fetch_properties():
+                if p["id"] in props:
+                    out |= {a.lower() for a in re.split(r"[,;\s]+", str(p.get("managerEmail") or "")) if "@" in a}
+        except (Exception, SystemExit) as exc:               # noqa: BLE001
+            unread.append(f"the task's properties ({type(exc).__name__})")
+    return out - {""} - set(RULE_OWN_ADDRESSES), unread
+
+
+def coverage_problem(coverage_text, output, task_name, task_type, copy_to=()):
+    """Why a quote-related email may not go, or '' when every property is covered. `copy_to` is
+    task_copy_recipients()'s addresses, read only when the email could be a copy."""
     if task_type != "Correspondence" or not PROPERTY_LANE_RE.match(task_name or ""):
         return ""
-    if not QUOTE_WORDS_RE.search(quote_scope(output)):
+    if not quote_request_signal(output, copy_to):
         return ""
     props, contractors = coverage_parse(coverage_text)
     if not props or not contractors:
@@ -3118,7 +3276,7 @@ def status_record_block(body):
     """The update's own lines for the Notes, indented so no line can pass for a stamped note, and
     without any marker another reader acts on."""
     marks = (HANDLED_MARK, BLOCKER_OPEN_MARK, BLOCKER_CLEARED_MARK, CARRIED_OUT_MARK, "Parked until",
-             NO_CARD_PASS_MARK, DUE_MOVED_MARK)
+             NO_CARD_PASS_MARK, MUST_LAND_MARK, DUE_MOVED_MARK)
     lines = [ln.rstrip() for ln in str(body or "").splitlines()
              if ln.strip() and not any(mk in ln for mk in marks)]
     text = "\n".join("    " + ln.strip() for ln in lines)
@@ -3534,7 +3692,7 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
             if not problem:
                 return act("quote request", "send-rule",
                            f"{certificate_type(name)} quote request, coverage checked, from "
-                           "info@ signed Roy Lavin (Kevin, 17 Sep 2026)", rule="quote-request")
+                           "info@ signed Agile Lets (Kevin, 17 Sep and 26 Nov 2026)", rule="quote-request")
 
     roy_answer, roy_done = ROY_ANSWER_RE.match(body), ROY_DONE_RE.match(body)
     if roy_answer or roy_done:
@@ -4518,6 +4676,13 @@ def no_lane_of(t, ctx):
                            t.get("hasAssignee"), ctx.get("no_lane_roster"), t["outcome"])
 
 
+def task_tier1(name, description, notes):
+    """The same tier-1 answer `_mark_task` gives (a tier-1 pattern, or the creditor lane, which is always tier 1),
+    as a pure function for Kevin's notes (scripts/kevin_notes.py). `_mark_task` keeps its own lines because it also
+    sets matchedPattern; tests/kevin-notes.test.js pins the two to the same answer."""
+    return bool(tier_match(TIER1_PATTERNS, name, description, notes)) or creditor_match(name, description, notes)
+
+
 def _mark_task(t, ctx):
     """The marks the lanes after it read: tier 1, the creditor lane, the rent reply lane and tier-2
     correspondence. Returns (tier-2 pattern, outbound pattern) for the park."""
@@ -4704,6 +4869,13 @@ def task_lane(t, ctx):
     # missing Sent For Approval By must still be carried out, not lost.
     if t["outcome"] in APPROVED and t["agentId"]:
         return "approvedHandbacks", {}
+    # KEVIN'S YES TO THE AGENT'S OWN QUESTION IS AN APPROVED CARRY-OUT (finding 20261119-agent-dispatch-1379).
+    # Closing an answered decision card archives his verdict (decision_carry_out_fields), so the task fell to
+    # new work under a prepare-only brief and the approved step was never taken. decided_carry_out says when
+    # it is owed; the card's text is not touched here or anywhere else.
+    decided_yes = decided_carry_out(t)
+    if decided_yes and t["agentId"]:
+        return "approvedHandbacks", {"decidedVerdict": decided_yes}
     if t["outcome"] == "Changes requested":
         return "changesRequested", {}
     if not t["outcome"] and held_lead_id(t) in ctx["open_leads"]:
@@ -4996,8 +5168,23 @@ def build_queue(args=None):
         woke = rest_wake(t, rest_events.get(t["id"]))
         if woke:
             t["wokeByChange"] = woke
+    # SENT BACK TO LAND (one card per job, 1 Dec 2026): a task a run left with nothing landed and no door
+    # is handed out with `mustLand`, so this run knows it must submit, block or complete it; landing
+    # nothing again puts it in Kevin's queue as a card (settle_no_cards).
+    try:
+        must_land = load_must_land()
+    except RuntimeError as e:
+        must_land = {}
+        print(f"WARNING: {e}; no task is marked mustLand in this queue", file=sys.stderr)
     for t in combined:
-        t["kind"] = ("carry_out" if t["outcome"] in APPROVED
+        sent = must_land.get(t["id"])
+        if isinstance(sent, dict) and t.get("outcome") not in APPROVED and not t.get("decidedVerdict") \
+                and not landed_since(t, _utc(sent.get("at"))):
+            t["mustLand"] = ("Sent back once: this run must land it (submit its prepared work as its card, "
+                             "block with the named wall, or complete it). Landing nothing again puts it in "
+                             "Kevin's queue as a card.")
+    for t in combined:
+        t["kind"] = ("carry_out" if t["outcome"] in APPROVED or t.get("decidedVerdict")
                      else "redo" if t["outcome"] == "Changes requested"
                      else "new")
         # A previous run recorded intent to carry this out and never marked it
@@ -5148,8 +5335,25 @@ def build_queue(args=None):
     return out
 
 
+class _ThisModule:
+    """This module, read late, for kevin_notes: a test that replaces `_request` or `build_queue` here drives
+    that module through the replacement."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
 def cmd_queue(args):
     q = build_queue()
+    # KEVIN'S RECENT NOTES (2 Dec 2026): each agent's file of Kevin's own words on its cards in the last 30
+    # days, built here once per queue, never by build_queue's offline callers (the board, verify,
+    # queue_lanes). It never stops the queue: any failure is kevinNotesError.
+    kevin_notes.attach_to_queue(q, _ThisModule(), queue_path=os.environ.get(RUN_QUEUE_ENV, "").strip())
+    if q.get("kevinNotesSummary"):
+        print(q["kevinNotesSummary"], file=sys.stderr)
     write_run_queue(q)
     print(json.dumps(q, indent=2))
 
@@ -6195,9 +6399,14 @@ def cmd_handover_property(args):
 
 
 def cmd_attach(args):
+    # The purpose goes into Notes inside the ATTACHED stamp. It kept its line breaks, so a typed copy of a
+    # dispatcher line hid Kevin's banner the same way a note did (attack on PR 1059, 2 Dec 2026). Refused
+    # before anything is uploaded, then squashed to one line.
+    purpose = " ".join(str(getattr(args, "purpose", "") or "").split()) or "attached for the approval"
+    if typed_stamp_problem(getattr(args, "purpose", ""), purpose):
+        sys.exit(f"ERROR: refusing the --purpose on {args.task}: {typed_stamp_problem(getattr(args, 'purpose', ''), purpose)}.")
     dropped = supersede_attachments(args.task, {os.path.basename(p) for p in args.file}) or []
     names = [upload_attachment(args.task, p) for p in args.file]
-    purpose = (getattr(args, "purpose", "") or "").strip() or "attached for the approval"
     notes = (get_task(args.task).get("fields", {}) or {}).get(AF["notes"])
     stamps = [superseded_stamp(n) for n in dropped] + [attached_stamp(n, purpose) for n in names]
     patch_task(args.task, {AF["notes"]: append_notes(notes, *stamps)})
@@ -6940,8 +7149,10 @@ def cost_line_problem(creditor, name, output, plain_approve):
             return (f"it says the cost record changes (\"{s[:160]}\") with no line to write it. Every report reads "
                     "the Costs table, so the change goes on the same card as the line cost-record.py writes: "
                     "RECORD NEW COST: <name> | <amount> | <frequency> | due <day> | first <YYYY-MM-DD> | ends "
-                    "<YYYY-MM-DD> (or | no end date), or RECORD CHANGE: <cost id> <field> = <value>. If no cost "
-                    "changes after all, say why: NO COST CHANGE: <why> (on an email card, in the closing line)")
+                    "<YYYY-MM-DD> (or | no end date), or RECORD CHANGE: <cost id> <field> = <value>. <day> is a "
+                    "day of the month (1 to 31), or a WEEKDAY in words on a Weekly, Fortnightly or 4-Weekly cost "
+                    "(\"due Friday\"). If no cost changes after all, say why: NO COST CHANGE: <why> (on an email "
+                    "card, in the closing line)")
     return ""
 
 
@@ -7685,8 +7896,8 @@ def preferred_contractor_problem(task_rec, output, mail_subject, declined=None, 
             "AGENT RENT LATE card) to be read as one")
 
 
-# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed Roy Lavin,
-# Agile Lets. Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
+# Ruling 1 and the 17 Sep 2026 sender table: property mail goes FROM info@agilelets.co.uk, signed Agile Lets
+# (Roy Lavin then Agile Lets until Kevin's 26 Nov 2026 ruling, decision card recVkxhoYY0BrTSJU). Kevin's Gmail is for his own matters: creditors, HMRC, solicitors, banks, personal, and creditor
 # and tier-1 mail about a property. The stored cards of the 90 days to 18 Nov 2026 showed approved emails from
 # his Gmail to insurers, brokers, a lender and councils on COMPLIANCE tasks: those are his to send from Gmail
 # (an insurer is not on the info@ list), so the lane test below reads only the lanes whose mail is property
@@ -7783,9 +7994,80 @@ def gmail_property_problem(parsed, name, description="", notes="", tier1=False, 
             return ""
     return (f"it goes from {PERSONAL_SENDER}, but {why}. Property mail, every email to a tenant, a contractor or a "
             f"letting agent included, and every email on a rent, repair or certificate task, goes FROM {PROPERTY_SENDER}, "
-            f"signed `Roy Lavin` then `Agile Lets` ({SIX_RULINGS}; GUARDRAILS since 17 Sep 2026). Change the FROM line "
+            f"signed `Agile Lets` ({SIX_RULINGS}; {SIGNOFF_RULING}). Change the FROM line "
             "and the sign-off. Kevin's Gmail stays for creditor and tier-1 mail (mark a tier-1 matter with --tier1) and "
             "for his own matters away from those tasks: HMRC, solicitors, banks, his insurers and lenders")
+
+
+# 13. A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026). Since PR 1053 send-letter.py posts only the PDF on the
+# card whose file name is the DOCUMENT's, the copy Kevin could open before he approved. A POST card without that
+# copy can never be posted and would come back to him a second time, so it is refused here.
+def post_letter_problem(output, attach_paths, notes):
+    """Why a POST card cannot be posted as submitted, or ''."""
+    own = agent_own_text(output)
+    if detect_kind(own) != "post":
+        return ""
+    try:
+        doc = parse_post_output(own).get("document") or ""
+    except EmailFormatError:
+        return ""                     # the Correspondence shape check says what is wrong with it
+    base = os.path.basename(str(doc).strip())
+    if not base:
+        return ""
+    now = {os.path.basename(p): p for p in (attach_paths or [])}
+    if base not in now and base not in files_this_round(notes):
+        return (f"it is a letter to post, and the card does not carry the letter: send-letter.py posts only the PDF "
+                f"on the card named {base!r}, so without it this card could never be posted and would come back to "
+                f"Kevin a second time. Submit again with the same file attached: --attach {doc}")
+    real = os.path.realpath(os.path.expanduser(str(doc)))
+    if base in now and os.path.isfile(real):
+        with open(os.path.realpath(os.path.expanduser(now[base])), "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+        with open(real, "rb") as fh:
+            want = hashlib.sha256(fh.read()).hexdigest()
+        if got != want:
+            return (f"the file attached as {base!r} is not the DOCUMENT the letter names ({doc}): send-letter.py "
+                    "would refuse to post it because it differs from the copy Kevin approved. Attach the DOCUMENT "
+                    f"itself: --attach {doc}")
+    return ""
+
+
+def email_attach_copy_problem(output, attach_paths):
+    """Why the file put on the card under an email's ATTACH name is not the file the email names, or ''.
+    The submit gate reads the ATTACH file and Kevin opens the card's copy, so the two must be the same bytes
+    (the attack on PR 1078, 2 Dec 2026: another file of the same name, carrying a placeholder, went on the card
+    while the gate read a clean one). The ATTACH path is the email reader's own (round 2 of that attack: a second
+    pattern missed `Attach:` and `ATTACH :`). Only a file attached in this submit can be compared, as for a letter."""
+    try:
+        parsed = parse_email_output(output) if detect_kind(output) == "email" else None
+    except EmailFormatError:
+        return ""                     # the Correspondence shape check says what is wrong with it
+    doc = str((parsed or {}).get("attach") or "").strip()
+    if not doc:
+        return ""
+    real = os.path.realpath(os.path.expanduser(doc))
+    base = os.path.basename(doc)
+    if not os.path.isfile(real):
+        return ""
+    want = None
+    for p in attach_paths or []:
+        if os.path.basename(p) != base:
+            continue
+        mine = os.path.realpath(os.path.expanduser(p))
+        if not os.path.isfile(mine):
+            return (f"--attach {p} names no file here, and it has the name of the email's ATTACH file ({base!r}). "
+                    f"Attach the ATTACH file itself: --attach {doc}")
+        with open(mine, "rb") as fh:
+            got = hashlib.sha256(fh.read()).hexdigest()
+        if want is None:
+            with open(real, "rb") as fh:
+                want = hashlib.sha256(fh.read()).hexdigest()
+        if got != want:
+            return (f"the file attached as {base!r} is not the file the email's ATTACH line names ({doc}): Kevin "
+                    f"would approve one file and the email would carry another. Put only the ATTACH file on the card "
+                    f"under that name (--attach {doc}); if Kevin should also see the other file, copy it to a "
+                    f"different name first and attach that copy")
+    return ""
 
 
 def cmd_submit_group(args):
@@ -8030,6 +8312,12 @@ def cmd_submit(args):
                  "       Someone withdrew it on purpose. Read the newest line of its Notes and stop;\n"
                  "       do not resubmit or reopen it.")
 
+    # THE STALE VIEW GATE (1 Dec 2026, stale_submit_problem): Kevin approved this task after the run
+    # read its queue, so this submit would wipe his approval and ask him again for the same job.
+    stale = stale_submit_problem(args.task, tf_early, getattr(args, "output_file", None))
+    if stale:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {stale}.")
+
     # THE WALL GATE (25 Sep 2026, review). A submit while a SIGN-IN, SITE or
     # TOOL wall stands would bury it: the card would supersede the wall the
     # agent had just recorded, so Kevin is never asked to fix it and nothing
@@ -8071,6 +8359,38 @@ def cmd_submit(args):
             f"ERROR: refusing to submit {args.task}: {bought}\n"
             "       Check with: python3 scripts/agent-dispatch.py certificate-gaps "
             "--property <rec> --type <type>")
+
+    # YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026; approval_stands). Before anything is written.
+    marked = stands_mark_problem(output, plain_task, plain_approve)
+    if marked:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {marked}.")
+    stands = None
+    try:
+        stands = approval_stands(args.task, tf_early, output, args.agent, args.type,
+                                 plain=(plain_summary_text(plain_task, plain_approve)
+                                        if plain_task is not None and plain_approve is not None else None),
+                                 tier1=bool(args.tier1), attach=getattr(args, "attach", None) or [])
+    except (Exception, SystemExit) as exc:                   # noqa: BLE001 — a card, as before, and said
+        stands = None
+        note_not_checked(f"approval check: it could not run ({type(exc).__name__}: {str(exc)[:160]}), so this "
+                         "card goes to Kevin as a new card and code did not say what changed since he approved")
+    if stands and stands["mode"] == "same":
+        try:
+            record_stands_refusal(args.task, stands["at"])
+        except OSError as exc:
+            print(f"WARNING: the refusal could not be written to {APPROVAL_STANDS_LEDGER} ({exc}); verify may "
+                  "read this run as having landed nothing", file=sys.stderr)
+        when = _utc(stands["at"]).astimezone(LONDON).strftime("%d %b %Y %H:%M")
+        sys.exit(f"ERROR: refusing to submit {args.task}: Kevin approved this exact card (Approved as-is) at {when}, "
+                 "and nothing on it has changed: who it goes to, the amounts and the words are the same. His "
+                 "approval stands, so it is not asked again.\n"
+                 "       Carry it out now: do what the card says, then `complete` (or `complete --keep-open --until "
+                 "YYYY-MM-DD`). If a wall stops you, record it:\n"
+                 f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN|SITE|TOOL|KEVIN "
+                 "--subject <what> --why \"<what you saw>\"\n"
+                 "       If the work must change, change it: a changed card goes to Kevin with what changed at the top.\n"
+                 f"       This refusal holds at most {STANDS_MAX_REFUSALS} times and {STANDS_MAX_DAYS} days per approval; "
+                 "after that the same card goes back to Kevin, saying it could not be carried out.")
 
     # THE RULES THE ROBOTS KEPT BREAKING (16 Nov 2026), each a refusal that says what it found and what
     # to write instead. The bank and the book are read only when the output is the shape a rule is about.
@@ -8118,6 +8438,13 @@ def cmd_submit(args):
     problem = document_action_problem(output, args.type, tf_early.get(AF["notes"]), attach_names)
     if problem:
         sys.exit(f"ERROR: refusing to submit {args.task} — {problem}")
+    # A LETTER CARD CARRIES ITS LETTER (Kevin, 1 Dec 2026; rule 13 above).
+    problem = post_letter_problem(output, getattr(args, "attach", None) or [], tf_early.get(AF["notes"]))
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
+    problem = email_attach_copy_problem(output, getattr(args, "attach", None) or [])
+    if problem:
+        sys.exit(f"ERROR: refusing to submit {args.task}: {problem}.")
 
     # THE PICTURE GATE (Kevin, 9 Sep 2026): an Operations Director post card without an openable picture link is refused.
     odp = od_picture_problem(tf_early.get(AF["name"], "") or "", output)
@@ -8144,7 +8471,13 @@ def cmd_submit(args):
     if cpath:
         with open(cpath) as fh:
             coverage_text = fh.read()
-    cov = coverage_problem(coverage_text, output, tf_early.get(AF["name"], "") or "", args.type)
+    copy_to = ()
+    if (args.type == "Correspondence" and PROPERTY_LANE_RE.match(tf_early.get(AF["name"], "") or "")
+            and re.search(r"^\s*ATTACH\s*:", output or "", re.M | re.I) and QUOTE_WORDS_RE.search(quote_scope(output))):
+        copy_to, unread = task_copy_recipients(tf_early)
+        for gap in unread:
+            note_not_checked(f"coverage copy check: could not read {gap}, so an email to them kept its coverage check")
+    cov = coverage_problem(coverage_text, output, tf_early.get(AF["name"], "") or "", args.type, copy_to)
     if cov:
         sys.exit(f"ERROR: refusing to submit {args.task} — {cov}.")
     # THE DESIGNATED CONTRACTOR (Kevin, 16 Nov 2026, decision card recinoFWz6fQ6JVVB, ruling 3): a gas or EICR
@@ -8482,6 +8815,10 @@ def cmd_submit(args):
     if is_sourcing(output):
         stamps.append(note_line("agent-dispatch", f"{SOURCING_SUBMITTED_MARK} (round {round_no}): "
                                                   "closes only on a bought row or --not-bought"))
+    # WHAT CHANGED SINCE HE APPROVED (C): one line for this round, built from the comparison alone. The
+    # approvals page shows it at the top of the card (apvChangedSince in os/agents/index.html).
+    if stands and stands["mode"] == "changed":
+        stamps.append(note_line("agent-dispatch", f"{CHANGED_MARK} (round {round_no}): {stands['banner']}"))
     tf[AF["notes"]] = append_notes(tf.get(AF["notes"]), *stamps)
     tf["_receiptAdded"] = True
 
@@ -8596,6 +8933,9 @@ def cmd_submit(args):
     fields.update(plain_summary_fields(args))
     if signin_wait:
         fields[AF["deferredUntil"]] = tomorrow_london()
+    build_paused = build_pause_until(tf, args.type)
+    if build_paused:
+        fields[AF["deferredUntil"]] = build_paused
     if archived:
         fields[AF["feedbackHistory"]] = archived
     if tf.get("_receiptAdded"):
@@ -8667,7 +9007,43 @@ def cmd_submit(args):
                       # after the write.
                       "verified": {"storedChars": len(stored), "status": status},
                       # What a check let through without looking (also stamped on the Notes).
-                      **({"notChecked": unchecked} if unchecked else {})}))
+                      **({"notChecked": unchecked} if unchecked else {}),
+                      **({"deferredUntil": build_paused, "why": "new Build cards are paused until "
+                          f"{build_paused} (Kevin, 2 Dec 2026); it comes back to his queue that day"}
+                         if build_paused else {})}))
+
+
+# ─── NEW BUILD CARDS WAIT UNTIL 16 DEC 2026 (Kevin's approved plan, 2 Dec 2026, fix 4 item 8) ───
+# He approves Build cards faster than the one-a-morning build slot lands them (24 approved in 15 days,
+# 2 merged), so a new one waits out of his queue until this date and comes back by itself on it: every
+# approval surface hides a future Deferred Until and shows it again on the day. A card with a Hard
+# Deadline goes through as before, and so does a card already in his queue (a resubmission) or one he
+# sent back. On and after the date nothing is deferred: the pause ends by itself, no switch to undo.
+BUILD_PAUSE_UNTIL = "2026-12-16"
+
+
+def build_pause_until(tf, task_type, today=None):
+    """BUILD_PAUSE_UNTIL when this submit is a NEW Build card that waits, else ''. A Build card is told
+    apart exactly as scripts/build-lane.py is_build does it: Task Type Build, or a name starting BUILD:."""
+    name = str(tf.get(AF["name"]) or "").strip().upper()
+    if not (task_type == "Build" or name.startswith("BUILD:")):
+        return ""
+    today = today or today_london()
+    if today >= BUILD_PAUSE_UNTIL:
+        return ""
+    if tf.get(HARD_DEADLINE_FIELD):
+        return ""
+    if merge_card.is_merge_card(tf.get(AF["name"]) or ""):
+        return ""
+    status = sel(tf.get(AF["status"]))
+    deferred = str(tf.get(AF["deferredUntil"]) or "")[:10]
+    if status == "Approval" and not (deferred and deferred > today):
+        return ""          # already in his queue: a resubmission keeps its place
+    if sel(tf.get(AF["approvalOutcome"])) == "Changes requested":
+        return ""          # he sent it back: the redo is his answer coming back
+    if deferred > BUILD_PAUSE_UNTIL:
+        return deferred    # a later deferral already on the card stands: the pause never brings work forward
+    return BUILD_PAUSE_UNTIL
 
 
 def cmd_annotate(args):
@@ -8683,23 +9059,37 @@ def cmd_annotate(args):
         # approval (finding 20261106-agent-dispatch-1223): a typed one would close a task he never approved.
         sys.exit(f"ERROR: refusing a note on {args.task} that writes the '{DECIDED_NOTE_MARK}' mark. Only "
                  "the dispatcher writes it, when it carries out Kevin's answer on a decision card.")
+    if stands_mark_problem(args.note):
+        # Only the dispatcher writes it (1 Dec 2026): a typed one would tell Kevin's card what changed.
+        sys.exit(f"ERROR: refusing a note on {args.task}: {stands_mark_problem(args.note)}.")
     if HANDLED_MARK in (args.note or ""):
         # Only submit writes this marker (a Level A carry-out or a filed status update), and the
         # status line is the clock a task rests on: a typed one would rest it with nothing filed.
         sys.exit(f"ERROR: refusing a note on {args.task} that writes the {HANDLED_MARK} marker. A status "
                  "update is filed by `submit` with a STATUS ONLY output, never typed.")
+    if APPROVED_ELSEWHERE_MARK in (args.note or ""):
+        # Only `due`, `complete` and `hard-deadline-off` write this line, and only after reading the
+        # ruling task live. A typed one would claim an approval of Kevin's that nothing checked.
+        sys.exit(f"ERROR: refusing a note on {args.task} that writes the '{APPROVED_ELSEWHERE_MARK}' mark. "
+                 "It is written only by `due`, `complete` or `hard-deadline-off` with --approved-on, "
+                 "which read the ruling task's approval first.")
+    if RECORD_WRITE_MARK in (args.note or ""):
+        # Only `delete-rows` and `record-field` write this line, and only after the delete or the
+        # write came back proved. A typed one would claim a record change nothing checked happened.
+        sys.exit(f"ERROR: refusing a note on {args.task} that writes the '{RECORD_WRITE_MARK}' mark. It is "
+                 "written only by `delete-rows` or `record-field`, which read the record back first.")
     if BLOCKER_OPEN_MARK in (args.note or "") or BLOCKER_CLEARED_MARK in (args.note or ""):
         # Only block, unblock (with evidence) and the sweep write these lines; a
         # hand-written CLEARED line would let a task close with nothing proved.
         sys.exit(f"ERROR: refusing a note on {args.task} that writes a blocker line. Use\n"
                  f"         python3 scripts/agent-dispatch.py block|unblock {args.task} ...")
     if re.search(r"\bParked until \d{4}-\d{2}-\d{2} on Kevin's answer|\b" + DUE_MOVED_MARK + r" from \S+ to \d{4}"
-                 + r"|\bNO-CARD PASS\b", args.note or ""):
+                 + r"|\bNO-CARD PASS\b|\b" + MUST_LAND_MARK + r"\b", args.note or ""):
         # Kevin's own park is a door the control trusts, and the pass line is its clock (no silent
         # parking, 14 Oct 2026): only `decided --until`, `due` and verify write them, never a typed note.
-        sys.exit(f"ERROR: refusing a note on {args.task} that writes Kevin's park line or a no-card pass. "
-                 "His answer is recorded with `decided --until` or `due --quote`, and the pass only by "
-                 "verify, never typed.")
+        sys.exit(f"ERROR: refusing a note on {args.task} that writes Kevin's park line, a no-card pass or a "
+                 "must-land line. His answer is recorded with `decided --until` or `due --quote`, and the pass "
+                 "and the must-land send-back only by verify, never typed.")
     if PARKED_NOTE_RE.match(args.note or ""):
         sys.exit(
             f"ERROR: refusing a PARKED/BLOCKED note on {args.task}. A wall is recorded with\n"
@@ -8710,6 +9100,9 @@ def cmd_annotate(args):
             "       SITE     the robot's list cannot reach the site     (--subject <host>)\n"
             "       TOOL     the robot's own setup is broken            (--subject <short name>)\n"
             f"       KEVIN    only Kevin may: {', '.join(KEVIN_ONLY_REASONS)}  (--subject <that word>)")
+    if typed_stamp_problem(args.note):
+        # Last, so a note that types a named mark keeps that mark's own refusal above (2 Dec 2026).
+        sys.exit(f"ERROR: refusing a note on {args.task}: {typed_stamp_problem(args.note)}.")
     t = get_task(args.task)
     existing = t.get("fields", {}).get(AF["notes"], "")
     stamp = datetime.now(LONDON).strftime("%d %b %Y")
@@ -8771,21 +9164,37 @@ def quote_names_date(quote, new_due):
     return any(_MONTH_NUM[w.lower()] == new_due.month for w in _MONTH_WORD.findall(quote))
 
 
-def due_move_problem(fields, new_due, today, quote):
-    """'' when the due date may move to new_due on these words of Kevin's, else why not."""
+def due_move_problem(fields, new_due, today, quote, elsewhere=""):
+    """'' when the due date may move to new_due on these words of Kevin's, else why not.
+
+    `elsewhere` is the ruling task id when his approval of this move is recorded on ANOTHER task and
+    approved_elsewhere_problem has already passed on it (19 Nov 2026). It changes exactly two of the
+    checks below and no others: the quote is read against the ruling task rather than this one, and a
+    past date is allowed when his words name that day. Status, the far-date rule and the closed-task
+    rule stand untouched on both routes."""
     status = sel(fields.get(AF["status"]))
     if status in ("Completed", "Cancelled"):
         return f"the task is {status}"
-    if status == "Approval":
+    if status == "Approval" and not elsewhere:
         return "the task is waiting at Approval in Kevin's queue; his knock-back sets that date"
     if status == "In Progress":
         return "a robot holds the task In Progress; its own lane moves it"
     if new_due < today:
-        return f"{new_due.isoformat()} is in the past"
+        if not elsewhere:
+            # Finding 20261124-agent-dispatch-1434: the approval of a past date sat on a DEADLINE FIX card
+            # and the agent never found the door, because this refusal named none.
+            return (f"{new_due.isoformat()} is in the past. A past due date is set only on a card Kevin "
+                    "approved that names this task and that exact day: due <this task> --date "
+                    f"{new_due.isoformat()} --approved-on <the approved card> --quote \"<the words on that "
+                    "card (its Agent Output counts on an as-is approval) naming this task's id and the day>\"")
+        if not quote_names_exact_date(FEEDBACK_STAMP.sub(" ", quote or ""), new_due):
+            return (f"{new_due.isoformat()} is in the past and Kevin's approved words do not name that day: a "
+                    "past due date is set only to the date he actually said")
     q = _norm_words(FEEDBACK_STAMP.sub(" ", quote or ""))
-    if len(q) < 12 or q not in _norm_words(kevins_newest_note(fields)):
+    if not elsewhere and (len(q) < 12 or q not in _norm_words(kevins_newest_note(fields))):
         return ("--quote is not Kevin's own words in his NEWEST note on this task (Approval Feedback, else the last "
-                "entry of Feedback History), word for word; an agent never moves its own work")
+                "entry of Feedback History), word for word; an agent never moves its own work. If his "
+                "approval of this date is on another card, name it: --approved-on <that card>")
     if (new_due - today).days > DUE_FAR_DAYS and not quote_names_date(FEEDBACK_STAMP.sub(" ", quote), new_due):
         return (f"{new_due.isoformat()} is more than {DUE_FAR_DAYS} days out and Kevin's quoted words do not name its "
                 "month or date: quote the words that say when")
@@ -8837,6 +9246,394 @@ def restore_park_problem(t, today_iso):
 HARD_DEADLINE_FIELD = "fldZKzIxgyrQ8CG8a"
 
 
+# ─── AN APPROVAL KEVIN GAVE ON ANOTHER TASK (19 Nov 2026) ────────────
+#
+# An approved card on task A routinely rules on tasks B, C, D: a carry-out plan that moves a
+# checkpoint, a queue card whose answer sets rules on thirteen other tasks, a one-field fix on a
+# third task. Every write path read approval evidence from the TARGET task only, so three critical
+# findings sat blocked for 10 to 35 days with no door at all:
+#
+#   - 20261015-agent-dispatch-915: the approved carry-out moved checkpoint 3 (recWaLzLuxyqWUmCk)
+#     from 2 Nov to 16 Nov. `due` needs Kevin's words on THAT task; it has none. Same wall on 5 Oct.
+#   - 20261021-agent-dispatch-1028: an approved card ruled on 13 other tasks. `due` refused 9 of
+#     them, `complete` refused item 6, and no command could untick a Hard Deadline at all.
+#   - 20261108-agent-dispatch-1246: one field, Due Date on the BPO Collections task, back from
+#     2026-11-06 to 2026-11-05. `due` also refuses a past date outright.
+#
+# The answer is NOT to soften either check. It is one more door, named out loud by the caller and
+# audited on the record: --approved-on <ruling task> --quote "<his words>". The ruling task passes
+# the SAME approval_evidence_problem the target would have had to pass (it went through the gate,
+# an approval was recorded, and it was recorded after the task existed) AND carries a real approved
+# verdict, his quoted words must be in his approved text on it, and those words must NAME this
+# target. Nothing here reads a bare "Approved" string: that is finding 20260922-agent-dispatch-572.
+APPROVED_ELSEWHERE_MARK = "APPROVED ELSEWHERE"
+# Twelve characters is the same floor `due` already puts on a quote: shorter is not a sentence of his.
+APPROVED_ELSEWHERE_MIN_QUOTE = 12
+# Four words in a row, as CHANGED_QUOTE_WORDS already uses for "is this sentence about that change".
+APPROVED_ELSEWHERE_DETAIL_WORDS = 4
+
+
+def approved_elsewhere_text(fields):
+    """Every place Kevin's approved words on a ruling task are kept: his live feedback, the output
+    his verdict was given on, and the durable Feedback History a resubmit cannot wipe. The same
+    three the file already reads (lesson_source_text, kevins_newest_note, note_with_verdict)."""
+    return " ".join(str(fields.get(AF[k]) or "")
+                    for k in ("approvalFeedback", "agentOutput", "feedbackHistory"))
+
+
+def quote_names_target(quote, target_id, target_fields):
+    """(True, '') when his quoted words name THIS task: its record id, or at least
+    APPROVED_ELSEWHERE_DETAIL_WORDS words in a row from its name. Else (False, why not).
+
+    This is the whole protection against one approval of his being spent on anything an agent
+    fancies. A ruling that does not say which task it rules on is not a ruling on this one."""
+    said = str(quote or "")
+    if target_id and target_id in said:
+        return True, ""
+    q = _norm_words(FEEDBACK_STAMP.sub(" ", said))
+    name = _norm_words(target_fields.get(AF["name"]) or "")
+    words = name.split()
+    n = APPROVED_ELSEWHERE_DETAIL_WORDS
+    if words and (" ".join(words) in q if len(words) < n else
+                  any(" ".join(words[i:i + n]) in q for i in range(len(words) - n + 1))):
+        return True, ""
+    return False, (f"Kevin's quoted words do not name this task: they must contain its record id "
+                   f"({target_id}) or at least {n} words in a row from its name "
+                   f"({name[:70] or 'untitled'})")
+
+
+def quote_names_exact_date(quote, day):
+    """True when his words name this exact DAY, not merely its month. A past due date moves only to
+    a date he actually said, so quote_names_date (which a month satisfies) is not enough here."""
+    q = " ".join(str(quote or "").split())
+    if day.isoformat() in q:
+        return True
+    for a, b in re.findall(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b", q):
+        if (int(a), int(b)) == (day.day, day.month):
+            return True
+    for word in sorted((k for k, v in _MONTH_NUM.items() if v == day.month), key=len, reverse=True):
+        w, d = re.escape(word), day.day
+        if re.search(r"\b%d(?:st|nd|rd|th)?\s+(?:of\s+)?%s\b" % (d, w), q, re.I) \
+                or re.search(r"\b%s\s+%d(?:st|nd|rd|th)?\b" % (w, d), q, re.I):
+            return True
+    return False
+
+
+def approved_elsewhere_problem(ruling_id, quote, target_id, target_fields):
+    """'' when `ruling_id` carries a real approval of Kevin's whose quoted words name this target,
+    else why it does not. Reads the ruling task LIVE: a caller's claim about it counts for nothing."""
+    ruling_id = str(ruling_id or "").strip()
+    if not ruling_id:
+        return "no ruling task was named (--approved-on)"
+    if ruling_id == target_id:
+        return ("--approved-on names this same task; an approval on the task itself goes through the "
+                "plain route, which reads it")
+    q = _norm_words(FEEDBACK_STAMP.sub(" ", quote or ""))
+    if len(q) < APPROVED_ELSEWHERE_MIN_QUOTE:
+        return (f"--quote needs Kevin's own words from the ruling card, verbatim (at least "
+                f"{APPROVED_ELSEWHERE_MIN_QUOTE} characters)")
+    try:
+        rec = get_task(ruling_id)
+    except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
+        return f"the ruling task {ruling_id} could not be read ({str(exc)[:160]})"
+    rf = rec.get("fields") or {}
+    outcome = sel(rf.get(AF["approvalOutcome"]))
+    if outcome not in APPROVED:
+        return (f"{ruling_id} carries no approval of Kevin's: its Approval Outcome is "
+                f"'{outcome or 'empty'}'")
+    evidence = approval_evidence_problem(rf, rec.get("createdTime") or "")
+    if evidence:
+        return f"{ruling_id} does not carry the marks of a real approval: {evidence}"
+    if q not in _norm_words(approved_elsewhere_text(rf)):
+        return (f"--quote is not in Kevin's approved words on {ruling_id} (its Approval Feedback, "
+                "Agent Output or Feedback History), word for word")
+    named, why = quote_names_target(quote, target_id, target_fields)
+    if not named:
+        return f"{why} — so {ruling_id} does not rule on it"
+    return ""
+
+
+def approved_elsewhere_note(stamp, target_id, ruling_id, quoted, what):
+    """The dated audit line the target task carries: which ruling task approved this, and his words.
+    One line, so a quote with line breaks in it can never forge a stamped line of its own."""
+    return (f"[{stamp} — agent-dispatch] {APPROVED_ELSEWHERE_MARK}: {what} on {target_id} on Kevin's "
+            f"approval recorded on {ruling_id}, not on this task. His words: "
+            f"\"{' '.join(str(quoted).split())}\"")
+
+
+# ─── TWO RECORDS KEVIN APPROVED CHANGING, OUTSIDE THE TASKS TABLE (19 Nov 2026) ──────
+#
+# Findings 20261011-agent-dispatch-832 and 20261015-agent-dispatch-917, both critical, both blocked
+# for 34 and 38 days. They are the same shape as the APPROVED ELSEWHERE door above: Kevin approved a
+# change to a record that is not a task, no agent door could make it, and the carry-out rules forbid
+# a hand-rolled Airtable write. So the work simply sat there.
+#
+#   - 832 (task recPoUouP5OgTtA3G): delete the 60 repeat RECORDING BRIEF rows in tblEPzZdwBZeSXFRB,
+#     keeping the oldest per title (70 rows, 10 distinct titles, newest created 5 Oct). There was no
+#     gated delete command in this file at all.
+#   - 917 (task rec8nPucxweLqCF0e): on one tenant, field Notes, delete line 1 and keep lines 2 and 3
+#     word for word. tenancy-record.py writes tenancies only, and the one tenant-note door
+#     (roy-assistant.py tenant-note) appends and never edits.
+#
+# Two narrow doors, on the SAME evidence bar as --approved-on: the approval is read LIVE off the task
+# named by --task (the gate, an Approved At after the task existed, an approved verdict — never a
+# bare "Approved" string, finding 20260922-agent-dispatch-572), --quote must be his words on it word
+# for word, and those words must NAME the thing being changed. On top of that each door carries an
+# allowlist IN THIS FILE of what it may ever touch, because a delete cannot be undone and an
+# allowlist the caller supplies is not an allowlist.
+RECORD_WRITE_MARK = "RECORD WRITE"
+RECORD_ID_RE = re.compile(r"rec[A-Za-z0-9]{14}")
+# Airtable deletes at most 10 records a request. The cap is 10 so one run is exactly one request: a
+# bigger job is several audited runs, never a loop that can stop half way and still print a success.
+DELETE_MAX_IDS = 10
+
+# The ONLY tables a robot may ever delete a row from, and why. `phrase` is wording of Kevin's own
+# that his approved words must carry when they do not name the table id, so one approval of a
+# tidy-up can never be spent on another table's rows.
+DELETE_ALLOWED = {
+    # Finding 20261011-agent-dispatch-832: the od topics lane wrote the same RECORDING BRIEF row back
+    # every run — 70 rows across 10 titles — and Kevin approved keeping the oldest per title. That
+    # lane is paused until January, so these rows are inert content briefs: no money, no tenancy and
+    # no compliance record hangs off them, and nothing computes from them. That is why this one table
+    # is here and nothing else is. Adding a table here is a decision for Kevin, not for a session.
+    "tblEPzZdwBZeSXFRB": {"what": "RECORDING BRIEF rows (the paused od topics lane)",
+                          "phrase": "recording brief"},
+}
+
+# The ONLY (table, field name) pairs `record-field` may ever read-modify-write, and why. The value is
+# the FIELD ID, and both the read and the write use that id — one key style on both sides, because a
+# name-keyed read against an id-keyed write is exactly how three Descriptions were wiped (28 Sep
+# 2026). The name in the key is the label the caller types; it never reaches Airtable.
+RECORD_FIELD_ALLOWED = {
+    # Finding 20261015-agent-dispatch-917: Kevin approved removing one line from one tenant's Notes.
+    # Tenants.Notes is free text an agent already appends to (roy-assistant.py tenant-note), it holds
+    # no money, status or occupancy, and nothing computes off it. Every other field on a tenant drives
+    # rent, tenancy or compliance, so none of them is here.
+    (TENANTS_TABLE, "Notes"): TENANT_NOTES_FIELD,
+}
+
+
+def record_write_approval_problem(task_id, fields, created_time, quote, must_name):
+    """'' when the task named by --task carries a real approval of Kevin's whose quoted words name
+    the record being changed, else why it does not.
+
+    The same bar as approved_elsewhere_problem, read off THIS task instead of a ruling one: an
+    approved verdict, the marks of a real approval (approval_evidence_problem), his words word for
+    word in his approved text, and those words naming the thing. `must_name` is a list of
+    (what, tokens): his words must carry at least one token from EVERY group, so an approval of one
+    tidy-up is never a blank cheque over a different table, record or field."""
+    q = _norm_words(FEEDBACK_STAMP.sub(" ", quote or ""))
+    if len(q) < APPROVED_ELSEWHERE_MIN_QUOTE:
+        return (f"--quote needs Kevin's own words from the approved card, verbatim (at least "
+                f"{APPROVED_ELSEWHERE_MIN_QUOTE} characters)")
+    outcome = sel(fields.get(AF["approvalOutcome"]))
+    if outcome not in APPROVED:
+        return (f"{task_id} carries no approval of Kevin's: its Approval Outcome is "
+                f"'{outcome or 'empty'}'")
+    evidence = approval_evidence_problem(fields, created_time or "")
+    if evidence:
+        return f"{task_id} does not carry the marks of a real approval: {evidence}"
+    if q not in _norm_words(approved_elsewhere_text(fields)):
+        return (f"--quote is not in Kevin's approved words on {task_id} (its Approval Feedback, "
+                "Agent Output or Feedback History), word for word")
+    for what, tokens in must_name:
+        if not any(_norm_words(tok) in q for tok in tokens if tok):
+            return (f"Kevin's approved words do not name {what}: they must contain "
+                    + " or ".join(repr(t) for t in tokens if t))
+    return ""
+
+
+def record_write_note(stamp, task_id, quoted, what):
+    """The dated audit line the approving task carries, in the shape approved_elsewhere_note uses:
+    what was changed outside the Tasks table, and his words that approved it. One line, so a quote
+    with line breaks in it can never forge a stamped line of its own.
+
+    `what` names ids, fields and counts and NEVER the text that changed: these records hold personal
+    identifiers and this repo is public."""
+    return (f"[{stamp} — agent-dispatch] {RECORD_WRITE_MARK}: {what}, on Kevin's approval recorded "
+            f"on {task_id}. His words: \"{' '.join(str(quoted).split())}\"")
+
+
+def records_in_table(table, record_ids, fields=None):
+    """The named records as THIS TABLE holds them, keyed by record id, fields keyed by field id.
+
+    A GET by record id ignores the table in the URL (CLAUDE.md), so membership is proved by LISTING
+    the table filtered to those ids: an id this table does not hold simply does not come back."""
+    found, ids = {}, [str(r).strip() for r in record_ids if str(r).strip()]
+    for i in range(0, len(ids), 50):
+        formula = "OR(" + ",".join(f"RECORD_ID()='{r}'" for r in ids[i:i + 50]) + ")"
+        for rec in query_records(table, formula, fields):
+            found[rec.get("id")] = rec
+    return found
+
+
+def read_value_file(path, flag):
+    """A whole file as the text to compare or write. Exactly one trailing newline comes off, because
+    a heredoc and every editor adds one that the Airtable field does not carry. Nothing else is
+    normalised: the comparisons in cmd_record_field are bytes."""
+    if not os.path.isfile(str(path or "")):
+        sys.exit(f"ERROR: {flag} names no file: {path}")
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    return text[:-1] if text.endswith("\n") else text
+
+
+def lines_removed(before, after):
+    """(line numbers of `before` that `after` drops, '') when `after` is `before` with whole lines
+    removed and every kept line byte for byte in its order, else ([], why not).
+
+    This door only REMOVES lines. An added or reworded line is a different job and goes through the
+    door that owns the field (for a tenant that is roy-assistant.py tenant-note, which appends)."""
+    b, a = before.split("\n"), after.split("\n")
+    kept, j = set(), 0
+    for i, line in enumerate(b):
+        if j < len(a) and a[j] == line:
+            kept.add(i)
+            j += 1
+    if j != len(a):
+        return [], ("--after is not --expect-before with whole lines removed: line "
+                    f"{j + 1} of --after is not the next matching line of --expect-before, word for word")
+    return [i + 1 for i in range(len(b)) if i not in kept], ""
+
+
+def cmd_delete_rows(args):
+    """Delete rows Kevin approved deleting, from a table on DELETE_ALLOWED (finding 832).
+
+    A delete cannot be undone, so every guard here is a refusal: an allowlisted table, his approval
+    read live off --task, his words naming the table or its rows, every id read back off THAT table
+    first, a capped single request, and an exact count. One id missing or living in another table
+    refuses the whole batch: a partial delete that prints a success is the failure this exists for."""
+    table = str(args.table or "").strip()
+    allowed = DELETE_ALLOWED.get(table)
+    if not allowed:
+        sys.exit(f"ERROR: refusing to delete from {table!r}: it is not a table a robot may ever delete "
+                 f"from. The allowlist in agent-dispatch.py holds: "
+                 f"{', '.join(sorted(DELETE_ALLOWED)) or 'nothing'}. A delete cannot be undone, so that "
+                 "list lives in the code and is never a flag.")
+    ids = [p.strip() for p in str(args.ids or "").split(",") if p.strip()]
+    if not ids:
+        sys.exit("ERROR: --ids needs at least one record id")
+    if len(set(ids)) != len(ids):
+        sys.exit("ERROR: --ids names the same record twice; the count is reported, so the list is exact")
+    bad = [r for r in ids if not RECORD_ID_RE.fullmatch(r)]
+    if bad:
+        sys.exit(f"ERROR: not Airtable record ids: {', '.join(bad)}")
+    if len(ids) > DELETE_MAX_IDS:
+        sys.exit(f"ERROR: {len(ids)} ids — Airtable deletes {DELETE_MAX_IDS} a request, so this door takes "
+                 f"at most {DELETE_MAX_IDS} at a time and a bigger job is several audited runs.")
+    rec = get_task(args.task)
+    tf = rec.get("fields") or {}
+    problem = record_write_approval_problem(
+        args.task, tf, rec.get("createdTime") or "", args.quote,
+        [(f"the table being deleted from ({table}, {allowed['what']})", (table, allowed["phrase"]))])
+    if problem:
+        print(json.dumps({"refused": args.task, "why": problem}))
+        return 2
+    # READ BACK FIRST, off this table.
+    live = records_in_table(table, ids)
+    missing = [r for r in ids if r not in live]
+    if missing:
+        print(json.dumps({"refused": args.task, "why": (
+            f"{len(missing)} of the {len(ids)} ids are not in {table} — missing, or in another table: "
+            f"{', '.join(missing)}. Nothing was deleted.")}))
+        return 2
+    body = _request("DELETE", f"/{table}?" + urllib.parse.urlencode([("records[]", r) for r in ids]))
+    # A reply with no `records` key is an error, not an empty population (finding 20261104-phase-2-1187).
+    if not isinstance(body.get("records"), list):
+        sys.exit(f"ERROR: Airtable's reply to the delete of {len(ids)} rows in {table} carries no records "
+                 f"list, so nothing is proved: {str(body)[:200]}")
+    deleted = sorted(r.get("id") for r in body["records"] if r.get("deleted"))
+    if deleted != sorted(ids):
+        sys.exit(f"ERROR: asked Airtable to delete {len(ids)} rows from {table} and it reports "
+                 f"{len(deleted)} deleted ({', '.join(deleted) or 'none'}). Check {table} by hand before "
+                 "running this again.")
+    still = records_in_table(table, ids)
+    if still:
+        sys.exit(f"ERROR: {len(still)} of the {len(ids)} rows still read back from {table} after the delete "
+                 f"({', '.join(sorted(still))}). Check {table} by hand before running this again.")
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = record_write_note(stamp, args.task, args.quote,
+                             f"deleted {len(ids)} rows from {table} ({', '.join(ids)})")
+    patch_task(args.task, {AF["notes"]: cap_notes(
+        (str(tf.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task)})
+    print(json.dumps({"deleted": len(ids), "table": table, "ids": ids, "task": args.task}))
+    return 0
+
+
+def cmd_record_field(args):
+    """Rewrite ONE allowlisted field on ONE record to the value Kevin approved (finding 917).
+
+    A read-modify-write, so the live value is proved before anything is written: it must match
+    --expect-before BYTE FOR BYTE, and a blank read is a STOP, never a starting point (28 Sep 2026,
+    three Descriptions wiped by writing over a value nobody had proved). Read and write both use the
+    field ID the allowlist holds, so the two sides can never drift into different key styles."""
+    table, label = str(args.table or "").strip(), str(args.field or "").strip()
+    field_id = RECORD_FIELD_ALLOWED.get((table, label))
+    if not field_id:
+        pairs = ", ".join(f"{t}.{f}" for t, f in sorted(RECORD_FIELD_ALLOWED)) or "nothing"
+        sys.exit(f"ERROR: refusing to write {label!r} on {table!r}: it is not a field a robot may edit. "
+                 f"The allowlist in agent-dispatch.py holds: {pairs}. Every other field drives rent, "
+                 "tenancy, money or compliance, so it is changed by the door that owns it.")
+    rid = str(args.record or "").strip()
+    if not RECORD_ID_RE.fullmatch(rid):
+        sys.exit(f"ERROR: not an Airtable record id: {rid!r}")
+    before = read_value_file(args.expect_before, "--expect-before")
+    after = read_value_file(args.after, "--after")
+    if not after.strip():
+        sys.exit(f"ERROR: --after is empty: this door edits {label} on {rid}, it never clears it.")
+    if after == before:
+        sys.exit(f"ERROR: --after is --expect-before unchanged, so there is nothing to write to {rid}.")
+    if redact_secrets(after) != after:
+        sys.exit("ERROR: --after carries something secret-shaped; a credential never goes in a record.")
+    removed, why = lines_removed(before, after)
+    if why:
+        sys.exit(f"ERROR: {why}.")
+    rec = get_task(args.task)
+    tf = rec.get("fields") or {}
+    problem = record_write_approval_problem(
+        args.task, tf, rec.get("createdTime") or "", args.quote,
+        [(f"the record being changed ({rid})", (rid, table)),
+         (f"the field being changed ({label})", (label,))])
+    if problem:
+        print(json.dumps({"refused": args.task, "why": problem}))
+        return 2
+    live_rec = records_in_table(table, [rid], [field_id]).get(rid)
+    if live_rec is None:
+        print(json.dumps({"refused": args.task, "why": (
+            f"{rid} is not in {table} — missing, or in another table. Nothing was written.")}))
+        return 2
+    live = str((live_rec.get("fields") or {}).get(field_id) or "")
+    if not live.strip():
+        print(json.dumps({"refused": args.task, "why": (
+            f"{label} on {rid} reads blank. A blank read is a STOP, never a starting point "
+            "(28 Sep 2026): nothing was written.")}))
+        return 2
+    if live != before:
+        print(json.dumps({"refused": args.task, "why": (
+            f"{label} on {rid} does not match --expect-before byte for byte ({len(live)} characters "
+            f"and {len(live.splitlines())} lines live, {len(before)} and {len(before.splitlines())} "
+            "expected), so the value this edit was approved on is not the value there now. Nothing "
+            "was written.")}))
+        return 2
+    _request("PATCH", f"/{table}/{rid}", {"fields": {field_id: after}})
+    back = records_in_table(table, [rid], [field_id]).get(rid) or {}
+    wrote = str((back.get("fields") or {}).get(field_id) or "")
+    if wrote != after:
+        sys.exit(f"ERROR: {label} on {rid} reads {len(wrote)} characters after writing {len(after)}; "
+                 f"check {rid} in {table} by hand.")
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = record_write_note(stamp, args.task, args.quote, (
+        f"{label} on {rid} in {table} rewritten: {len(before.splitlines())} lines before, "
+        f"{len(after.splitlines())} after, line{'s' if len(removed) != 1 else ''} "
+        f"{', '.join(str(n) for n in removed) or 'none'} removed"))
+    patch_task(args.task, {AF["notes"]: cap_notes(
+        (str(tf.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task)})
+    print(json.dumps({"wrote": rid, "table": table, "field": label, "removedLines": removed,
+                      "linesBefore": len(before.splitlines()), "linesAfter": len(after.splitlines()),
+                      "task": args.task}))
+    return 0
+
+
 def cmd_restore_park(args):
     """Put back a park Kevin gave that a fold or a stray write undid (restore_park_problem)."""
     rec = get_task(args.task)
@@ -8853,6 +9650,40 @@ def cmd_restore_park(args):
     print(json.dumps({"parkRestored": args.task, "until": until, "was": t["status"]}))
 
 
+# ─── THE STAMPED LETTER DEADLINE FOLLOWS AN APPROVED MOVE (finding 20261202-agent-dispatch-1529) ───
+# The post robot stamps `DEADLINE FROM THE LETTER: <date>` into a task's Description, and the daily
+# invariant (check-data-invariants.py, stamped-letter-deadline-is-the-due-date) holds the Due Date to
+# it. When Kevin approves moving that Due Date on another card, the stamp kept the old date and the
+# invariant stayed red with no sanctioned write to clear it. `due --approved-on` now rewrites that ONE
+# line in the same write as the date: only when exactly one such line exists at a line start and the
+# phrase appears nowhere else, only on the --approved-on route, never off a blank read (28 Sep 2026),
+# and the Description must not have moved between the read and the write.
+LETTER_DEADLINE_PHRASE = "DEADLINE FROM THE LETTER:"
+# The date, then whatever words followed it on the line (kept), then a Windows line end (kept).
+LETTER_DEADLINE_LINE_RE = re.compile(r"^DEADLINE FROM THE LETTER: (\d{4}-\d{2}-\d{2})\b([^\n\r]*)(\r?)$", re.M)
+
+
+def letter_deadline_rewrite(description, new_iso, ruling_id):
+    """(new Description or None, what happened). None means: write nothing to the Description."""
+    text = str(description or "")
+    if not text.strip():
+        return None, "not touched: the Description reads blank, and a blank read is a STOP"
+    count = text.count(LETTER_DEADLINE_PHRASE)
+    if count == 0:
+        return None, "no letter-deadline line in the Description"
+    lines = list(LETTER_DEADLINE_LINE_RE.finditer(text))
+    if count != 1 or len(lines) != 1:
+        return None, (f"not touched: the letter-deadline phrase appears {count} times "
+                      f"({len(lines)} at a line start with a date), so which line rules is not certain")
+    m = lines[0]
+    old = m.group(1)
+    if old == new_iso:
+        return None, f"the letter-deadline line already reads {new_iso}"
+    new_line = (f"{LETTER_DEADLINE_PHRASE} {new_iso}{m.group(2)} (moved from {old} on Kevin's approval recorded "
+                f"on {ruling_id}){m.group(3)}")
+    return text[:m.start()] + new_line + text[m.end():], f"letter-deadline line {old} -> {new_iso}"
+
+
 def cmd_due(args):
     try:
         new_due = datetime.strptime(args.date, "%Y-%m-%d").date()
@@ -8864,25 +9695,342 @@ def cmd_due(args):
     t = get_task(args.task)
     fields = t.get("fields", {}) or {}
     today = datetime.now(LONDON).date()
-    problem = due_move_problem(fields, new_due, today, args.quote)
+    # His approval recorded on ANOTHER task, named out loud (findings 915, 1028 and 1246). Checked
+    # before the move itself, so a bad ruling task never reaches the write.
+    elsewhere = str(getattr(args, "approved_on", "") or "").strip()
+    if elsewhere:
+        blocked = approved_elsewhere_problem(elsewhere, args.quote, args.task, fields)
+        if blocked:
+            print(json.dumps({"refused": args.task, "why": blocked}))
+            return 2
+    problem = due_move_problem(fields, new_due, today, args.quote, elsewhere=elsewhere)
+    if not problem and elsewhere and new_due < today:
+        # A PAST date on another card's approval (attack on PR 1070): the quote must name the exact day
+        # (due_move_problem) AND the card's own approved words must carry this task's record id, so a
+        # task named only by words in its title is never moved backwards.
+        try:
+            ruling_text = approved_elsewhere_text(get_task(elsewhere).get("fields") or {})
+        except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
+            ruling_text = ""
+            problem = f"{elsewhere} could not be re-read ({str(exc)[:120]})"
+        if not problem and args.task not in ruling_text:
+            problem = (f"{new_due.isoformat()} is in the past, and the card approved on {elsewhere} does not name "
+                       f"this task's record id ({args.task}): a past due date moves only on a card that names "
+                       "the task by its id and the exact day")
     if problem:
         print(json.dumps({"refused": args.task, "why": problem}))
         return 2
     old = fields.get(AF["dueDate"]) or "blank"
     status = "Upcoming" if new_due > today else "Today"
+    # A CARD WAITING ON KEVIN KEEPS ITS PLACE IN HIS QUEUE (round 2 of finding
+    # 20261021-agent-dispatch-1028). His approved card ruled on thirteen tasks, and `due` refused
+    # every one of them that was itself sitting at Approval, so the wall came down only half way.
+    # Those tasks may now take the date he gave them, but the STATUS is left exactly as it is:
+    # Status is what puts a card in his queue, and writing Upcoming or Today over Approval would
+    # take a card he has not answered out of the only place he answers it. His ruling was about the
+    # DATE, never about the card, and nothing moves unless he pressed.
+    at_approval = sel(fields.get(AF["status"])) == "Approval"
     stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
     quoted = " ".join(str(args.quote).split())
+    said = f"Kevin on {elsewhere}" if elsewhere else "Kevin"
     note = (f"[{stamp} — agent-dispatch] {DUE_MOVED_MARK} from {old} to {new_due.isoformat()}: {why} "
-            f"(Kevin: \"{quoted}\")")
-    patch_task(args.task, {
+            f"({said}: \"{quoted}\")"
+            + (" The card stays at Approval in his queue: only the date moved." if at_approval else ""))
+    # The audit line goes FIRST, so the DUE MOVED line stays the last note (the surfaces that read
+    # "the last note" keep reading the move) and the mark is on its own greppable line.
+    added = note if not elsewhere else (
+        approved_elsewhere_note(stamp, args.task, elsewhere, quoted,
+                                f"due date moved to {new_due.isoformat()}") + "\n\n" + note)
+    write = {
         AF["dueDate"]: new_due.isoformat(),
-        AF["status"]: status,
-        AF["notes"]: cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task),
-    })
+        AF["notes"]: cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + added).strip(), task_id=args.task),
+    }
+    if not at_approval:
+        write[AF["status"]] = status
+    # THE STAMPED LETTER LINE (finding 1529): --approved-on only, and only when Kevin's QUOTED words (already
+    # proved to be on the approved card and to name this task) themselves speak of the letter-deadline line
+    # AND name the new date exactly. The phrase anywhere else on the card may be about another task (attack
+    # on PR 1070). Read and written by field id, like everything else here.
+    letter_desc, letter_said = None, ""
+    if elsewhere:
+        said_q = FEEDBACK_STAMP.sub(" ", str(args.quote or ""))
+        if LETTER_DEADLINE_PHRASE.lower() in " ".join(said_q.split()).lower() \
+                and quote_names_exact_date(said_q, new_due):
+            letter_desc, letter_said = letter_deadline_rewrite(fields.get(AF["description"]),
+                                                               new_due.isoformat(), elsewhere)
+        elif LETTER_DEADLINE_PHRASE in str(fields.get(AF["description"]) or ""):
+            letter_said = ("not touched: Kevin's quoted words do not name the letter-deadline line and the new "
+                           "date together")
+        if letter_desc is not None and at_approval:
+            # A card waiting in his queue is never changed under him: he would approve words he did not read.
+            print(json.dumps({"refused": args.task, "why": (
+                "it is waiting at Approval in Kevin's queue, and moving the letter-deadline line would change "
+                "the Description of a card he has not answered. Nothing was written.")}))
+            return 2
+        if letter_desc is not None:
+            # The Description must be exactly what was read: a write computed off an older read would
+            # put back whatever someone added in between.
+            now_desc = (get_task(args.task).get("fields") or {}).get(AF["description"])
+            if str(now_desc or "") != str(fields.get(AF["description"]) or ""):
+                print(json.dumps({"refused": args.task, "why": (
+                    "its Description changed between the read and the write, so the letter-deadline line "
+                    "is not rewritten off a stale copy. Nothing was written; run it again.")}))
+                return 2
+            write[AF["description"]] = letter_desc
+            # Before the DUE MOVED line, which stays the last note (see `added` above).
+            letter_note = (f"[{stamp} — agent-dispatch] LETTER LINE MOVED: {letter_said} in the Description, "
+                           f"with the due date, on Kevin's approval recorded on {elsewhere}.")
+            write[AF["notes"]] = cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + added.replace(
+                note, letter_note + "\n\n" + note)).strip(), task_id=args.task)
+    patch_task(args.task, write)
     check = get_task(args.task).get("fields", {}) or {}
     if str(check.get(AF["dueDate"]) or "") != new_due.isoformat():
         sys.exit(f"ERROR: {args.task} reads due {check.get(AF['dueDate'])!r} after writing {new_due.isoformat()}")
-    print(json.dumps({"due": args.task, "from": old, "to": new_due.isoformat(), "status": status}))
+    if letter_desc is not None and str(check.get(AF["description"]) or "") != letter_desc:
+        sys.exit(f"ERROR: {args.task}'s Description does not read back as written after the letter-deadline "
+                 "line was moved; check it by hand.")
+    print(json.dumps({"due": args.task, "from": old, "to": new_due.isoformat(),
+                      "status": "Approval" if at_approval else status,
+                      **({"leftAtApproval": True} if at_approval else {}),
+                      **({"approvedOn": elsewhere} if elsewhere else {}),
+                      **({"letterLine": letter_said, "letterLineMoved": letter_desc is not None}
+                         if letter_said else {})}))
+    return 0
+
+
+# ─── A PACK OF DOCUMENTS AS RECEIVED (finding 20261202-agent-dispatch-1545) ───
+# An approved reply needed ONE PDF joining several documents exactly as they arrived, and one of them carries a
+# placeholder in its sender's own words, so no hand-made pack could pass the submit gate. This is the only maker
+# of a pack: it copies the pages of PDFs that are as received, unchanged and in order, into
+# <inbound>/_packs/<task id>/<name>.pdf, with a sidecar of sha256 sums that agent_email_format.as_received checks.
+PACK_NAME_RE = re.compile(r"[A-Za-z0-9 _-]+\.pdf")      # used with fullmatch: no trailing newline
+TASK_ID_RE = re.compile(r"rec[A-Za-z0-9]{14}")
+
+
+def _is_signature_field(field, depth=0):
+    """True when a PDF form field is a signature field (its own /FT, or every kid's, is /Sig)."""
+    try:
+        obj = field.get_object()
+        if obj.get("/FT") == "/Sig":
+            return True
+        kids = obj.get("/Kids")
+        kids = kids.get_object() if kids is not None and hasattr(kids, "get_object") else kids
+        return bool(kids) and depth < 8 and all(_is_signature_field(k, depth + 1) for k in kids)
+    except Exception:  # unreadable: not proved a signature, so the general refusal applies
+        return False         # used with fullmatch
+
+
+def _write_replacing(path, data):
+    """Write through a temp file in the same folder and os.replace it over `path`."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".merge-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def cmd_merge_received(args):
+    import io as _io
+    import agent_email_format as aef
+    task = str(args.task or "").strip()
+    if not TASK_ID_RE.fullmatch(task):
+        sys.exit(f"ERROR: --task must be a task record id (rec + 14 letters or digits), not {task!r}")
+    name = str(args.out or "")
+    if not PACK_NAME_RE.fullmatch(name):
+        sys.exit(f"ERROR: --out must be a file name of letters, digits, dashes, underscores and spaces ending .pdf, "
+                 f"with no folder, not {name!r}")
+    root = aef.inbound_root()
+    packs = os.path.join(root, aef.PACKS_FOLDER)
+    sources, seen = [], set()
+    for given in args.sources:
+        real = os.path.realpath(os.path.expanduser(given))
+        base = os.path.basename(real)
+        if not real.lower().endswith(".pdf"):
+            sys.exit(f"ERROR: {os.path.basename(given)} is not a PDF. Only PDFs as received go into a pack: convert "
+                     "nothing by hand, and raise it (a note on the task) so a way for this kind of file is built.")
+        if not aef._path_under(real, root):
+            sys.exit(f"ERROR: {given} is not under {aef.INBOUND_ATTACHMENTS} once its links and '..' are followed "
+                     f"(it is {real}), so it is not as received.")
+        if aef._path_under(real, packs):
+            sys.exit(f"ERROR: {base} is under the packs folder: a pack is never a source. Name the documents it was "
+                     "built from.")
+        if real in seen:
+            sys.exit(f"ERROR: {base} is named twice; each document goes into the pack once.")
+        if not os.path.isfile(real) or not aef.as_received(real):
+            sys.exit(f"ERROR: {given} is not a file as received.")
+        seen.add(real)
+        sources.append(real)
+    import pypdf
+    writer = pypdf.PdfWriter()
+    meta_sources = []
+    for real in sources:
+        with open(real, "rb") as fh:
+            blob = fh.read()
+        try:
+            reader = pypdf.PdfReader(_io.BytesIO(blob))
+            pages = list(reader.pages)
+            form = reader.trailer["/Root"].get_object().get("/AcroForm")
+            fields = (form.get_object().get("/Fields") if form is not None else None) or []
+            fields = fields.get_object() if hasattr(fields, "get_object") else fields
+        except Exception as exc:  # a PDF nobody can read never goes into a pack
+            sys.exit(f"ERROR: {os.path.basename(real)} could not be read as a PDF ({type(exc).__name__}).")
+        if len(fields) and all(_is_signature_field(f) for f in fields):
+            sys.exit(f"ERROR: {os.path.basename(real)} is signed. A merged pack would keep the visible mark, but the "
+                     "digital signature would stop verifying, so it is not sent inside a pack. Send it as the "
+                     "email's own ATTACH (one email, one file), or raise it. Nothing was written.")
+        if len(fields):
+            # A pack drops the document's form settings, so a filled field can print blank (round 2 of the attack).
+            sys.exit(f"ERROR: {os.path.basename(real)} has fillable form fields that a merged pack would not carry, "
+                     "so what it shows could change. Attach it as its own file, or raise it. Nothing was written.")
+        for page in pages:
+            writer.add_page(page)
+        meta_sources.append({"path": real, "sha256": hashlib.sha256(blob).hexdigest(), "pages": len(pages)})
+    out = _io.BytesIO()
+    writer.write(out)
+    data = out.getvalue()
+    folder = os.path.join(packs, task)
+    if os.path.islink(packs) or os.path.islink(folder):
+        sys.exit(f"ERROR: {folder} is reached through a link; the pack is written only inside the packs folder.")
+    os.makedirs(folder, exist_ok=True)
+    if os.path.realpath(folder) != folder:
+        sys.exit(f"ERROR: {folder} is reached through a link; the pack is written only inside the packs folder.")
+    dest = os.path.join(folder, name)
+    sidecar = dest + aef.PACK_SIDECAR_SUFFIX
+    for target in (dest, sidecar):
+        if os.path.lexists(target):
+            # A card waiting on Kevin, or approved, may name this pack: it never changes under him.
+            sys.exit(f"ERROR: {target} already exists, and a card may already name it. Choose a new name with "
+                     "--out; nothing was written.")
+    meta = {"task": task, "pack": dest, "sha256": hashlib.sha256(data).hexdigest(),
+            "pages": sum(s["pages"] for s in meta_sources), "sources": meta_sources,
+            "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _write_replacing(dest, data)
+    _write_replacing(sidecar, (json.dumps(meta, indent=1) + "\n").encode())
+    bad = aef.pack_problem(dest)
+    if bad:
+        sys.exit(f"ERROR: the pack was written but does not read back as a pack ({bad}).")
+    print(json.dumps({"pack": dest, "attachLine": f"ATTACH: {dest}", "sources": len(sources), "pages": meta["pages"]}))
+    return 0
+
+
+def cmd_hard_deadline_off(args):
+    """Untick a Hard Deadline on Kevin's approval recorded on another task.
+
+    Finding 20261021-agent-dispatch-1028: his approved card ruled that one of the thirteen tasks no
+    longer carried a hard deadline, and NO command could untick it. This is the only route: there is
+    deliberately no plain one, because a Hard Deadline is a promise to someone outside and an agent
+    does not get to drop its own. Same evidence bar as the due route."""
+    why = " ".join(str(args.why or "").split())
+    if len(why) < 10:
+        sys.exit("ERROR: --why needs Kevin's words or the reason, in a sentence")
+    rec = get_task(args.task)
+    fields = rec.get("fields") or {}
+    elsewhere = str(getattr(args, "approved_on", "") or "").strip()
+    if not elsewhere:
+        sys.exit(f"ERROR: refusing to untick the Hard Deadline on {args.task}: there is no route that unticks it "
+                 "on this task's own say-so. Name the ruling task his approval sits on (--approved-on) and "
+                 "quote his words (--quote).")
+    blocked = approved_elsewhere_problem(elsewhere, args.quote, args.task, fields)
+    if blocked:
+        print(json.dumps({"refused": args.task, "why": blocked}))
+        return 2
+    status = sel(fields.get(AF["status"]))
+    if status in ("Completed", "Cancelled"):
+        print(json.dumps({"refused": args.task, "why": f"the task is {status}"}))
+        return 2
+    if not fields.get(HARD_DEADLINE_FIELD):
+        print(json.dumps({"refused": args.task, "why": "its Hard Deadline is not ticked"}))
+        return 2
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = approved_elsewhere_note(stamp, args.task, elsewhere, args.quote,
+                                   f"Hard Deadline unticked ({why})")
+    patch_task(args.task, {
+        HARD_DEADLINE_FIELD: False,
+        AF["notes"]: cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task),
+    })
+    check = get_task(args.task).get("fields", {}) or {}
+    if check.get(HARD_DEADLINE_FIELD):
+        sys.exit(f"ERROR: {args.task} still reads a Hard Deadline after unticking it")
+    print(json.dumps({"hardDeadlineOff": args.task, "approvedOn": elsewhere}))
+    return 0
+
+
+# ─── A COMPLETION DATE ON AN OPEN TASK (finding 20261201-agent-dispatch-1519) ───
+# A task closed in error and reopened by hand kept its Completion Date, so it counted as November's
+# throughput for work not done, and the daily check flagged it. Kevin approved clearing it and no door
+# could: record-field holds only Tenants.Notes and a hand-rolled PATCH is forbidden. This door does one
+# thing: blank the Tasks Completion Date on a task that is NOT Completed, under an approved card that
+# names the task (the same --approved-on bar as `due` and `hard-deadline-off`) and whose quoted words
+# name the field. It never writes a date, never touches Status, and re-reads before and after the write.
+COMPLETION_FIELD_WORDS = "completion date"
+# The only statuses a cleared Completion Date may sit under: open work. Completed keeps its date, Cancelled
+# is closed too, Approval is a card in Kevin's queue, and a blank Status cannot be judged (attack on PR 1070).
+COMPLETION_CLEAR_STATUSES = ("Today", "Upcoming", "Overdue", "In Progress")
+
+
+def cmd_clear_completion(args):
+    why = " ".join(str(args.why or "").split())
+    if len(why) < 10:
+        sys.exit("ERROR: --why needs Kevin's words or the reason, in a sentence")
+    elsewhere = str(getattr(args, "approved_on", "") or "").strip()
+    if not elsewhere:
+        sys.exit(f"ERROR: refusing to clear the Completion Date on {args.task}: only an approved card that names "
+                 "this task clears it (--approved-on <that card> --quote \"<his words naming it>\").")
+    rec = get_task(args.task)
+    fields = rec.get("fields") or {}
+    blocked = approved_elsewhere_problem(elsewhere, args.quote, args.task, fields)
+    if blocked:
+        print(json.dumps({"refused": args.task, "why": blocked}))
+        return 2
+    if COMPLETION_FIELD_WORDS not in _norm_words(FEEDBACK_STAMP.sub(" ", args.quote or "")):
+        print(json.dumps({"refused": args.task, "why": (
+            "Kevin's quoted words do not name the field: they must say 'Completion Date', so an approval "
+            "of some other change on this task is never spent on this one")}))
+        return 2
+    status = sel(fields.get(AF["status"]))
+    if status == "Completed":
+        print(json.dumps({"refused": args.task, "why": "the task is Completed: its Completion Date is right"}))
+        return 2
+    if status not in COMPLETION_CLEAR_STATUSES:
+        print(json.dumps({"refused": args.task, "why": (
+            f"its Status reads {status or 'blank'!s}, and a Completion Date is cleared only on open work "
+            f"({', '.join(COMPLETION_CLEAR_STATUSES)})")}))
+        return 2
+    was = str(fields.get(AF["completion"]) or "")
+    if not was.strip():
+        print(json.dumps({"refused": args.task, "why": "its Completion Date is already blank; nothing to clear"}))
+        return 2
+    # Re-read just before the write: a task closed in between keeps the date its close wrote.
+    now_f = (get_task(args.task).get("fields") or {})
+    if sel(now_f.get(AF["status"])) != status or str(now_f.get(AF["completion"]) or "") != was:
+        print(json.dumps({"refused": args.task, "why": (
+            "its Status or Completion Date changed between the read and the write. Nothing was written; read "
+            "it again.")}))
+        return 2
+    if not str(now_f.get(AF["notes"]) or "").strip():
+        # The note is appended to what this read returned: a blank read written back would wipe the trail.
+        print(json.dumps({"refused": args.task, "why": (
+            "its Notes read blank just before the write, and a blank read is a STOP: writing the audit line "
+            "onto it would wipe the trail. Nothing was written.")}))
+        return 2
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = approved_elsewhere_note(stamp, args.task, elsewhere, args.quote,
+                                   f"Completion Date {was} cleared on an open task ({status or 'no status'}; {why})")
+    patch_task(args.task, {
+        AF["completion"]: None,
+        AF["notes"]: cap_notes((str(now_f.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task),
+    })
+    check = get_task(args.task).get("fields", {}) or {}
+    if str(check.get(AF["completion"]) or "").strip():
+        sys.exit(f"ERROR: {args.task} still reads a Completion Date after clearing it")
+    if sel(check.get(AF["status"])) != status:
+        sys.exit(f"ERROR: {args.task} reads Status {sel(check.get(AF['status']))!r} after the clear, not {status!r}")
+    print(json.dumps({"completionCleared": args.task, "was": was, "status": status, "approvedOn": elsewhere}))
     return 0
 
 
@@ -9331,10 +10479,11 @@ def cmd_revise(args):
     if not revised:
         sys.exit("ERROR: refusing to store an empty revision")
     original = str(t["agentOutput"] or "").strip()
-    if revised == original:
+    if revised == original or fold_for_compare(revised) == fold_for_compare(original):
         # An unchanged "revision" means the edit was not applied. Letting it
         # pass would tick the box while sending the text Kevin asked to change,
-        # which is the bug this command exists to end.
+        # which is the bug this command exists to end. A change of white space or
+        # an invisible character is no change (PR 1073, attack round 3).
         sys.exit(f"ERROR: refusing to revise {args.task} — the text is "
                  "identical to what was approved, so the edit was not applied. "
                  f"Kevin asked for: {str(t['feedback'])[:200]}")
@@ -9462,6 +10611,125 @@ def signature_watch_registered(task_id):
     return False
 
 
+# ─── A SIGN TASK WHOSE DOCUMENT NEVER WENT OUT (findings 20261129-agent-dispatch-1491 and -1495) ───
+# An approved SIGN carry-out can go moot before it is sent: the other side confirmed the agreement
+# another way, or the tenant moved out and Kevin withdrew it. The signature-watch gate above then has
+# no honest door: arming a watch on an agreement that was never sent is a false record. `complete
+# --not-sent "<why>" --evidence "<what was checked>"` is that door, and it opens ONLY when nothing on
+# record says the document went: no watch row, no Adobe send row (intent, uncertain or sent: an intent
+# row means Send may have been pressed), no email send row, no robot signature row for the task, and no
+# SENT stamp written by a send script on its Notes. A ledger that cannot be read refuses, never "none".
+ADOBE_SENT_LEDGER = os.environ.get(
+    "ADOBE_SENT_LEDGER",
+    os.path.expanduser("~/knowledge-os/logs/agent-dispatch/sent-adobe.jsonl"))
+EMAIL_SENT_LEDGER = os.environ.get(
+    "EMAIL_SENT_LEDGER",
+    os.path.expanduser("~/knowledge-os/logs/agent-dispatch/sent-email.jsonl"))
+NOT_SENT_MARK = "NOT SENT, CLOSED WITHOUT A SIGNATURE REQUEST:"
+NOT_SENT_MIN = 20
+# A send script's own stamp in Notes. SENT is a send; PARTIAL (send-email: some addresses went) and
+# POSTING NOT CONFIRMED (send-letter: the letter was submitted, its posting not yet read back) are sends
+# too, as far as "it never went" goes (attack on PR 1070).
+SEND_STAMP_RE = re.compile(
+    r"^\[[^\]\n]*— (?:adobe-send|send-email|send-letter)\] (?:SENT|PARTIAL|POSTING NOT CONFIRMED)\b", re.M)
+# The fields that name the agreement on an Adobe send row (adobe-send.js `title`) and a signature-watch row
+# (signature-watch.js `agreement`). A row under ANOTHER task id, or none (an attended adobe-send run with no
+# --task), still names the document, so it is matched by name as well as by task (attack on PR 1070, A, B).
+SIGN_ROW_NAME_KEYS = ("title", "agreement", "agreementName", "name", "document")
+# Below this many characters a name cannot tell one agreement from another, so containment is not used.
+SIGN_NAME_MIN_CONTAIN = 8
+SIGN_DOCUMENT_LINE_RE = re.compile(r"^\s*DOCUMENT:\s*(.+?)\s*$", re.M)
+
+
+def sign_document_name(output):
+    """The agreement name a SIGN carry-out's DOCUMENT line gives, normalised (sign_name_key), or ''."""
+    head = str(output or "").split("---", 1)[0]
+    m = SIGN_DOCUMENT_LINE_RE.search(head)
+    return sign_name_key(m.group(1)) if m else ""
+
+
+def sign_name_key(name):
+    """A file path, a file name or an agreement title, reduced to what they share: the last path part,
+    no extension, lower case, every run of other characters one underscore."""
+    base = re.split(r"[\\/]", str(name or "").strip())[-1]
+    base = re.sub(r"\.(pdf|docx?|txt)$", "", base, flags=re.I)
+    return re.sub(r"[^a-z0-9]+", "_", base.lower()).strip("_")
+
+
+def sign_names_match(a, b):
+    """True when two normalised names are the same agreement: equal, or one holds the other and the
+    shorter is long enough to mean something."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    return len(short) >= SIGN_NAME_MIN_CONTAIN and short in long_
+
+
+def _ledger_rows_for_task(path, task_id, document=""):
+    """(rows naming this task or this document, unparsed line numbers). Raises OSError when the file
+    cannot be read: a missing ledger proves nothing about what was sent. A line that does not parse is
+    returned rather than skipped: a half-written last line is exactly what a send in progress looks like,
+    so the caller refuses on it."""
+    rows, bad = [], []
+    with open(path) as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                bad.append(n)
+                continue
+            if not isinstance(row, dict):
+                bad.append(n)
+                continue
+            if row.get("task") == task_id or (document and any(
+                    sign_names_match(document, sign_name_key(row.get(k)))
+                    for k in SIGN_ROW_NAME_KEYS if isinstance(row.get(k), str))):
+                rows.append(row)
+    return rows, bad
+
+
+def sign_sent_trace(task_id, notes, output=""):
+    """Why the record says this SIGN task's document may have gone out, as a list ([] when nothing
+    does). Every source the send doors write is read; any row for the task counts, and on the Adobe and
+    watch ledgers any row naming the same document, whatever task it carries."""
+    found = []
+    document = sign_document_name(output)
+    for what, path, by_name in (("a signature watch row", SIGNATURE_WATCH_LEDGER, True),
+                                ("an Adobe send row", ADOBE_SENT_LEDGER, True),
+                                ("an email send row", EMAIL_SENT_LEDGER, False),
+                                ("a robot signature row", SIGN_FOR_KEVIN_LEDGER, False)):
+        try:
+            rows, bad = _ledger_rows_for_task(path, task_id, document if by_name else "")
+        except OSError as exc:
+            found.append(f"the ledger {path} could not be read ({exc.__class__.__name__}), so it cannot "
+                         "show the document never went")
+            continue
+        if bad:
+            found.append(f"the ledger {path} has a line that cannot be read (line {', '.join(map(str, bad[:5]))}), "
+                         "which is what a send still being written looks like, so it cannot show the document "
+                         "never went")
+        if rows:
+            kinds = sorted({str(r.get("cmd") or r.get("event") or "row") for r in rows})
+            other = sorted({str(r.get("task")) for r in rows if r.get("task") != task_id})
+            found.append(f"{what} for this task or its document in {path} ({', '.join(kinds)}"
+                         + (f"; under {', '.join(other)}" if other else "") + ")")
+    if SEND_STAMP_RE.search(str(notes or "")):
+        found.append("a send script's SENT, PARTIAL or POSTING NOT CONFIRMED stamp in its Notes")
+    return found
+
+
+def sign_tier1(t):
+    """True when a SIGN task is tier 1: its output carries the tier-1 banner or opens a line 'TIER 1', or the
+    task itself reads tier 1 (task_tier1). A tier-1 close is Kevin's to see, never the never-sent door's."""
+    out = str(t.get("agentOutput") or "")
+    return (TIER1_BANNER in out or bool(re.search(r"^\s*(?::rotating_light:\s*)?TIER 1\b", out, re.M | re.I))
+            or task_tier1(t.get("name"), t.get("description"), t.get("notes")))
+
+
 # ─── SIGN AS KEVIN: the robot signs once Kevin approves (Kevin, 16 Oct 2026) ───
 # "with signing things, the initial request is to come to me, but if I say so, I can give you
 # approval to sign on my behalf." A SIGN AS KEVIN card (agent_email_format.py) names one Adobe
@@ -9544,6 +10812,253 @@ def approved_text_changed(task_id):
         raise RuntimeError(f"could not tell when {task_id}'s card text last changed "
                            f"({len(after)} + {len(before)} matches, expected exactly 1)")
     return bool(after)
+
+
+# ─── YOUR APPROVAL STANDS THROUGH A SNAG (Kevin, 1 Dec 2026) ───────────────────────────────────────────
+# Kevin: "Your approval stands through a snag. The system records what you approved: who it goes to, the
+# amount and the exact words. If a retry changes none of those, it carries on without asking. If anything
+# differs, you get a card that says what changed at the top."
+#   A. While "Approved as-is" stands with no words of his, and approved_text_changed() proves the Agent
+#      Output is the card he saw, that card IS what he approved. No new ledger.
+#   B. A submit equal to it (whitespace aside, so on who it goes to, every amount and the words) is refused:
+#      nothing written, his approval kept, the run told to carry it out or record the wall. Verify reads the
+#      refusal from APPROVAL_STANDS_LEDGER as a hand-back owed, never a park. BOUNDED so it cannot loop: only
+#      while the approval is at most STANDS_MAX_DAYS old and has been used for at most STANDS_MAX_REFUSALS
+#      refusals; after that the same card goes back to him, saying nothing changed and why it is back.
+#   C. Anything different goes to him exactly as before (the wipe stays), plus one code-written Notes line for
+#      the round (CHANGED_MARK) that the approvals page shows at the top of the card. An agent never writes it.
+#   E. Money and legal cards ask every time (stands_excluded), and so does a card with a document, which code
+#      cannot compare, and a decision card. Every check that cannot run falls back to a card. Equality and
+#      headers only: no fuzzy matching, no word lists.
+APPROVAL_STANDS_LEDGER = "approval-stands.jsonl"
+CHANGED_MARK = "CHANGED SINCE APPROVED"
+CHANGED_LEAD = "Changed since you approved on"
+STANDS_MARKS = (CHANGED_MARK, CHANGED_LEAD)
+STANDS_MAX_DAYS = 7
+STANDS_MAX_REFUSALS = 2
+STANDS_DOC_NOTE = "the document (code cannot check it is the one you approved)"
+_STANDS_AMOUNT_RE = re.compile(r"(?:£|\bGBP)[ \t]?(\d[\d,]*(?:\.\d+)?)", re.I)
+_STANDS_RECIPIENT_RE = re.compile(r"^[ \t]*(?:TO|CC|BCC|TEXT TO|PAYEE|PAY TO)[ \t]*:[ \t]*(.*?)[ \t]*$", re.I | re.M)
+_STANDS_DOC_RE = re.compile(r"^[ \t]*(?:DOCUMENT|ATTACH)[ \t]*:", re.I | re.M)
+
+
+def stands_words(text):
+    """The text with every run of whitespace made one space: the only difference the comparison forgives."""
+    return " ".join(str(text or "").split())
+
+
+def card_amounts(text):
+    """Every money amount on the card, sorted, as £ with two decimals (a £ sign or GBP before a number)."""
+    out = []
+    for raw in _STANDS_AMOUNT_RE.findall(str(text or "")):
+        whole, _, pence = raw.replace(",", "").partition(".")
+        out.append(f"£{int(whole)}.{(pence + '00')[:2]}" if len(pence) <= 2 else f"£{whole}.{pence}")
+    return sorted(out)
+
+
+def card_recipients(text):
+    """Who the card goes to: every TO / CC / BCC / TEXT TO / PAYEE / PAY TO line's names, and each POST block's
+    address lines. Read by the line's header, never by its words. Lower case, whitespace made one space."""
+    text = str(text or "")
+    found = set()
+    for m in _STANDS_RECIPIENT_RE.finditer(text):
+        for part in re.split(r"[,;]", m.group(1)):
+            if stands_words(part):
+                found.add(stands_words(part).lower())
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip().upper().rstrip(":").strip() == "POST":
+            addr = []
+            for nxt in lines[i + 1:]:
+                s = nxt.strip()
+                if not s or s == "---" or re.match(r"^[A-Z][A-Z ]{1,24}:", s):
+                    break
+                addr.append(stands_words(s))
+            if addr:
+                found.add(", ".join(addr).lower())
+    return found
+
+
+def _stands_list(items):
+    """A list for the banner: semicolons and brackets taken out, so the page can read the line back."""
+    text = ", ".join(items) if items else "nobody"
+    text = re.sub(r"[;()\[\]]", " ", text)
+    text = stands_words(text)
+    return text if len(text) <= 160 else text[:157].rstrip() + "..."
+
+
+def stands_changes(old, new):
+    """[(label, was, now)] for what differs between the approved card OLD and the new one NEW, each a dict of
+    output, plain (None: not compared) and type (None: not compared). Empty when they are the same card."""
+    changes = []
+    ro, rn = card_recipients(old["output"]), card_recipients(new["output"])
+    if ro != rn:
+        changes.append(("who it goes to", _stands_list(sorted(ro)), _stands_list(sorted(rn))))
+    ao, an = card_amounts(old["output"]), card_amounts(new["output"])
+    if ao != an:
+        changes.append(("the amount", _stands_list(ao) if ao else "none", _stands_list(an) if an else "none"))
+    words_differ = stands_words(old["output"]) != stands_words(new["output"])
+    if old.get("plain") is not None and new.get("plain") is not None \
+            and stands_words(old["plain"]) != stands_words(new["plain"]):
+        words_differ = True
+    if words_differ:
+        changes.append(("the words", "", ""))
+    if old.get("type") is not None and new.get("type") is not None and old["type"] != new["type"]:
+        changes.append(("the card type", _stands_list([old["type"] or "none"]), _stands_list([new["type"]])))
+    return changes
+
+
+def stands_banner(approved_at, changes, document=False, back=""):
+    """The one line the approvals page shows at the top of the card, built only from the comparison. BACK says
+    why an unchanged card is back with him (B's bound)."""
+    when = _utc(approved_at)
+    if when is None:
+        raise ValueError(f"the approval time {approved_at!r} cannot be read")
+    local = when.astimezone(LONDON)
+    parts = [f"{label} ({was}, now {now})" if (was or now) else label for label, was, now in changes]
+    if document:
+        parts.append(STANDS_DOC_NOTE)
+    if back:
+        parts.append(f"nothing (back because it could not be carried out: {_stands_list([back])})")
+    return f"{CHANGED_LEAD} {local.day} {local.strftime('%b %Y')}: " + "; ".join(parts) + "."
+
+
+def stands_excluded(tf, outputs, agent="", tier1=False):
+    """Why this card asks Kevin every time whatever he approved before, or '' (E). Money and legal work,
+    a merge, a signature, a Your step or sign-in card. Read from the task and from every card compared."""
+    tf = tf or {}
+    name = str(tf.get(AF["name"]) or "")
+    desc, notes = str(tf.get(AF["description"]) or ""), str(tf.get(AF["notes"]) or "")
+    outputs = [str(o or "") for o in outputs]
+    if tier1 or any(TIER1_BANNER in o for o in outputs) or tier_match(TIER1_PATTERNS, name, desc, notes):
+        return "it touches the tier-1 matter"
+    if ALL_AGENTS.get(agent, {}).get("agent") == "creditor-management" or creditor_match(name, desc, notes):
+        return "it is creditor work"
+    if name.strip().upper().startswith(("PAY:", "PAY ")) or any(PAYMENT_CARD_RE.search(o) for o in outputs):
+        return "it is a payment card"
+    if merge_card.is_merge_card(name):
+        return "it is a MERGE card"
+    if SIGN_CARD_MARK in notes:
+        return "it is a signature card"
+    for o in outputs:
+        if detect_kind(o) in ("signkevin", "sign"):
+            return "it is a signature card"
+        if YOUR_STEP_MARK in o or SIGNIN_NEEDED_RE.search(o) or kevin_only_steps(o):
+            return "it is a Your step or sign-in card"
+    return ""
+
+
+def stands_document(output, attach=(), notes=""):
+    """True when the card carries a document (a DOCUMENT or ATTACH line, a letter, a file on this round):
+    code cannot compare a file with the one Kevin approved, so such a card is never taken as the same."""
+    output = str(output or "")
+    return bool(_STANDS_DOC_RE.search(output) or detect_kind(output) in ("post", "sign", "signkevin")
+                or list(attach or []) or files_this_round(notes))
+
+
+def standing_approval(task_id, tf):
+    """Kevin's approval time when his plain "Approved as-is" stands on this task and the Agent Output is the
+    card he saw (approved_text_changed), else ''. Minor edits, or words with his approval, are not this.
+    Raises when Airtable cannot tell whether the card changed: the caller falls back to a card."""
+    if sel(tf.get(AF["approvalOutcome"])) != "Approved as-is":
+        return ""
+    if str(tf.get(AF["approvalFeedback"]) or "").strip():
+        return ""
+    at = tf.get(AF["approvedAt"])
+    if not _utc(at) or sel(tf.get(AF["status"])) == "Approval":
+        return ""
+    if approved_text_changed(task_id):
+        return ""
+    return str(at)
+
+
+def stands_refusals(task_id, approved_at):
+    """How many identical submits were refused under THIS approval (B), from APPROVAL_STANDS_LEDGER. A ledger
+    that cannot be read raises: the caller then sends the card to Kevin, never another refusal."""
+    try:
+        with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER)) as fh:
+            lines = [ln for ln in fh if ln.strip()]
+    except FileNotFoundError:
+        return 0
+    used = 0
+    for ln in lines:
+        row = json.loads(ln)
+        if row.get("task") == task_id and row.get("approvedAt") == approved_at:
+            used += 1
+    return used
+
+
+def stands_bound(task_id, approved_at, now=None):
+    """Why B's refusal no longer holds for this approval, or '': it is more than STANDS_MAX_DAYS old, or it has
+    been used for STANDS_MAX_REFUSALS refusals already. Then the card goes back to Kevin (no loop)."""
+    when = _utc(approved_at)
+    age = ((now or datetime.now(timezone.utc)) - when) if when else None
+    if age is None or age > timedelta(days=STANDS_MAX_DAYS):
+        return f"approved more than {STANDS_MAX_DAYS} days ago"
+    used = stands_refusals(task_id, approved_at)
+    if used >= STANDS_MAX_REFUSALS:
+        return f"refused as unchanged {used} times since then"
+    return ""
+
+
+def approval_stands(task_id, tf, output, agent, task_type, plain=None, tier1=False, attach=()):
+    """What Kevin's earlier approval means for this submit (B and C): None when no plain approval stands, or
+    the card is an excluded kind or a decision card (today's behaviour); {"mode": "same"} (B: refuse);
+    {"mode": "changed", "banner": ...} (C, or B past its bound: a card that says what changed and why it is
+    back). Raises when a read fails: the caller then sends the card to Kevin as today."""
+    stored = str(tf.get(AF["agentOutput"]) or "")
+    notes = str(tf.get(AF["notes"]) or "")
+    if is_decide_card(stored) or stored.startswith("DECIDED (Kevin"):
+        return None
+    if stands_excluded(tf, (stored, output), agent, tier1):
+        return None
+    at = standing_approval(task_id, tf)
+    if not at:
+        return None
+    document = stands_document(output, attach, notes)
+    old = {"output": stored, "plain": tf.get(AF["plainSummary"]) or "", "type": sel(tf.get(AF["taskType"])) or None}
+    changes = stands_changes(old, {"output": output, "plain": plain, "type": task_type})
+    if not changes and not document:
+        back = stands_bound(task_id, at)
+        if not back:
+            return {"mode": "same", "at": at}
+        return {"mode": "changed", "at": at, "banner": stands_banner(at, [], False, back=back)}
+    return {"mode": "changed", "at": at, "banner": stands_banner(at, changes, document)}
+
+
+def stands_mark_problem(*texts):
+    """Why an agent's own words may not be submitted: they carry a line only code writes (C and D)."""
+    for text in texts:
+        for mark in STANDS_MARKS:
+            if mark.lower() in str(text or "").lower():
+                return (f"it carries '{mark}', a line only the dispatcher writes (it says what changed since "
+                        "Kevin approved). Take it out")
+    return ""
+
+
+def record_stands_refusal(task_id, approved_at):
+    """One line in APPROVAL_STANDS_LEDGER per refused identical submit (B), read by verify as a hand-back owed.
+    Local only: the task itself is never written."""
+    row = {"at": now_iso(), "task": task_id, "approvedAt": approved_at,
+           "run": os.environ.get(RUN_QUEUE_ENV, "")}
+    with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER), "a") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def stands_refused_since(task_id, approved_at, read_at):
+    """True when a submit on this task was refused as the very card Kevin approved (B), at or after this run's
+    queue read and under the approval that still stands. An unreadable ledger is False: a card, never silence."""
+    try:
+        with open(os.path.join(STATE_DIR, APPROVAL_STANDS_LEDGER)) as fh:
+            rows = [json.loads(ln) for ln in fh if ln.strip()]
+    except (OSError, ValueError):
+        return False
+    for row in rows:
+        at = _utc(row.get("at"))
+        if row.get("task") == task_id and row.get("approvedAt") == approved_at and at \
+                and (read_at is None or at >= read_at):
+            return True
+    return False
 
 
 def latest_sign_card(notes):
@@ -9686,6 +11201,9 @@ def cmd_signed(args):
     them). Reopens the task for the agent that raised it, with the PDF
     path and the next step in Notes, and clears the gate-1 verdict so the
     gate-2 submission is judged on its own."""
+    # --agreement goes into Notes raw, line breaks and all: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement):
+        sys.exit(f"ERROR: refusing the --agreement on {args.task}: {typed_stamp_problem(args.agreement)}.")
     rec = get_task(args.task)
     tf = rec.get("fields", {}) or {}
     notes = str(tf.get(AF["notes"]) or "")
@@ -9750,6 +11268,10 @@ def cmd_signed_for_kevin(args):
     """The robot signed a SIGN AS KEVIN agreement (16 Oct 2026): one dated line on the task's trail,
     so the card shows what happened. Called by `agent-browser.js sign` after Adobe's own page stopped
     reading "Waiting For Me to Sign"; the robot's ledger row is the proof `complete` reads."""
+    # --agreement and --status go into Notes raw: the same refusal annotate makes (attack on PR 1073, F2).
+    if typed_stamp_problem(args.agreement, args.status):
+        sys.exit(f"ERROR: refusing the --agreement/--status on {args.task}: "
+                 f"{typed_stamp_problem(args.agreement, args.status)}.")
     if not robot_signed(args.task, args.agreement_id):
         sys.exit(f"ERROR: refusing to stamp {args.task} — the robot's ledger has no signature for "
                  f"{args.agreement_id}, so nothing says it was signed.")
@@ -9870,6 +11392,43 @@ def superseded_stamp(filename):
     return note_line("agent-dispatch", f"{SUPERSEDED_MARK} {filename} replaced by a newer copy with the same name")
 
 
+# What a note may not type (2 Dec 2026). The approvals page reads a card's code-written banners ("Changed since
+# you approved", "Follow-up") only from the lines under the NEWEST "[... — agent-dispatch] SUBMITTED (round N)"
+# stamp, and submitted_round counts those stamps. annotate keeps line breaks, so a note holding a typed copy of
+# that line moved the round and hid a real banner from Kevin (shown on the page function in review, 2 Dec 2026),
+# and a line opening like a code-written stamp passed for one.
+# Anywhere in the text, not only at a line start: the page reads "agent-dispatch] COVERAGE CHECKED:" with no
+# line anchor, so a stamp typed mid-sentence passed for one (attack on PR 1059, 2 Dec 2026).
+TYPED_STAMP_RE = re.compile(r"\[[^\]\n]*[—–-][ \t]*(?:agent-dispatch|send-email|send-letter|send-text)\]")
+TYPED_ROUND_RE = re.compile(r"\b" + SUBMITTED_MARK + r"[ \t]*\(round[ \t]*\d", re.I)
+
+
+# A forged revise mark (attack on PR 1073, round 2, 2 Dec 2026). The send script carries out an "Approved with
+# minor edits" card only after `revise` wrote its EDITS APPLIED block, and annotate keeps line breaks, so a note
+# holding a second line "[<time> — agent] EDITS APPLIED: ..." with the archive heading under it passed for that
+# block and sent the words Kevin asked to change. A note may not open a line with an agent stamp of its own, and
+# may not carry the mark or the heading anywhere: only `revise` (and cost-record.py note-applied) write them.
+TYPED_AGENT_LINE_RE = re.compile(r"^[ \t]*\[[^\]\n]*[—–-][ \t]*agent[ \t]*\]", re.M | re.I)
+EDITS_ARCHIVE_HEAD = "--- TEXT KEVIN APPROVED, BEFORE THE EDIT ---"
+TYPED_REVISE_RE = re.compile(re.escape(EDITS_APPLIED_MARK.rstrip(":")) + r"[ \t]*:|"
+                             + r"TEXT[ \t]+KEVIN[ \t]+APPROVED,?[ \t]+BEFORE[ \t]+THE[ \t]+EDIT", re.I)
+
+
+def typed_stamp_problem(*texts):
+    """Why an agent's own words may not go into Notes: they hold a line only code writes."""
+    for text in texts:
+        if TYPED_STAMP_RE.search(str(text or "")) or TYPED_ROUND_RE.search(str(text or "")):
+            return (f"it writes a dispatcher stamp or a '{SUBMITTED_MARK} (round N)' line. Only submit and the "
+                    "send scripts write those, and the approvals page reads Kevin's banners from them. Say it in "
+                    "your own words")
+        if TYPED_AGENT_LINE_RE.search(str(text or "")) or TYPED_REVISE_RE.search(str(text or "")):
+            return (f"it writes a line opening with an '[... — agent]' stamp, the '{EDITS_APPLIED_MARK}' mark or the "
+                    f"'{EDITS_ARCHIVE_HEAD}' heading. Only `revise` writes those, and the send scripts read them as "
+                    "proof Kevin's edit was applied. To apply his edit, run `agent-dispatch.py revise TASKID "
+                    "--output-file <file>`; otherwise say it in your own words on one line")
+    return ""
+
+
 def submitted_round(notes):
     return len(re.findall(r"\] " + SUBMITTED_MARK + r" \(round \d+\)", str(notes or ""))) + 1
 
@@ -9910,9 +11469,20 @@ def document_action_problem(output, task_type, notes, attached_now):
     count: that is the "old attachment still on the card" Kevin described.
     """
     fresh = set(attached_now or set()) | files_this_round(notes)
-    m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(output or ""), re.M)
-    if m:
-        name = os.path.basename(m.group(1).strip())
+    # The ATTACH path is the email reader's own, as in email_attach_copy_problem: a pattern of its
+    # own read the first of two ATTACH lines and missed "Attach:" (attack on PR 1078). Output that
+    # does not parse as an email keeps the pattern it always had.
+    try:
+        parsed = parse_email_output(output) if detect_kind(output) == "email" else None
+    except EmailFormatError:
+        parsed = None
+    if parsed is not None:
+        doc = str(parsed.get("attach") or "").strip()
+    else:
+        m = re.search(r"^ATTACH:\s*(.+?)\s*$", str(output or ""), re.M)
+        doc = m.group(1).strip() if m else ""
+    if doc:
+        name = os.path.basename(doc)
         if name not in fresh:
             return (f"the email's ATTACH header names {name!r} but that file is not on the task "
                     f"from this round (on the task this round: {sorted(fresh) or 'nothing'}). "
@@ -10505,6 +12075,8 @@ def ledger_session_verdict(host, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES, pa
     if now - at > timedelta(minutes=max_age_minutes):
         return None
     return {"signedIn": bool(newest.get("signedIn")), "botCheck": bool(newest.get("botCheck")),
+            **({"unproven": str(newest["unproven"])} if newest.get("unproven") else {}),
+            **({"cannotTell": True} if newest.get("cannotTell") else {}),
             "url": str(newest.get("url") or ""), "at": str(newest["at"]), "source": "ledger"}
 
 
@@ -10645,7 +12217,39 @@ def session_walk(host, timeout=SIGNIN_WALK_TIMEOUT, profile=None, url=None):
         return {"error": "the robot's own refresh did not finish (" + str(d.get("selfRefresh"))[:150] + ")",
                 "refreshNotRun": True}
     return {"signedIn": bool(d.get("signedIn")), "botCheck": bool(d.get("botCheck")),
+            **({"unproven": str(d["unproven"])} if d.get("unproven") else {}),
+            **({"cannotTell": True} if d.get("cannotTell") else {}),
             "url": str(d.get("url") or ""), "at": now_iso(), "source": "walk"}
+
+
+def proven_signed_in(v):
+    """True only when verdict V says signed in AND the check could have said otherwise (1 Dec 2026).
+    agent-browser.js marks a signed-in verdict `unproven` when an empty browser reads the same page as
+    signed in too: 20 of 23 sites did. Such a verdict never clears a wall, never hands work back and
+    never overrules an agent that says it met a sign-in page."""
+    return bool(v and v.get("signedIn") and not v.get("unproven"))
+
+
+def unproven_try(v, host, sites, profile="default", events=None):
+    """(login_at, host) when verdict V cannot tell and Kevin's own window on HOST closed in the last day:
+    his sign-in then stands as the answer, so he is never asked twice in a day for a site whose check
+    cannot see it (review, 1 Dec 2026). Else None."""
+    if not (v and v.get("signedIn") and v.get("cannotTell")):
+        return None
+    events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
+    return signin_hold.kevin_unproven_try(events, own_hosts(host, host, sites), profile)
+
+
+def own_hosts(host, entry, sites):
+    """wall_hosts, less a sign-in page another site on the list uses too: a window there for one of them
+    says nothing about the other."""
+    def door(h):
+        try:
+            return (urllib.parse.urlparse((sites.get(h) or {}).get("loginUrl") or "").hostname or "").lower()
+        except ValueError:
+            return ""
+    shared = {door(h) for h in sites if h not in (host, entry) and (sites[h] or {}).get("login")} | set(sites) - {host, entry}
+    return {h for h in wall_hosts(host, entry, sites) if h in (host, entry) or h not in shared}
 
 
 def session_check(host, use_ledger=False, max_age_minutes=SIGNIN_LEDGER_FRESH_MINUTES,
@@ -10721,7 +12325,12 @@ def signin_verify_line(output, sites=None, check=None):
         return (f"its SIGN-IN NEEDED line names {m['site']!r}, but {host} stops the robot with a bot "
                 f"check (\"verify you are human\", seen at {str(v.get('at') or '')[:16]}). "
                 + BOT_CHECK_ROUTE), output
-    if not v.get("signedIn"):
+    tried = unproven_try(v, host, sites)
+    if tried:
+        return (f"its SIGN-IN NEEDED line names {m['site']!r}, and Kevin signed the robot in to it at {tried[0][:16]}. "
+                "This site's check cannot tell signed in from signed out, so he is not asked again the same day. "
+                + KEVIN_TRIED_ROUTE), output
+    if not proven_signed_in(v):
         return "", output
     label = sites[host].get("label") or host
     landed = v.get("url") or "the site"
@@ -11013,6 +12622,11 @@ def cmd_signin_waiting(args):
             # live: the app tells Kevin, and the task keeps its blocker.
             g["sessionCheck"] = {"state": "bot-check", "source": v["source"], "at": v["at"], "landedOn": v["url"][:160]}
             bot_checked.append(g)
+            continue
+        if v.get("signedIn") and not proven_signed_in(v) and not unproven_try(v, g["host"], sites):
+            # The check cannot tell on this site, so the window opens and Kevin's own sign-in decides.
+            g["sessionCheck"] = {"state": "unverified", "why": v["unproven"][:200]}
+            waiting.append(g)
             continue
         if not v.get("signedIn"):
             g["sessionCheck"] = {"state": "signed-out", "source": v["source"], "at": v["at"], "landedOn": v["url"][:160]}
@@ -11326,6 +12940,54 @@ def decided_card_verdict(t):
     return marks[-1].group(1)
 
 
+ESCALATED_HOLDER_RE = re.compile(
+    r"^\[[^\]\n]*— agent-dispatch\] Escalated to Kevin as a decision card \(holder ([^)]*)\)", re.M)
+DECIDED_PARK_LINE_RE = re.compile(r"^\[[^\]\n]*— agent-dispatch\] Parked until \d{4}-\d{2}-\d{2} on Kevin's answer", re.M)
+# His verdict with NOTHING after it, on both the archived output's first line and the stamped Notes line.
+# decision_carry_out_fields writes "<outcome> — <his words>" whenever he typed anything, and his words are
+# what decide (attack on PR 1070: "Approved as-is — no, wait until January" read as a plain yes).
+DECIDED_PLAIN_OUTPUT_RE = re.compile(r"\s*DECIDED \(Kevin, [^)\n]+\): Approved as-is[ \t]*(?:\n[ \t]*\n|\Z)")
+DECIDED_PLAIN_TAIL_RE = re.compile(r"[ \t]*(?:\n[ \t]*(?:\n|\Z|\[)|\Z)")
+
+
+def decided_carry_out(t):
+    """Kevin's verdict ('Approved as-is') when this is a decision card the dispatcher closed whose answer
+    is still owed as a carry-out by the agent that asked it, else ''.
+
+    Finding 20261119-agent-dispatch-1379: Kevin approved option A on a decision card, the card was closed
+    (Approval Outcome cleared, the verdict archived on top of the Agent Output), and the next dispatch
+    queued the task as kind new under a prepare-only brief, so the approved filing never happened.
+    NARROW ON PURPOSE. All of these, read off stamps only code writes:
+      - decided_card_verdict passes: the output opens 'DECIDED (Kevin, ...): Approved...', the stamped
+        'Decision carried out' line is in Notes and no card was SUBMITTED after it;
+      - the verdict is Approved as-is (an answer with edits is his words to read, and stays new work);
+      - no park on his answer follows the mark (`decided --until`: his answer was to wait);
+      - the task is still held by exactly the holder the escalation stamp names (a route or a hand-over
+        to someone else carried the decision out by moving the work, and the new holder prepares);
+      - the task is live (not at Approval, Completed or Cancelled) and carries no verdict of its own."""
+    if t.get("outcome") or t.get("status") in ("Approval", "Completed", "Cancelled"):
+        return ""
+    if decided_card_verdict(t) != "Approved as-is":
+        return ""
+    if not DECIDED_PLAIN_OUTPUT_RE.match(str(t.get("agentOutput") or "")):
+        return ""
+    notes = str(t.get("notes") or "")
+    marks = list(DECIDED_MARK_LINE_RE.finditer(notes))
+    if not marks or DECIDED_PARK_LINE_RE.search(notes[marks[-1].end():]):
+        return ""
+    # The stamped line is exactly the verdict: nothing after it on the line, and the next line is blank, the
+    # end, or another stamp. Words of his anywhere there are his to read, so the task stays new work.
+    if not DECIDED_PLAIN_TAIL_RE.match(notes, marks[-1].end()):
+        return ""
+    holders = ESCALATED_HOLDER_RE.findall(notes[:marks[-1].start()])
+    if not holders:
+        return ""
+    held = sorted(h.strip() for h in holders[-1].split(",") if h.strip())
+    if not held or held != sorted(t.get("teamMemberIds") or []):
+        return ""
+    return "Approved as-is"
+
+
 def plan_repair_closable(t):
     """The card id when this is a 'YOUR TURN PLAN REFUSED' task whose card's plan now passes the window's
     own check (a positive PLAN OK, never 'could not check'), or whose plan is gone while the card no longer
@@ -11352,7 +13014,9 @@ def plan_repair_closable(t):
 
 
 def cmd_complete(args):
-    t = task_view(get_task(args.task))
+    rec = get_task(args.task)
+    t = task_view(rec)
+    approved_elsewhere = ""
     if t["outcome"] not in APPROVED:
         evidence = " ".join(str(getattr(args, "evidence", "") or "").split())
         # Only a task with NO live verdict and nothing waiting (review of PR #978): a card back at Approval, a
@@ -11361,6 +13025,17 @@ def cmd_complete(args):
         door = ""
         if not t["outcome"] and t["status"] not in ("Approval", "Completed", "Cancelled") and not parked_until:
             door = decided_card_verdict(t) or plan_repair_closable(t)
+            # HIS APPROVAL ON THE RULING TASK (finding 20261021-agent-dispatch-1028, item 6). Same
+            # conditions as the doors above it: no live verdict of its own, nothing waiting, no
+            # standing park. Named out loud by the caller and checked against the ruling task LIVE.
+            if not door and str(getattr(args, "approved_on", "") or "").strip():
+                ruling = str(args.approved_on).strip()
+                blocked = approved_elsewhere_problem(ruling, getattr(args, "quote", ""), args.task,
+                                                     rec.get("fields") or {})
+                if blocked:
+                    sys.exit(f"ERROR: refusing to complete {args.task} on an approval recorded elsewhere: "
+                             f"{blocked}.")
+                door = approved_elsewhere = ruling
         if not door:
             sys.exit(f"ERROR: refusing to complete {args.task} — outcome is "
                      f"'{t['outcome'] or 'empty'}', not an approval. Only "
@@ -11385,7 +13060,38 @@ def cmd_complete(args):
     # and never watched — they sat as Adobe drafts for four days and the
     # watcher's ledger read "nothing registered and unsigned" the whole time.
     # Refusing HERE is the point: an unwatched agreement is invisible for ever.
-    if sign_output_needs_watch(t["agentOutput"]) and \
+    not_sent = " ".join(str(getattr(args, "not_sent", "") or "").split())
+    not_sent_note = ""
+    if not_sent:
+        # THE NEVER-SENT DOOR (findings 1491 and 1495). Narrow on purpose: a SIGN carry-out only, a close
+        # only, a reason and evidence in sentences, and nothing on record saying the document went.
+        if not sign_output_needs_watch(t["agentOutput"]):
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent is only for a SIGN carry-out (an "
+                     "approved output with a SIGNERS: line), and this output has none.")
+        if getattr(args, "keep_open", False):
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent closes the task and --keep-open "
+                     "leaves it open. Use one.")
+        evidence_said = " ".join(str(getattr(args, "evidence", "") or "").split())
+        if len(not_sent) < NOT_SENT_MIN or len(evidence_said) < NOT_SENT_MIN:
+            sys.exit(f"ERROR: refusing to complete {args.task}: --not-sent needs why it was never sent and "
+                     "--evidence needs what you checked to know it never went (Adobe's lists, the task's "
+                     f"trail), each in a sentence of at least {NOT_SENT_MIN} characters.")
+        if sign_tier1(t):
+            sys.exit(f"ERROR: refusing to complete {args.task} as never sent: it is tier 1, so its close goes "
+                     "to Kevin as a card (submit a CLOSE PROPOSAL saying why it was never sent), never "
+                     "through --not-sent.")
+        trace = sign_sent_trace(args.task, t["notes"], t["agentOutput"])
+        if trace:
+            sys.exit(f"ERROR: refusing to complete {args.task} as never sent: the record says the document "
+                     "may have gone out:\n" + "".join(f"       - {x}\n" for x in trace)
+                     + "       A sent agreement closes through the signature watch, not --not-sent.")
+        # What this close did NOT read, said on the line itself: an attended adobe-send run with no --task
+        # writes no ledger row at all, so the ledgers cannot prove nothing went (attack on PR 1070, case C).
+        not_sent_note = (f"[{datetime.now(LONDON).strftime('%d %b %Y')} — agent] {NOT_SENT_MARK} "
+                         f"{not_sent[:600]} (Checked by code: the send and watch ledgers and this task's Notes. "
+                         "Adobe itself was not read, and a send run without --task leaves no ledger row, so "
+                         "this close is not proof that nothing went.)")
+    elif sign_output_needs_watch(t["agentOutput"]) and \
             not signature_watch_registered(args.task):
         sys.exit(
             f"ERROR: refusing to complete {args.task} — this is a SIGN "
@@ -11395,7 +13101,10 @@ def cmd_complete(args):
             f"{args.task} --agreement \"<Adobe agreement name>\" "
             "--then post|email\n"
             "       then complete. A signature request nobody is watching "
-            "is the 28 Aug 2026 four-drafts failure again.")
+            "is the 28 Aug 2026 four-drafts failure again.\n"
+            "       If the document was NEVER sent (the matter went moot or was withdrawn), close it as that:\n"
+            f"         python3 scripts/agent-dispatch.py complete {args.task} "
+            "--not-sent \"<why it was never sent>\" --evidence \"<what you checked>\"")
 
     # THE MINOR-EDITS GATE (Kevin's ruling, 26 Aug 2026). If he asked for an
     # edit, it must have been applied before the action. Refusing HERE rather
@@ -11510,6 +13219,8 @@ def cmd_complete(args):
                 "--not-signed \"<what happened instead>\"")
         sign_note = (f"[{datetime.now(LONDON).strftime('%d %b %Y')} — agent] {NOT_SIGNED_MARK} "
                      f"{not_signed[:600]}")
+    if not_sent_note:
+        sign_note = ((sign_note + "\n\n") if sign_note else "") + not_sent_note
 
     # THE DIARY GATE (Kevin, 18 Oct 2026). His yes on an "add to your diary?" card is the only way
     # an entry reaches his diary, so the card closes only on calendar-write.py's own ledger row for
@@ -11654,6 +13365,10 @@ def cmd_complete(args):
         stamp = datetime.now(LONDON).strftime("%d %b %Y")
         no_cert_note = (no_cert_note + "\n\n" if no_cert_note else "") + \
             f"[{stamp} — agent] DONE, evidence: {evidence[:600]}"
+    if approved_elsewhere:
+        no_cert_note = (no_cert_note + "\n\n" if no_cert_note else "") + approved_elsewhere_note(
+            datetime.now(LONDON).strftime("%d %b %Y %H:%M"), args.task, approved_elsewhere,
+            getattr(args, "quote", ""), "closed")
     if sign_note:
         no_cert_note = (no_cert_note + "\n\n" if no_cert_note else "") + sign_note
     declared =({AF["notes"]: ((t["notes"] or "") + "\n\n" + no_cert_note).strip()[-90000:]}
@@ -12037,22 +13752,96 @@ def retired_refusal(host, r):
     return f"{host} came off the robot on {r['since']} (Kevin): {clip(r['why'])}. Instead: {clip(r['instead'])}."
 
 
+def entry_hosts(host_key, entry):
+    """The entry's own key plus every host on its `hosts` list, lower-cased.
+
+    ONE SITE, TWO HOSTS (round 2 of finding 20261005-agent-dispatch-750). agent-browser.js lets an
+    entry list the app hosts its sign-in lands on (`hosts` on the Xero entry: the door is
+    login.xero.com, the pages worth reading are on go.xero.com), and hostAllowed reads them. This is
+    the mirror of that read: without it the JS allowlist and this file disagree about what is listed,
+    which is the very shape of the bug — the browser refused the read while this file called the host
+    covered and refused the SITE wall, so the task had no door either way."""
+    out = [str(host_key or "").strip().lower()]
+    listed = (entry or {}).get("hosts") if isinstance(entry, dict) else None
+    if isinstance(listed, list):
+        out += [a.strip().lower() for a in listed if isinstance(a, str) and a.strip()]
+    return [h for h in out if h]
+
+
 def site_reachable(host, sites):
     """The allowlist entry that lets the robot sign in to HOST, or ''. Its own
     entry or the nearest parent, and it must hold a login with a sign-in page:
     TopCashback sat on the list from 7 Sep with no page, so no session check
-    or sign-in window could ever open it."""
-    best = ""
-    for h in sites:
-        if (host == h or host.endswith("." + h)) and len(h) > len(best):
-            best = h
-    if not best:
-        best = signin_site_for("", "https://" + host + "/", sites) or ""
+    or sign-in window could ever open it.
+
+    THE BROWSER'S OWN RULE, AND NOTHING LOOSER (finding 20261129-agent-dispatch-1496). A host is on the
+    list exactly when agent-browser.js hostAllowed says so: it IS an entry's key or one of the entry's
+    `hosts`, or a sub-domain of one. There used to be a fallback on the registrable domain (any listed
+    xero.com entry covered every *.xero.com host), so refund.xero.com read as reachable here while the
+    browser refused to open it: `block --kind SITE` was refused as "already on the list", SIGN-IN was
+    accepted for a site no sign-in could open, and the task sat on a TOOL wall with no card."""
+    host = str(host or "").strip().lower()
+    best, matched = "", ""
+    for h, entry in (sites or {}).items():
+        # The longest MATCH decides, and the ENTRY is what comes back: a match on one of the entry's
+        # app hosts is a match on that entry, whose sign-in page is the door.
+        for d in entry_hosts(h, entry):
+            if (host == d or host.endswith("." + d)) and len(d) > len(matched):
+                best, matched = h, d
     v = sites.get(best) or {}
     # A site whose sign-ins live on separate profiles (Utilita's flats) has no
     # top-level page by design, and "Add a new site" treats it as covered, so
     # it is reachable: its wall is a SIGN-IN, never a SITE that cannot clear.
     return best if v.get("login") and (v.get("loginUrl") or v.get("profiles")) else ""
+
+
+def www_twin(host):
+    """HOST with its leading "www." taken off, or put on: example.com <-> www.example.com. '' for a
+    host with no dot (never a bare "www.com" twin of "com")."""
+    host = str(host or "").strip().lower().rstrip(".")
+    if host.startswith("www."):
+        rest = host[4:]
+        return rest if "." in rest else ""
+    return ("www." + host) if "." in host else ""
+
+
+def site_reachable_www_twin(host, sites):
+    """(entry, twin) when HOST itself is not reachable but the same host with or without its leading
+    "www." is (fix 6, 3 Dec 2026). A SITE wall on facebook.com was raised twice while www.facebook.com
+    sat on the list, signed in: the robot needed that entry's session, not a new site. ONE SITE, TWO
+    SPELLINGS, AND NOTHING WIDER: the registrable-domain fallback stays removed (finding 1496,
+    site_reachable above), so refund.xero.com is still a true SITE wall while login.xero.com is listed.
+    ("", "") otherwise.
+
+    A SPELLING WITH ITS OWN ENTRY IS ITS OWN SITE. When HOST is itself an entry's key or one of its
+    `hosts`, the list names that spelling on purpose (www.x listed for public reads with no sign-in page,
+    x listed with one), so a wall on it is a true ask and stays one: tests/agent-dispatch-kevin-tried.test.js
+    has held that line since 8 Oct 2026, and the first build of this rule broke it at the merge gate."""
+    host = str(host or "").strip().lower().rstrip(".")
+    if not host or site_reachable(host, sites):
+        return "", ""
+    if any(host == d for h, entry in (sites or {}).items() for d in entry_hosts(h, entry)):
+        return "", ""
+    twin = www_twin(host)
+    entry = site_reachable(twin, sites) if twin else ""
+    return (entry, twin) if entry else ("", "")
+
+
+def site_sibling_hint(host, sites):
+    """A one-line HINT, never a refusal, when HOST is not on the robot's list but another host on the
+    same registrable domain is (attack on PR 1070): refund.xero.com is a true SITE wall while
+    login.xero.com is listed, and the agent should know the listed address exists before Kevin is asked
+    to add a new one. '' when HOST itself is reachable or nothing on its domain is listed."""
+    host = str(host or "").strip().lower()
+    if not host or site_reachable(host, sites):
+        return ""
+    dom = signin_domain(host)
+    listed = sorted({d for h, entry in (sites or {}).items() for d in entry_hosts(h, entry)
+                     if d != host and signin_domain(d) == dom})
+    if not listed:
+        return ""
+    return (f"HINT: {host} is not on the robot's list, but {', '.join(listed[:3])} on the same domain is. If the "
+            "work can be done there, use that address; otherwise this SITE wall stands.")
 
 
 def file_tool_finding(task_id, subject, why, agent=""):
@@ -12102,14 +13891,22 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
     if b["kind"] == "SITE":
         host = blocker_host(b["subject"])
         entry = site_reachable(host, sites) if host else ""
-        return (f"{host} is on the robot's list now, with its sign-in page ({sites[entry].get('loginUrl')})"
-                if entry else "")
+        if entry:
+            return f"{host} is on the robot's list now, with its sign-in page ({sites[entry].get('loginUrl')})"
+        # The same site under its other spelling (fix 6, 3 Dec 2026): a wall on example.com stood for ever
+        # while www.example.com was listed, because neither spelling is a sub-domain of the other.
+        twin_entry, twin = site_reachable_www_twin(host, sites)
+        return (f"{twin} (the same site as {host.rstrip('.')}) is on the robot's list, with its sign-in page "
+                f"({sites[twin_entry].get('loginUrl') or 'per profile'}): do the work at {twin}"
+                if twin_entry else "")
     if b["kind"] == "SIGN-IN" and b.get("since"):
         # Signed in some other way (the keep-alive, a sign-in for another task):
         # a session check newer than the wall that found it live.
         profile = b.get("profile") or "default"
         v = ledger_session_verdict(b["subject"], max_age_minutes=IDLE_HOURS * 60, profile=profile)
-        if v and v["signedIn"] and v["at"] > b["since"]:
+        # A check that cannot tell clears a wall only on Kevin's own sign-in after it.
+        his = unproven_try(v, b["subject"], sites, profile)
+        if v and v["at"] > b["since"] and (proven_signed_in(v) or (his and his[0] > b["since"])):
             who = f" ({profile})" if b.get("profile") else ""
             return f"the robot's session on {b['subject']}{who} was live at {v['at'][:16]}"
         # A site kept on per-profile sign-ins (Utilita's flats) never hands a task
@@ -12119,7 +13916,8 @@ def blocker_clear_reason(b, sites, fstates, walk=None, tasked_status=None):
         if walk and b.get("profile"):
             door = profile_door(b["subject"], b["profile"], sites)
             w = walk(b["subject"], profile=b["profile"], url=door or None) if door else {}
-            if w.get("signedIn"):
+            his = unproven_try(w, b["subject"], sites, b["profile"])
+            if proven_signed_in(w) or (his and his[0] > b["since"]):
                 return f"the robot's session on {b['subject']} ({b['profile']}) is live"
     if b["kind"] == "TOOL" and b.get("finding"):
         status = fstates.get(b["finding"], "")
@@ -12178,6 +13976,10 @@ def kevin_tried_reason(kind, host, sites, since, profile="default", events=None)
     entry = site_reachable(host, sites)
     events = signin_hold.load_events(BROWSER_LEDGER) if events is None else events
     if kind == "SIGN-IN":
+        u = signin_hold.kevin_unproven_try(events, own_hosts(host, entry, sites), profile)
+        if u:
+            return (f"Kevin signed the robot in to {u[1]} at {u[0][:16]}, and this site's check cannot tell signed in "
+                    "from signed out, so he is not asked again the same day")
         f = signin_hold.kevin_signin_failed(events, wall_hosts(host, entry, sites), since, profile)
         return (f"Kevin's sign-in window on {f[2]} closed at {f[0][:16]} and the robot's next check still "
                 f"landed on the sign-in page ({f[1][:16]})") if f else ""
@@ -12494,6 +14296,37 @@ def without_done_marks(feedback):
     return out or None
 
 
+def wake_hold_problem(rec):
+    """Why a wake must write nothing on this fresh read of the task, or ''.
+
+    Two STOPs (Kevin, 2 Dec 2026, fix 4 item 7). A blank Notes read: the wall line lives in Notes, so a
+    blank read is a failed or wrong-keyed read, and writing "Notes + CLEARED line" over it would wipe the
+    trail (the 28 Sep 2026 Description wipe). And a task a PERSON holds: an Assignee, or a Team Member
+    that is not an AI agent this file works (ALL_AGENTS). Waking it would move a person's task to Today
+    and tell "the agent" to carry on. The one Assignee that is not a holder is the queue mark submit
+    writes on a card in Kevin's own queue (Status Approval, Assignee Kevin): a Your step card is woken
+    from there by his own "done", and refusing it would strand every KEVIN wall."""
+    f = (rec or {}).get("fields") or {}
+    if not str(f.get(AF["notes"]) or "").strip():
+        return ("its Notes read blank on the fresh read before the write, and a blank read is a STOP: "
+                "nothing was written")
+    people = [x for x in links(f.get(AF["teamMember"])) if x not in ALL_AGENTS]
+    if people:
+        return (f"a person holds it (Team Member {', '.join(people)} is not an AI agent), so it is theirs to "
+                "pick up: nothing was written")
+    who = f.get(AF["assignee"])
+    if who:
+        email = str((who.get("email") if isinstance(who, dict) else "") or "").strip().lower()
+        if not (sel(f.get(AF["status"])) == "Approval" and email == str(KEVIN_AIRTABLE_EMAIL).lower()):
+            return "a person is assigned it (Assignee is set), so it is theirs to pick up: nothing was written"
+    return ""
+
+
+# The wakes wake_hold_problem refused, by task id, so the sweep can list them in its own output
+# (`refusedWakes`) rather than only on stderr, where nobody reads it (attack on PR 1070).
+WAKE_REFUSALS = {}
+
+
 def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     """Clear the wall and hand the task back to its agent, keeping Kevin's
     verdict. The ledger's `unblocked` event ends the idle rest at once, so an
@@ -12503,7 +14336,13 @@ def wake_blocked(task_id, b, reason, by="agent-dispatch", done_stamp=""):
     Agent Output back as he approved it. Clearing any wall also takes his
     KEVIN STEP DONE lines out of Approval Feedback, in the same write, so one
     "done" can never clear a later wall."""
+    WAKE_REFUSALS.pop(task_id, None)
     rec = get_task(task_id)
+    held = wake_hold_problem(rec)
+    if held:
+        WAKE_REFUSALS[task_id] = held
+        print(f"NOT WOKEN: {task_id}: {held}.", file=sys.stderr)
+        return None
     t = task_view(rec)
     cur = task_blocker(t["notes"])
     if cur and not same_wall(cur, b):
@@ -12893,6 +14732,7 @@ def cmd_block(args):
         sys.exit(f"ERROR: {args.task} is Completed. A closed task cannot be blocked; if the job "
                  "was never done, say so in the run report so it is reopened.")
     sites = {}
+    site_hint = ""
     if kind in ("SIGN-IN", "SITE"):
         host = blocker_host(subject)
         if not host:
@@ -12909,6 +14749,26 @@ def cmd_block(args):
             sys.exit(f"ERROR: {host} IS on the robot's list with a sign-in page ({entry}). "
                      "If it is signed out, that is a SIGN-IN wall; check with "
                      f"`node scripts/agent-browser.js session --site {entry}` first.")
+        # Judged on the spelling the wall is SAVED under (robot_step_host: an internationalised name in its
+        # xn-- form), which is what the sweep reads: judging the typed name let a wall the sweep clears be
+        # raised again every half hour (attack on PR 1079).
+        saved_host = (robot_step_host({"subject": host}) or host).rstrip(".") if kind == "SITE" else ""
+        twin_entry, twin = site_reachable_www_twin(saved_host, sites) if kind == "SITE" else ("", "")
+        if twin_entry:
+            # The same site under its other spelling is already on the list (fix 6, 3 Dec 2026): the
+            # robot works there, and a new site is never added for it.
+            profs = [p.get("profile") for p in (sites.get(twin_entry) or {}).get("profiles") or []
+                     if isinstance(p, dict) and p.get("profile")]
+            prof_arg = f" --profile <{' | '.join(profs)}>" if profs else ""
+            sys.exit(f"ERROR: refusing a SITE wall on {saved_host}: it is the same site as {twin}, which IS on "
+                     f"the robot's list with a sign-in page (entry {twin_entry}). Do the work at {twin}, not "
+                     f"{saved_host}. Check the session first: `node scripts/agent-browser.js session --site "
+                     f"{twin_entry}`. If it is signed out, that is a SIGN-IN wall on that entry:\n"
+                     f"         python3 scripts/agent-dispatch.py block {args.task} --kind SIGN-IN "
+                     f"--subject {twin_entry}{prof_arg} --why \"...\"")
+        site_hint = site_sibling_hint(host, sites) if kind == "SITE" else ""
+        if site_hint:
+            print(site_hint, file=sys.stderr)
         subject = signin_door_host(entry, sites) if kind == "SIGN-IN" else (robot_step_host({"subject": host}) or host)
         # The address the wall is SAVED under, which is what the sweep checks (review, 8 Oct 2026):
         # oauth.virginmediao2.co.uk is saved as virginmedia.com, and checking the typed address let a
@@ -13029,6 +14889,7 @@ def cmd_block(args):
     if not back or back["kind"] != kind:
         sys.exit(f"ERROR: wrote the blocker to {args.task} but it does not read back.")
     print(json.dumps({"blocked": args.task, **back, "fix": blocker_fix_text(back),
+                      **({"hint": site_hint} if site_hint else {}),
                       **({"yourStep": True} if surfaced else {})}))
 
 
@@ -13043,7 +14904,9 @@ def cmd_unblock(args):
         sys.exit(f"ERROR: {args.task} has no open blocker.")
     woke = wake_blocked(args.task, b, f"evidence: {evidence[:400]}", by="agent")
     if not woke:
-        sys.exit(f"ERROR: {args.task}'s wall changed while this ran. Read the task again and retry.")
+        held = wake_hold_problem(get_task(args.task))
+        sys.exit(f"ERROR: {args.task} was not unblocked: "
+                 + (held if held else "its wall changed while this ran. Read the task again and retry") + ".")
     print(json.dumps({"unblocked": woke}))
 
 
@@ -13351,6 +15214,7 @@ def blockers_scan(sweep=False, now=None):
         return sel((rows[0].get("fields") or {}).get(AF["status"])) if rows else "missing"
 
     open_walls, woken, stale, surfaced, done_refused, plan_repairs, sent_back = [], [], [], [], [], [], []
+    refused_wakes = []
     settling = []   # his done or can't lines still inside the page's Undo window
     for rec in recs:
         t = task_view(rec)
@@ -13397,6 +15261,9 @@ def blockers_scan(sweep=False, now=None):
             if woke:
                 woken.append(woke)
                 continue
+            held = WAKE_REFUSALS.pop(t["id"], "")
+            if held:
+                refused_wakes.append({"task": t["id"], "name": t["name"][:80], "kind": b["kind"], "why": held})
         if sweep and not settling_now and not done and not cant and has_step_mark(raw_feedback):
             # A done or can't line the sweep cannot take (written before this wall opened, or
             # with no words) comes out, with a note, so the page offers the box again rather than
@@ -13514,6 +15381,7 @@ def blockers_scan(sweep=False, now=None):
             closed_blocked.append({"task": t["id"], "name": t["name"][:90], "kind": b["kind"],
                                    "subject": b["subject"], "why": b["why"][:200]})
     return {"readAt": read_at, "openTasksRead": len(control), "open": open_walls, "woken": woken,
+            "refusedWakes": refused_wakes,
             "stale": stale, "closedWhileBlocked": closed_blocked,
             "surfaced": surfaced, "doneRefused": done_refused, "planRepairs": plan_repairs,
             "sentBack": sent_back,
@@ -13680,10 +15548,13 @@ def rested_on_wall(live, last_event, started_at, now=None):
 #     knock-back (Deferred Until), and the Some Day tick for 30 days from when the
 #     tick blanked the due date. His words are never read as a hold (review round
 #     3: "Why is this still on hold?" read as one, and a worded hold never ended).
-#   - A park with no door, or any park once the pass is used up, becomes the same
-#     card for every task: a decision card through `escalate`, quoting the task
-#     name and the robot's own words. A redo keeps Kevin's change request: his
-#     words go into the task's Notes before the card, where the agent reads them.
+#   - A park with no door, or any park once the pass is used up, is sent back to
+#     its agent ONCE (must land, 1 Dec 2026); a later run that lands nothing again
+#     becomes a decision card through `escalate` carrying what the robots wrote
+#     and what they could not do. A task Kevin gave a verdict on after the run
+#     read its queue is a hand-back, never a park. A redo keeps Kevin's change
+#     request: his words go into the task's Notes before the card, where the
+#     agent reads them.
 # A task on an open wall is the blocker loop's and is left to it. The self-check
 # (--dry-run) writes nothing: it names the missing door so the run can fix it.
 NO_CARD_RE = re.compile(
@@ -13736,8 +15607,35 @@ NO_CARD_CLAUSE_END_RE = re.compile(r"[;.!?\n]|:\s")
 NO_CARD_RETRY_PAUSE = 5     # seconds before the one retry of a read Airtable refused with 429 or 5xx
 _EVENT_MONTHS = {m: i + 1 for i, m in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
-NO_DOOR_ASK = ("A robot left this task with no card and nothing lined up to pick it up. "
-               "Should its agent finish it now?")
+# ONE CARD PER JOB, parts 1 and 2 (Kevin, 1 Dec 2026: "No more 'shall I?' cards. The agent prepares the
+# work first, and you approve it once"). Measured 17 Nov to 1 Dec 2026, the generic "Should its agent
+# finish it now?" card asked him twice for one job: 8 times within minutes of his approving the task, because
+# verify judged the run's card by the task's LIVE status, and his approval had already moved it from
+# Approval to Today (action_landed), so a card he had just approved read as "nothing landed".
+#   1. A task Kevin acted on after the run read its queue (a verdict whose Approved At is later than the
+#      queue's generatedAt) is a hand-back owed to the hand-back poll: never a park, never escalated,
+#      never given the no-card pass (kevin_acted_after_read).
+#   2. The generic card is gone. A task that ends a run with nothing landed and no door is sent back to
+#      its agent ONCE with a must-land instruction, kept in its own ledger (MUST_LAND_LEDGER, keyed by
+#      task id, with the run that sent it back). Only when a LATER run also lands nothing does Kevin get
+#      one card, and it carries what the robots wrote and what they could not do (no_door_brief).
+# Clocks and ledgers, never words (14 Oct 2026 ruling): nothing here reads what a run said to decide.
+MUST_LAND_LEDGER = "must-land.json"
+MUST_LAND_MARK = "MUST LAND"
+NO_DOOR_ASK = ("Two robot runs left this task with nothing landed. What they wrote and what they could not do "
+               "are below: what should its agent do?")
+# A SEND-BACK HAS A CLOCK (review of PR 1051): a task sent back that no run touches again (its agent no
+# longer built, the worklist cap passing it over, a hold that expired) would sit in the ledger for ever.
+# The sweep on every verify (sweep_must_land) cards any entry older than MUST_LAND_HOURS with nothing
+# landed since, and clears every entry whose task has landed by any route.
+MUST_LAND_HOURS = 48
+NO_DOOR_SWEPT_ASK = ("A robot left this task with nothing landed, and no run landed anything on it in the 48 hours "
+                     "after it was sent back. What it wrote and what it could not do are below: what should its "
+                     "agent do?")
+# The stamped Notes lines that mean something LANDED on a task: a card, a filing, a wall, a carry-out.
+LANDED_LINE_RE = re.compile(
+    r"^\[(?P<day>\d{1,2} \w{3} \d{4}) (?P<time>\d{2}:\d{2}) — [^\]\n]*\]\s*(?:SUBMITTED\b|FILED\b|BLOCKER OPEN\b"
+    r"|BLOCKER CLEARED\b|CARRIED OUT\b|HANDLED WITHOUT YOU\b|Escalated to Kevin\b)", re.M)
 
 
 def capacity_refusal(text):
@@ -14031,29 +15929,54 @@ def _in_process(fn, args):
     return json.loads(lines[-1]) if lines else {}
 
 
-def no_door_brief(t, tf, said, why, stamp):
-    """The decision brief for a task a run parked with no door: the task's name and the robot's own words."""
+def no_door_brief(t, tf, said, why, stamp, first=None, prepared="", swept=False):
+    """The decision brief for a task two runs left with nothing landed and no door: the task's name, what
+    each robot wrote (its own words, and the work it prepared, if any) and what it could not do. `first`
+    is the must-land ledger entry of the run that was sent back ({"at", "said", "why"}), `prepared` the
+    text of the work the robot left in its run folder. Never a bare yes or no."""
     name = _flat(t.get("name"), 200)
     desc = _flat(t.get("description"), 500)
-    robot = f"It said: \"{_flat(said)}\"." if str(said or "").strip() else "It recorded no reason."
+    first = first if isinstance(first, dict) else {}
+    first_said, first_why = str(first.get("said") or "").strip(), str(first.get("why") or "").strip()
+    sent = _utc(first.get("at"))
+    sent = sent.astimezone(LONDON).strftime("%d %b %Y %H:%M") if sent else "an earlier run"
+    wrote = [f"- First run ({sent}): " + (f"\"{_flat(first_said)}\"" if first_said else "it recorded no words."),
+             f"- Second run ({stamp}): " + (f"\"{_flat(said)}\"" if str(said or "").strip() else "it recorded no words.")]
+    if swept:
+        wrote[1] = (f"- No second run happened: nothing landed on it in the {MUST_LAND_HOURS} hours after it was sent "
+                    f"back, and no run worked it (checked {stamp}).")
     parts = [
         f"WHAT THIS IS: the task \"{name}\", which a robot was working." + (f" Its description: {desc}" if desc else ""),
-        f"WHAT HAS HAPPENED: a robot worked this task on {stamp} and made no card. {robot} Nothing holds it: "
-        f"{why}. A task left like that sits until someone notices (Kevin, 7 Oct 2026: no wall without a door), "
-        "so it has come to you.",
-        "OPTIONS:\nA. Its agent finishes the job now and brings you its card.\n"
+        f"WHAT HAS HAPPENED: a robot run left this task with nothing landed and no door, so on {sent} it was "
+        "sent back to its agent once, told to land one of three: submit its prepared work as a card, record "
+        f"the wall that stops it with `block`, or close it. "
+        + (f"No run worked it again in the {MUST_LAND_HOURS} hours since, so nothing landed. " if swept else
+           f"The next run, on {stamp}, landed none of them either. ")
+        + 
+        "Kevin, 1 Dec 2026: no more 'shall I?' cards, so this card carries what the robots wrote and what they "
+        "could not do.",
+        "WHAT THE ROBOTS WROTE:\n" + "\n".join(wrote),
+        "WHAT THEY COULD NOT DO: nothing on the board carries this task (" + _flat(why, 400) + ")"
+        + (f"; the first time: {_flat(first_why, 300)}" if first_why and first_why != why else "") + ".",
+    ]
+    if str(prepared or "").strip():
+        parts.append("THE WORK IT PREPARED (from its run folder, not yet a card), quoted on one line: \""
+                     + _flat(prepared, 1500) + "\"")
+    parts += [
+        "OPTIONS:\nA. Write in your note the piece the robots could not get (what they wrote above says what "
+        "they had), and its agent finishes the job with it and brings you the finished card.\n"
         "B. It waits: approve with the date in your note, and it comes back to the board that day.\n"
         "C. Nothing needs doing: reject this card and the task closes.",
-        "RECOMMENDED: A. The robot named nothing that will bring this back, so finishing it now is the only way "
-        "it moves.",
+        "RECOMMENDED: A. Two runs could not land it on their own, so the missing piece is the one thing that "
+        "moves it.",
     ]
     if any(not KNOCK_BACK_RE.match(e["text"]) for e in kevin_said(tf)):
-        parts.append(f"{SINCE_HEADING}: on {stamp} a robot left this task with no card and nothing lined up to "
-                     "pick it up, so it needs you again.")
+        parts.append(f"{SINCE_HEADING}: on {stamp} a second robot run left this task with nothing landed after "
+                     "it had been sent back once, so it needs you again.")
     brief = "\n\n".join(parts)
     if MONEY_ASK_RE.search(f"{NO_DOOR_ASK} {t.get('name') or ''}") and not MONEY_FIGURE_RE.search(brief):
-        brief += ("\n\nAMOUNT NOT KNOWN: the robot that left this task named no figure in its words, and none is "
-                  "read from the task here; the history below holds what is on record.")
+        brief += ("\n\nAMOUNT NOT KNOWN: the robots that left this task named no figure in their words, and none "
+                  "is read from the task here; the history below holds what is on record.")
     return brief
 
 
@@ -14096,9 +16019,10 @@ def no_card_owner_problem(t, owed):
     return ""
 
 
-def card_no_door(rec, said, why, rundir, tier1=False):
-    """Put a task a run parked with no door in Kevin's queue as a decision card, the one card every
-    such task gets. Returns what was made; raises when no card could be made."""
+def card_no_door(rec, said, why, rundir, tier1=False, first=None, swept=False):
+    """Put a task two runs left with nothing landed and no door in Kevin's queue as a decision card that
+    carries what the robots wrote and what they could not do. `first` is its must-land ledger entry.
+    Returns what was made; raises when no card could be made."""
     t, tf = task_view(rec), rec.get("fields", {}) or {}
     live = task_view(get_task(t["id"]))
     if any(i in {h["rec"] for h in HUMANS.values()} | {KEVIN_REC_ID} for i in live.get("teamMemberIds") or []):
@@ -14107,28 +16031,173 @@ def card_no_door(rec, said, why, rundir, tier1=False):
     stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
     keep_change_request(t["id"], tf)
     os.makedirs(rundir, exist_ok=True)
+    prepared = ""
+    for folder in dict.fromkeys(f for f in (rundir, str((first or {}).get("run") or "")) if f):
+        try:
+            with open(os.path.join(folder, f"{t['id']}.md"), encoding="utf-8") as fh:
+                prepared = fh.read().strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if prepared:
+            break
     path = os.path.join(rundir, f"{t['id']}-no-door-brief.md")
-    with open(path, "w") as fh:
-        fh.write(no_door_brief(t, tf, said, why, stamp))
-    got = _in_process(cmd_escalate, argparse.Namespace(
-        task=t["id"], reason=NO_DOOR_ASK, brief_file=path, tier1=bool(tier1), email=None, ref=None,
-        property=None, no_gmail=False,
-        plain_task="A robot stopped work on this task without bringing it to you, and nothing will pick it up.",
-        plain_approve="Its agent finishes the job now and brings you its card."))
+
+    def escalate(work):
+        with open(path, "w") as fh:
+            fh.write(no_door_brief(t, tf, said, why, stamp, first, work, swept))
+        return _in_process(cmd_escalate, argparse.Namespace(
+            task=t["id"], reason=NO_DOOR_SWEPT_ASK if swept else NO_DOOR_ASK, brief_file=path, tier1=bool(tier1), email=None, ref=None,
+            property=None, no_gmail=False,
+            plain_task="Two robot runs could not finish this task. Their words and what stopped them are on the card.",
+            plain_approve="Its agent finishes the job with the piece your note gives and brings you the finished card."))
+    try:
+        got = escalate(prepared)
+    except RuntimeError as e:
+        # The robot's own draft can carry a line the card gate reads as something else (an email header, a
+        # marker): the card still goes, without the draft, and says where it is.
+        if not prepared or "not ready for Kevin" not in str(e):
+            raise
+        got = escalate(f"(the robot's draft could not be quoted on the card: {_flat(str(e), 160)}; it is in "
+                       f"{os.path.join(rundir, t['id'] + '.md')})")
     if not (got.get("escalated") or got.get("alreadyEscalated")):
         raise RuntimeError(f"the decision card did not reach his queue ({json.dumps(got)[:200]})")
     return {"card": "decision"}
 
 
+def must_land_path():
+    return os.path.join(STATE_DIR, MUST_LAND_LEDGER)
+
+
+def load_must_land():
+    """{task id: {"at": iso, "run": run folder, "said": str, "why": str}}: every task sent back to its
+    agent once. A missing ledger is empty; one that cannot be read raises (the caller then reads every
+    task as sent back already, so a park becomes a card and nothing goes silent)."""
+    try:
+        with open(must_land_path()) as fh:
+            led = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"the must-land ledger cannot be read ({str(e)[:120]})") from None
+    if not isinstance(led, dict):
+        raise RuntimeError("the must-land ledger is not a mapping of task ids")
+    return led
+
+
+def kevin_acted_after_read(t, read_at):
+    """What Kevin did on the task after the run read its queue, or ''. His verdict (an approval, changes
+    requested) stamps Approved At; a verdict later than the queue's generatedAt is a hand-back owed to
+    the hand-back poll, never a park. A knock-back keeps the card at Approval, which is its own door.
+    Clocks only: no word of his is read."""
+    outcome = str(t.get("outcome") or "")
+    at = _utc(t.get("approvedAt"))
+    if not outcome or not at or not read_at or at <= read_at:
+        return ""
+    return (f"Kevin's verdict ({outcome}) at {at.astimezone(LONDON).strftime('%d %b %H:%M')} came after this run "
+            f"read its queue at {read_at.astimezone(LONDON).strftime('%H:%M')}, so it is a hand-back owed to the "
+            "hand-back poll")
+
+
+def landed_since(t, since):
+    """What landed on the task at or after SINCE (aware datetime; minute precision), or ''. Read from the
+    task alone, so any route counts (a run, a hand session, Kevin): it is at Approval, closed, on an open
+    wall, carries a verdict stamped since, or carries a stamped card, filing, wall or carry-out line since."""
+    st = str(t.get("status") or "")
+    if st in ("Approval", "Completed", "Cancelled"):
+        return f"it is {st}"
+    if task_blocker(t.get("notes")):
+        return "it is on an open wall"
+    if not since:
+        return ""
+    floor = since.astimezone(LONDON).replace(second=0, microsecond=0)
+    verdict = _utc(t.get("approvedAt"))
+    if verdict and verdict >= floor:
+        return "Kevin gave a verdict on it since"
+    for mm in LANDED_LINE_RE.finditer(str(t.get("notes") or "")):
+        try:
+            at = datetime.strptime(f"{mm.group('day')} {mm.group('time')}", "%d %b %Y %H:%M").replace(tzinfo=LONDON)
+        except ValueError:
+            continue
+        if at >= floor:
+            return "a card, filing, wall or carry-out was stamped on it since"
+    return ""
+
+
+def sweep_must_land(skip=(), rundir="", now=None, notices=None):
+    """THE SEND-BACK'S CLOCK, run by every verify whatever that run touched (the hand-back poll's verify
+    every 30 minutes included). Every must-land entry is judged on its task's live listing: landed since
+    the send-back by any route, closed, or held by a person: the entry is cleared. Older than
+    MUST_LAND_HOURS with nothing landed: the one card, carrying the first run's words and the fact that no
+    second run happened, then the entry is cleared. Kevin's dated park holds it (judged again next sweep).
+    An entry whose time cannot be read is judged as old (a card, never silence). Returns (cleared, cards,
+    problems). SKIP: the tasks this run's own no-card check already settled."""
+    now = now or datetime.now(LONDON)
+    try:
+        led = load_must_land()
+    except RuntimeError as e:
+        return set(), [], [f"{e}: no send-back can be judged, so none is cleared or carded this run"]
+    ids = [i for i in led if i not in set(skip) and NO_CARD_REC_RE.fullmatch(str(i))]
+    bad = [i for i in led if not NO_CARD_REC_RE.fullmatch(str(i))]
+    problems = [f"the must-land ledger holds an entry that names no task ({str(i)[:40]}), so it cannot be judged"
+                for i in bad]
+    if not ids:
+        return set(), [], problems
+    try:
+        recs = _list_by_id(TASKS, ids, list(AF.values()) + [SOME_DAY_FIELD, LMT_DUE_FIELD])
+    except Exception as e:                                # noqa: BLE001 — said loudly, never a pass
+        return set(), [], problems + [f"the tasks sent back to land could not be read ({str(e)[:160]}), so "
+                                      f"none is judged: {', '.join(ids)}"]
+    clear, cards = set(), []
+    people = {h["rec"] for h in HUMANS.values()} | {KEVIN_REC_ID}
+    for tid in ids:
+        entry, rec = led.get(tid), recs.get(tid)
+        if rec is None:
+            clear.add(tid)
+            if notices is not None:
+                notices.append(f"{tid} was sent back to land but is no longer a task on the board; its entry is cleared")
+            continue
+        t = task_view(rec)
+        began = _utc(entry.get("at")) if isinstance(entry, dict) else None
+        landed = landed_since(t, began) if began else (
+            f"it is {t['status']}" if t.get("status") in ("Approval", "Completed", "Cancelled") else "")
+        if landed or any(i in people for i in t.get("teamMemberIds") or []):
+            clear.add(tid)
+            continue
+        if began and now - began < timedelta(hours=MUST_LAND_HOURS):
+            continue
+        if kevin_park(t, now.date(), rec.get("fields", {}) or {}, now):
+            continue
+        first = entry if isinstance(entry, dict) else {}
+        why = (str(first.get("why") or "") if began else
+               "its send-back's time could not be read, so it is judged as overdue") or "nothing on the board carries it"
+        try:
+            card_no_door(rec, None, why, rundir or STATE_DIR,
+                         tier_match(TIER1_PATTERNS, t.get("name"), t.get("description"), t.get("notes")),
+                         first, swept=True)
+        except Exception as e:                            # noqa: BLE001 — the run fails on it, loudly
+            problems.append(f"{tid} was sent back to land {MUST_LAND_HOURS}+ hours ago with nothing landed since, "
+                            f"and no card could be made for Kevin: {str(e)[:400]}")
+            continue
+        print(f"INFO: {tid} was sent back to land and nothing landed in {MUST_LAND_HOURS} hours; it is in "
+              "Kevin's queue now as a decision card", file=sys.stderr)
+        cards.append({"task": tid, "card": "decision", "swept": True})
+        clear.add(tid)
+    try:
+        _ledger_drop(must_land_path(), load_must_land, "must-land", clear)
+    except Exception as e:                                # noqa: BLE001
+        problems.append(f"the must-land entries of {', '.join(sorted(clear))} could not be cleared: {str(e)[:200]}")
+    return clear, cards, problems
+
+
 NO_CARD_LOCK_TRIES = 50       # 0.2 s apart: ten seconds for the ledger lock, then no pass (a card)
 
 
-def start_no_card_pass(task_id, door, listed_notes, now):
-    """Start the task's one pass: the ledger entry first (the source of truth), then a Notes line for
-    reading. The ledger's read-modify-write holds an exclusive lock (signin-pickup's verify runs beside
-    the slots, lock-exempt) and writes a unique temp file in the same folder, renamed over the ledger."""
+def _ledger_add(path, loader, name, task_id, entry):
+    """Add ENTRY for TASK_ID to the JSON ledger at PATH, once. The read-modify-write holds an exclusive
+    lock (signin-pickup's verify runs beside the slots, lock-exempt) and writes a unique temp file in the
+    same folder, renamed over the ledger (scripts rules: os.replace, never in place)."""
     os.makedirs(STATE_DIR, exist_ok=True)
-    with open(pass_ledger_path() + ".lock", "a") as lock:
+    with open(path + ".lock", "a") as lock:
         for _ in range(NO_CARD_LOCK_TRIES):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -14136,27 +16205,93 @@ def start_no_card_pass(task_id, door, listed_notes, now):
             except BlockingIOError:
                 time.sleep(0.2)
         else:
-            raise RuntimeError("the pass ledger's lock stayed busy")
+            raise RuntimeError(f"the {name} ledger's lock stayed busy")
         try:
-            led = load_pass_ledger()
+            led = loader()
             if task_id in led:
-                raise RuntimeError("the ledger already holds a pass for it")
-            led[task_id] = {"began": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "door": door[:300]}
-            fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=NO_CARD_PASS_LEDGER + ".", suffix=".tmp")
+                return False          # another verify got there first (a race): the caller decides
+            led[task_id] = entry
+            fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=os.path.basename(path) + ".", suffix=".tmp")
             try:
                 with os.fdopen(fd, "w") as fh:
                     json.dump(led, fh, indent=1)
-                os.replace(tmp, pass_ledger_path())
+                os.replace(tmp, path)
             except BaseException:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
                 raise
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+    return True
+
+
+def _ledger_drop(path, loader, name, task_ids):
+    """Remove TASK_IDS from the JSON ledger at PATH, under the same lock and atomic rename as
+    _ledger_add. Returns the ids removed."""
+    task_ids = set(task_ids or ())
+    if not task_ids or not os.path.exists(path):
+        return set()
+    with open(path + ".lock", "a") as lock:
+        for _ in range(NO_CARD_LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError(f"the {name} ledger's lock stayed busy")
+        try:
+            led = loader()
+            gone = task_ids & set(led)
+            if not gone:
+                return set()
+            for i in gone:
+                led.pop(i, None)
+            fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=os.path.basename(path) + ".", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as fh:
+                    json.dump(led, fh, indent=1)
+                os.replace(tmp, path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+            return gone
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def start_no_card_pass(task_id, door, listed_notes, now):
+    """Start the task's one pass: the ledger entry first (the source of truth), then a Notes line for
+    reading."""
+    if not _ledger_add(pass_ledger_path(), load_pass_ledger, "pass", task_id,
+                       {"began": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "door": door[:300]}):
+        raise RuntimeError("the ledger already holds a pass for it")
     append_note_checked(task_id, listed_notes, f"[{now.strftime('%d %b %Y %H:%M')} — agent-dispatch] {NO_CARD_PASS_MARK} "
                                                f"({NO_CARD_PASS_HOURS} hours, once): left with no card at a door, "
-                                               f"{door}. Left with no card again after the 48 hours, it comes to "
-                                               "Kevin as a card.")
+                                               f"{door}. Left with nothing landed again after the 48 hours, it goes "
+                                               "back to its agent once with a must-land instruction, then to Kevin "
+                                               "as a card.")
+
+
+def send_back_once(task_id, said, why, listed_notes, now, run):
+    """Send a task a run left with nothing landed and no door back to its agent, once: the must-land
+    ledger entry first (the source of truth, with the run that sent it back), then a Notes line the
+    next run reads. The task stays with its agent and in its lane, so the next run is handed it again.
+    Returns False, writing nothing, when another verify sent it back first (two verifies racing on one
+    task: not a failure)."""
+    if not _ledger_add(must_land_path(), load_must_land, "must-land", task_id,
+                       {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "run": run,
+                        "said": " ".join(str(said or "").split())[:600],
+                        "why": " ".join(str(why or "").split())[:400]}):
+        return False
+    append_note_checked(task_id, listed_notes, f"[{now.strftime('%d %b %Y %H:%M')} — agent-dispatch] {MUST_LAND_MARK} "
+                                               "(once): a run left this task with nothing landed and nothing lined up "
+                                               "to pick it up. The next run on it must land one of three: submit the "
+                                               "prepared work as its card, record the wall that stops it with block, "
+                                               "or complete it. If that run lands nothing either, Kevin gets one card "
+                                               "carrying what the robots wrote and what they could not do.")
+    return True
 
 
 def _retry_once(read):
@@ -14184,12 +16319,17 @@ def _list_by_id(table, ids, fields):
     return out
 
 
-def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, landed=None, notices=None):
-    """Check every task this run left with no card, and in the final control start a door's one pass or
-    put the task in Kevin's queue. Returns (settled, doors, cards, problems): `settled` is the task ids
-    whose park is answered here (a door, a card made, or a problem of its own), so the generic "action
-    failed" line does not repeat it. A read that fails is a problem, never a pass. LANDED(action) says
-    whether a reported outcome is on the board; NOTICES collects what is said loudly without failing."""
+def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, landed=None, notices=None,
+                    read_at=None, handbacks=None):
+    """Check every task this run left with no card, and in the final control start a door's one pass,
+    send it back to its agent once (MUST LAND), or, when a later run lands nothing again, put it in
+    Kevin's queue. Returns (settled, doors, cards, problems): `settled` is the task ids whose park is
+    answered here (a hand-back, a door, a send-back, a card made, or a problem of its own), so the generic
+    "action failed" line does not repeat it; `doors` includes each send-back (with "sentBack": True).
+    A read that fails is a problem, never a pass. LANDED(action) says whether a reported outcome is on
+    the board; NOTICES collects what is said loudly without failing. READ_AT is when the run read its
+    queue (its generatedAt, aware): a task Kevin gave a verdict on after it is a hand-back, listed in
+    HANDBACKS, never a park (kevin_acted_after_read)."""
     said = parked_tasks(actions, owed_new, landed)
     if not said:
         return set(), [], [], []
@@ -14207,6 +16347,17 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
         if notices is not None:
             notices.append(msg)
     try:
+        sent_back = load_must_land()
+    except RuntimeError as e:
+        # Every task reads as sent back already by an earlier run: a park becomes a card, never silence.
+        sent_back = {tid: {"at": "unreadable", "run": ""} for tid in said}
+        msg = (f"{e}: every task reads as sent back once already this run, so each task left with nothing "
+               "landed and no door comes to Kevin as a card")
+        print(f"WARNING: {msg}", file=sys.stderr)
+        if notices is not None:
+            notices.append(msg)
+    run_key = os.path.abspath(rundir) if rundir else ""
+    try:
         recs = _list_by_id(TASKS, list(said), fields)
         views = {i: task_view(r) for i, r in recs.items()}
         recs.update(_list_by_id(TASKS, [i for tid, w in said.items() if tid in views
@@ -14223,6 +16374,25 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
                             "cannot be checked")
             continue
         t = task_view(rec)
+        acted = kevin_acted_after_read(t, read_at)
+        if acted:
+            # One card per job, part 1: his verdict landed after the run read its queue (his approval moves
+            # a card it made from Approval to Today, which reads as "nothing landed"). The hand-back poll
+            # carries it out; it is never parked, escalated or given the pass.
+            settled.add(tid)
+            if handbacks is not None:
+                handbacks.append({"task": tid, "why": acted})
+            print(f"INFO: {tid} was not parked: {acted}", file=sys.stderr)
+            continue
+        if t.get("outcome") in APPROVED and stands_refused_since(tid, t.get("approvedAt"), read_at):
+            # Your approval stands (1 Dec 2026): the run resubmitted the very card he approved and was refused
+            # with nothing written. The approval stands, so it is a carry-out owed to the hand-back poll.
+            settled.add(tid)
+            why = "its submit was the card Kevin already approved, refused with his approval kept: a carry-out owed"
+            if handbacks is not None:
+                handbacks.append({"task": tid, "why": why})
+            print(f"INFO: {tid} was not parked: {why}", file=sys.stderr)
+            continue
         if task_blocker(t["notes"]):
             continue      # a wall has its own owner and wake: the blocker loop's, never this rule's
         owner = no_card_owner_problem(t, tid in set(owed_new))
@@ -14251,16 +16421,53 @@ def settle_no_cards(actions, dry_run=False, rundir="", owed_new=(), now=None, la
         if door:
             doors.append({"task": tid, "door": door})
             continue
+        first = sent_back.get(tid)
+        if isinstance(first, dict) and landed_since(t, _utc(first.get("at"))):
+            # It landed after that send-back (a card, a wall, a close, by any route): this miss is a first one.
+            try:
+                _ledger_drop(must_land_path(), load_must_land, "must-land", {tid})
+                first = None
+            except Exception as e:                        # noqa: BLE001 — kept: a card rather than silence
+                problems.append(f"{tid}'s old send-back could not be cleared: {str(e)[:160]}")
+        # The send-back this very run made (a second verify of the same run) is not a second run.
+        again = first is not None and not (run_key and str((first or {}).get("run") or "") == run_key)
         if dry_run:
             problems.append(
-                f"{tid} was left with no card and no door: {why}. The control will put it in Kevin's queue as "
-                "a card. Submit its card yourself, or give it a door: an open task by its id, due within "
+                f"{tid} was left with nothing landed and no door: {why}. The control will "
+                + ("put it in Kevin's queue as a card, because it was sent back once already and this run "
+                   "landed nothing either" if again else
+                   "send it back to its agent once with a must-land instruction") +
+                ". Land it yourself now: submit its prepared work as its card, record the wall that stops it "
+                "with block, or complete it. Or give it a door: an open task by its id, due within "
                 f"{NO_CARD_DOOR_DAYS} days; an event with its day and clock time in the next "
                 f"{NO_CARD_PASS_HOURS} hours, in an agent note on the task; or Kevin's park on it. A door buys "
                 f"one {NO_CARD_PASS_HOURS}-hour pass, once")
             continue
+        if first is not None and not again:
+            doors.append({"task": tid, "door": "sent back to its agent once this run (must land)", "sentBack": True})
+            continue
+        if first is None:
+            try:
+                if not send_back_once(tid, words, why, t["notes"], now, run_key):
+                    print(f"INFO: {tid} was sent back by another verify at the same moment; nothing more written",
+                          file=sys.stderr)
+            except Exception as e:                        # noqa: BLE001 — said loudly, whichever half failed
+                try:
+                    held = tid in load_must_land()
+                except RuntimeError:
+                    held = False
+                if not held:
+                    problems.append(f"{tid} was left with nothing landed and no door ({why[:160]}), and it could "
+                                    f"not be sent back to its agent: {str(e)[:200]}")
+                    continue
+                problems.append(f"{tid}'s send-back is in the ledger, but its Notes line was not written: "
+                                f"{str(e)[:200]}")
+            print(f"INFO: {tid} was left with nothing landed and no door; it goes back to its agent once with a "
+                  f"must-land instruction — {why[:160]}", file=sys.stderr)
+            doors.append({"task": tid, "door": "sent back to its agent once (must land)", "sentBack": True})
+            continue
         try:
-            made = card_no_door(rec, words, why, rundir or STATE_DIR, tid in tier1)
+            made = card_no_door(rec, words, why, rundir or STATE_DIR, tid in tier1, first)
         except Exception as e:                            # noqa: BLE001 — the run fails on it, loudly
             problems.append(f"{tid} was left with no card and no door ({why[:200]}), and no card could be "
                             f"made for Kevin: {str(e)[:400]}")
@@ -14349,11 +16556,16 @@ def cmd_verify(args):
 
     # NO SILENT PARKING (Kevin, 14 Oct 2026): a task left with no card has a door that exists, or
     # the final control puts it in his queue. Read before the failures, which it settles.
-    no_card_notices = []
+    no_card_notices, handed_back = [], []
     settled, doors, no_door_cards, no_card_problems = settle_no_cards(
         actions, dry_run, rundir, owed_new_work(queue, handback_only, owed_override), landed=landed,
-        notices=no_card_notices)
+        notices=no_card_notices, read_at=_utc((queue or {}).get("generatedAt")), handbacks=handed_back)
     problems += no_card_problems
+    # THE SEND-BACK'S CLOCK: every verify, whatever this run touched. The self-check writes nothing.
+    swept_cards = []
+    if not dry_run:
+        _cleared, swept_cards, swept_problems = sweep_must_land(skip=settled, rundir=rundir, notices=no_card_notices)
+        problems += swept_problems
     rested = []
     ledger = ledger_last_events() if failed else {}
     for a in failed:
@@ -14395,7 +16607,8 @@ def cmd_verify(args):
         if b and since and run_start and since < run_start:
             known_parked.add(pid)
     # A task parked at a door, or put in Kevin's queue by the control, is not owed again.
-    excused_no_card = [d["task"] for d in doors] + [c["task"] for c in no_door_cards]
+    excused_no_card = ([d["task"] for d in doors] + [c["task"] for c in no_door_cards]
+                       + [h["task"] for h in handed_back])
     silent = silent_run_problem(report, queue, handback_only, rested + excused_no_card, known_parked,
                                 owed_override, alerted_before)
     if silent:
@@ -14700,9 +16913,12 @@ def cmd_verify(args):
                       "worklistAtStart": counts.get("worklist", 0),
                       # Failed on a wall already on record: listed, never hidden.
                       "restedOnWall": rested,
-                      # Left with no card at a door that exists, and put in Kevin's queue with none.
-                      "parkedWithDoor": doors,
-                      "cardedNoDoor": no_door_cards,
+                      # Left with no card at a door that exists (or sent back once to land), and put in
+                      # Kevin's queue with none after a second run; and the hand-backs his verdict made.
+                      "parkedWithDoor": [d for d in doors if not d.get("sentBack")],
+                      "sentBackToLand": [d["task"] for d in doors if d.get("sentBack")],
+                      "cardedNoDoor": no_door_cards + swept_cards,
+                      "handBackOwed": handed_back,
                       **({"noCardNotices": no_card_notices} if no_card_notices else {}),
                       "dryRun": dry_run}))
 
@@ -17066,6 +19282,66 @@ def main():
     du.add_argument("date", help="YYYY-MM-DD, today or later")
     du.add_argument("--why", required=True, help="the reason, in a sentence")
     du.add_argument("--quote", required=True, help="Kevin's own words from his feedback on the task, verbatim")
+    du.add_argument("--approved-on", default="", metavar="RULINGTASKID",
+                    help="the task Kevin's approval of THIS move is recorded on, when it is not this task "
+                         "(an approved card that rules on others). That task must carry a real approval "
+                         "(the gate, an Approved At after it existed, an approved verdict), --quote must be "
+                         "his words on it, and those words must name this task's record id or its name. A "
+                         "past date is allowed only here, and only when his words name that day.")
+
+    mr = sub.add_parser("merge-received",
+                        help="the only maker of a pack: join PDFs as received, unchanged and in order, into "
+                             "<inbound>/_packs/<task>/<name>.pdf and print the email's ATTACH line (finding 1545)")
+    mr.add_argument("--task", required=True, metavar="TASKID", help="the task the pack is for")
+    mr.add_argument("--out", required=True, metavar="NAME.pdf",
+                    help="the pack's file name: letters, digits, dash, underscore and space, ending .pdf")
+    mr.add_argument("sources", nargs="+", metavar="SOURCE", help="each PDF as received, in order")
+
+    hd = sub.add_parser("hard-deadline-off",
+                        help="untick a Hard Deadline on Kevin's approval recorded on another task")
+    hd.add_argument("task")
+    hd.add_argument("--why", required=True, help="the reason, in a sentence")
+    hd.add_argument("--approved-on", required=True, metavar="RULINGTASKID",
+                    help="the task his approval of the untick is recorded on (there is no other route)")
+    hd.add_argument("--quote", required=True, help="his own words on that task, verbatim, naming this task")
+
+    cc = sub.add_parser("clear-completion",
+                        help="blank the Completion Date on an OPEN task (not Completed), on Kevin's approval "
+                             "recorded on a card that names the task and the field")
+    cc.add_argument("task")
+    cc.add_argument("--why", required=True, help="the reason, in a sentence")
+    cc.add_argument("--approved-on", required=True, metavar="RULINGTASKID",
+                    help="the card his approval of the clear is recorded on (there is no other route)")
+    cc.add_argument("--quote", required=True,
+                    help="his approved words on that card, verbatim, naming this task and 'Completion Date'")
+
+    dr = sub.add_parser("delete-rows",
+                        help="delete rows Kevin approved deleting, from a table on the DELETE_ALLOWED "
+                             "allowlist in this file")
+    dr.add_argument("table", metavar="TABLEID", help="the table to delete from (must be allowlisted)")
+    dr.add_argument("--ids", required=True, metavar="rec1,rec2",
+                    help=f"the record ids to delete, comma separated, at most {DELETE_MAX_IDS} "
+                         "(one Airtable request, so a run can never half-delete)")
+    dr.add_argument("--task", required=True, metavar="TASKID",
+                    help="the task carrying Kevin's approval of the delete")
+    dr.add_argument("--quote", required=True,
+                    help="his approved words on that task, verbatim, naming the table or its rows")
+
+    rf = sub.add_parser("record-field",
+                        help="rewrite one allowlisted field on one record to the value Kevin approved")
+    rf.add_argument("record", metavar="RECORDID", help="the record to change")
+    rf.add_argument("--table", required=True, metavar="TABLEID", help="the table that record is in")
+    rf.add_argument("--field", required=True, metavar="NAME",
+                    help='the field, as RECORD_FIELD_ALLOWED spells it (e.g. "Notes")')
+    rf.add_argument("--task", required=True, metavar="TASKID",
+                    help="the task carrying Kevin's approval of the edit")
+    rf.add_argument("--quote", required=True,
+                    help="his approved words on that task, verbatim, naming the record and the field")
+    rf.add_argument("--expect-before", required=True, metavar="FILE",
+                    help="a file holding the value the field must read NOW, byte for byte; a mismatch "
+                         "or a blank read refuses and writes nothing")
+    rf.add_argument("--after", required=True, metavar="FILE",
+                    help="a file holding the value to write: --expect-before with whole lines removed")
 
     rp = sub.add_parser("restore-park",
                         help="put back Kevin's own park (an agent-dispatch 'Parked until' line) that a fold undid")
@@ -17104,9 +19380,19 @@ def main():
     c.add_argument("--evidence", default="",
                    help="what proves the job is done (a merge commit, a receipt); written to Notes "
                         "with the close")
+    c.add_argument("--approved-on", default="", metavar="RULINGTASKID",
+                   help="the task Kevin's approval of THIS close is recorded on, when this task carries no "
+                        "verdict of its own (an approved card that rules on others). Same bar as `due "
+                        "--approved-on`: a real approval on that task, --quote his words on it, naming this "
+                        "task. Never over a live verdict, a card at Approval or a park that stands.")
+    c.add_argument("--quote", default="",
+                   help="with --approved-on: his own words on the ruling task, verbatim, naming this task")
     c.add_argument("--not-signed", default="", metavar="REASON",
                    help="a SIGN AS KEVIN task the robot did not sign: say what happened instead; "
                         "recorded in Notes")
+    c.add_argument("--not-sent", dest="not_sent", default="", metavar="REASON",
+                   help="an approved SIGN carry-out whose document was NEVER sent (moot or withdrawn): say "
+                        "why, with --evidence; refused when any ledger or a SENT stamp shows it went")
     c.add_argument("--diary-not-written", default="", metavar="REASON",
                    help="an approved diary card calendar-write.py did not write: say why; "
                         "recorded in Notes")
@@ -17285,6 +19571,9 @@ def main():
             "handover": cmd_handover, "submit": cmd_submit_group, "roy-followups": cmd_roy_followups,
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,
+            "hard-deadline-off": cmd_hard_deadline_off, "clear-completion": cmd_clear_completion,
+            "merge-received": cmd_merge_received,
+            "delete-rows": cmd_delete_rows, "record-field": cmd_record_field,
             "complete": cmd_complete, "verify": cmd_verify,
             "score": cmd_score, "reconcile": cmd_reconcile,
             "lessons": cmd_lessons, "trial-settle": cmd_trial_settle, "revise": cmd_revise, "retype": cmd_retype,

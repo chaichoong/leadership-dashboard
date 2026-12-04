@@ -23,6 +23,8 @@ from datetime import datetime, timezone, timedelta
 spec = importlib.util.spec_from_file_location('d', ${JSON.stringify(DISPATCH)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+# The fixture holder is an AI agent: since fix 4 (2 Dec 2026) a wake never touches a task a person holds.
+m.ALL_AGENTS.setdefault("recAgentAaaaaaaaa", dict(next(v for v in m.ALL_AGENTS.values() if v.get("agent") == "worker-builder")))
 AF = m.AF
 TASKS, WRITES, LEDGER = {}, [], []
 def rec(i, notes="", status="Today", outcome="", name="INSURANCE: Example Lane cover", approved_at="",
@@ -401,6 +403,7 @@ print(json.dumps({"surfaced": sorted(s["task"] for s in res["surfaced"]),
     writeFileSync(dir + '/recPlanGoodAaaaaa.json', JSON.stringify(good));
     writeFileSync(dir + '/recPlanBadAaaaaaa.json', JSON.stringify(bad));
     const r = py(setup + `
+m.ALL_AGENTS.pop("recAgentAaaaaaaaa", None)   # this card is linked to no real agent (see below)
 m.HANDOVER_DIR = ${JSON.stringify(dir)}
 m.STATE_DIR = ${JSON.stringify(dir)}
 CREATED = []

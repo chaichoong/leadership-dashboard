@@ -18,7 +18,7 @@ THE CHAIN (one daily run, in this order)
                  separately (TO-EACH), every 14 days while a room is vacant and ready, 28 with none.
                  Every number of rooms anyone outside is told counts ONLY rooms vacant and ready
                  today, never rooms in works or room moves (FREE_NOW, Kevin, 14 Oct to 11 Nov 2026)
-  4. adverts     one task for Roy per town with a room ready: SpareRoom, OpenRent, Gumtree, Find My
+  4. adverts     one task for Roy per town with a room ready: OpenRent, Gumtree, DSS Move, Find My
                  Move and Facebook copy, each with its own form link so the channel is recorded
   5. referral    one card per town with a room ready, every 28 days: current UC tenants aged 35+
                  hear about the £50 bonus
@@ -55,6 +55,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -71,6 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # (tests/approval-gate-defaults.test.js refuses a script that defines its own sender).
 sys.path.insert(0, HERE)
 from agent_email_format import PROPERTY_SENDER as SENDER, TO_EACH_MAX  # noqa: E402
+import roy_mail                                                               # noqa: E402
 
 LONDON = ZoneInfo("Europe/London")
 BASE = "appnqjDpqDniH3IRl"
@@ -192,11 +194,27 @@ KEEPWARM_AFTER_DAYS, ARCHIVE_AFTER_DAYS = 30, 180
 # asked for consent: "They gave us this information to be a potential tenant", and only those whose date
 # of birth puts them at 35 or over). One card of up to TO_EACH_MAX a week while rooms are open.
 PAST_EMAIL_EVERY_DAYS = 7
-# Adverts are posted in a session from info@'s SpareRoom and OpenRent accounts, not by Roy (Kevin, 30 Sep
+# Adverts are posted in a session from info@'s OpenRent and Gumtree accounts, not by Roy (Kevin, 30 Sep
 # 2026: "We need to do the adverts"). Each live advert is recorded on a TENANT ADVERTS task as a line
-# "ADVERT LIVE: <site> <url>", and every run checks each page still shows the room.
-ADVERT_RE = re.compile(r"^ADVERT LIVE: (\S+) (https?://\S+)", re.M)
+# "ADVERT LIVE: <site> <url> FROM <date> UNTIL <date>" (the dates are optional: SpareRoom's free ad stops
+# after 28 days), and every run checks each page still offers the room. A taken-down page still opens and
+# still names the town, so these words on it mean it is gone (1 Dec 2026: our SpareRoom ad deactivated in
+# 2025 and an OpenRent one let in 2023 both read as live).
+ADVERT_RE = re.compile(r"^ADVERT LIVE: (\S+(?: Move)?) (https?://\S+)(?: FROM (\d{4}-\d\d-\d\d))?"
+                       r"(?: UNTIL (\d{4}-\d\d-\d\d))?", re.M)
+ADVERT_GONE_RE = re.compile(r"not currently accepting applications|no longer available for rent|"
+                            r"no longer available on OpenRent", re.I)
+ADVERT_RENEW_DAYS = 4        # the monitor asks for the renewal this many days before an advert's last day
 BONUS_AMOUNT = 50
+# Renters' Rights Act 2025 s.56 (in force 1 May 2026): anything that advertises or offers a letting in
+# writing must state ONE exact rent, and gov.uk's landlord guide counts emails, texts and online adverts
+# (read 1 Dec 2026; up to GBP 7,000 each time). "The rent matches the one-bedroom rate" is not a figure,
+# and every email from 30 Sep to 26 Nov 2026 said only that. The figure is the one-bedroom LHA for the
+# Cambridge area (CB9 and CB7), GBP 207.12 a week, the rent on every new single-room agreement here; it
+# is drift-tested against js/growth-plan-model.js. A town with no figure, or a figure past RENT_VALID_TO,
+# gets no email and no advert, and the monitor says so: a held email is recoverable, a wrong one is not.
+ROOM_RENTS = {"Haverhill": "897.52", "Soham": "897.52"}
+RENT_VALID_TO = date(2027, 3, 31)
 # Towns that always get the quiet "register now" mail-out, openings or not: the home cluster.
 HOME_TOWNS = ("Haverhill",)
 # Referrers who serve people near a town. Kevin, 25 Sep 2026 (card review): Haverhill only for now,
@@ -239,11 +257,15 @@ SECURING_WARN_DAYS = 21        # securing a room this long without moving in sho
 DOCS_SUBJECT = "Your room with Agile Lets: what we need to hold it"
 DOCS_REPLIED = "DOCS REPLIED"  # stamped on the lead's Notes when they answer the documents email
 FUNNEL_DAYS = 30
-# Roy's replies to a viewings list, recorded on HIS task by roy-assistant.py task-update as
-# "[25 Sep 2026 14:00 Roy Lavin via his assistant, recREQ] his words" (ROY_TASK_NOTE_TAG there).
-# Group 1 is the whole header (unique per line: minute + request id), group 2 the date, 3 his words.
-ROY_LINE_RE = re.compile(r"^\[((\d{1,2} \w{3} \d{4})[^\]]*Roy Lavin via his assistant, rec\w+)\]\s*(.*?)(?=\n\s*\n\[|\Z)",
-                         re.M | re.S)
+# Roy's replies to one of his lists, as a line on HIS task. Two writers: roy-assistant.py task-update
+# ("[25 Sep 2026 14:00 Roy Lavin via his assistant, recREQ] his words", until that door was paused on
+# 6 Oct 2026) and, since 1 Dec 2026, this script, from the email he sends back to info@ from his own
+# Gmail ("[3 Nov 2026 20:49 Roy Lavin by email, <message id>] his words"; see roy_mail.py, shared with
+# roy-assistant.py). Group 1 is the
+# whole header (unique per line), group 2 the date, 3 his words.
+ROY_LINE_RE = re.compile(r"^\[((\d{1,2} \w{3} \d{4})[^\]]*Roy Lavin (?:via his assistant, rec\w+|by email, \w+))\]\s*"
+                         r"(.*?)(?=\n\s*\n\[|\Z)", re.M | re.S)
+ROY_MAIL_WINDOW_DAYS = 60
 # What Roy's words about one person mean. The negative readings are taken out of the text first,
 # so "not interested" never also reads as "interested"; a positive reading counts only when no
 # negation is left ("not booked yet", "cancelled the viewing", "didn't come"). Two different
@@ -278,7 +300,7 @@ UNCLEAR = "unclear"
 ASK_IDIOM_YES = re.compile(r"\bno (problems?|issues?|worries)\b", re.I)
 ASK_UNSURE = re.compile(r"\b(not sure|unsure|don'?t know|dunno|maybe|possibly|might|depends|not yet)\b", re.I)
 ASK_NEGATIVE = re.compile(
-    r"\b((please )?(do not|don'?t|dont|never|not|wouldn'?t|won'?t|shouldn'?t) (ask|email|contact|bother|include|message)\w*"
+    r"\b((please )?(do not|don'?t|dont|never|not|wouldn'?t|won'?t|shouldn'?t) (ask|email|contact|bother|include|message|send)\w*"
     r"( (him|her|them))?"
     r"|leave (him|her|them|it) (alone|out|off)|leave (him|her|them)\b"
     r"|(\w*n'?t|not) (happy|keen|willing|interested|reliable|suitable|a good (fit|idea|one))"
@@ -289,6 +311,13 @@ ASK_POSITIVE = re.compile(r"\b(yes|yeah|yep|yup|ok|okay|fine|sure|ask|go ahead|h
 ASK_ALL = re.compile(r"\b(all|everyone|everybody|the rest|the others|rest of them|each of them|both)\b", re.I)
 ASK_EXCEPT = re.compile(r"\b(except|apart from|other than|but not|besides|excluding|not including)\b", re.I)
 ASK_SPLIT = re.compile(r"\n+|;|(?<=[.!?])\s+")
+# A phone email wraps one sentence over two lines ("Please send this to all tenants / apart from Jan"):
+# a next line that opens with an exception, or in lower case, carries the line before it on.
+ASK_WRAP = re.compile(r"[ \t]*\n+[ \t]*(?=(?:except|apart from|other than|but not|besides|excluding|not including)\b|[a-z])")
+# "Send this to all tenants" is a yes for everyone, but only as an instruction and only with an "all":
+# "I'll send you Alan's answer" is neither (Roy's real reply, 3 Nov 2026).
+ASK_SEND_ALL = re.compile(r"\b(send|email|message|contact)\b", re.I)
+ASK_LATER = re.compile(r"\b(i'?ll|i will|will|later|tomorrow|when|once|before|until|wait|hold)\b", re.I)
 # A first name alone never stands for a person when it is also an everyday word ("Will come
 # Tuesday", "Mark it done"): only the full name counts for these.
 COMMON_WORD_NAMES = {
@@ -300,6 +329,16 @@ COMMON_WORD_NAMES = {
     "robin", "angel", "cliff", "clay", "sky", "storm", "river", "brook", "glen", "dale", "rocky",
 }
 ROY_SEEN = os.path.expanduser("~/knowledge-os/logs/tenant-leads/roy-seen.json")
+# Roy is also TEXTED about each applicant handed to him (Kevin, 2 Dec 2026: "text Roy when we've got an
+# applicant ... sometimes he misses emails because he gets so many of them"). His viewing lists went
+# unanswered for up to 62 days. One text per applicant, ever: a ledger written before each send keeps it
+# at most once, and a send whose outcome is unknown is never repeated. His mobile is kept in a private
+# file, never in this public repo; with no file, or with Kevin's text switch off, nothing is texted and the
+# run says so. It goes the way every Agile Lets text goes: ClickSend's email-to-text from info@.
+ROY_MOBILE_FILE = os.path.expanduser("~/.config/od/roy-mobile")
+TEXT_SWITCH = os.path.expanduser("~/.config/od/text-sending-on")
+ROY_TEXTED = os.path.expanduser("~/knowledge-os/logs/tenant-leads/roy-texted.json")
+ROY_TEXT_MAX = 300
 ROY_UNCLEAR_SHOW_DAYS = 7      # an unreadable line of Roy's stays on the monitor this long
 OPEN_TASK_STATES = ("Completed", "Cancelled")
 QUALIFIED_STAGES = ("Qualified", "With Roy")
@@ -307,6 +346,7 @@ BOOKED = "Viewing booked"
 APPROVED = ("Approved as-is", "Approved with minor edits")
 SENT_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})[^\]]*— send-email\] SENT: mail-out", re.M)
 PARTIAL_RE = re.compile(r"— send-email\] PARTIAL: mail-out")
+SUBMITTED_RE = re.compile(r"agent-dispatch\] SUBMITTED \(round \d+\) as (\w+)")
 IDS_RE = re.compile(r"^TENANT CHAIN IDS: (.*)$", re.M)
 SETTLED_MARK = "TENANT CHAIN SETTLED"
 # Replies to the chain's emails, read from info@ (step 1). The window is 30 days and each message is
@@ -519,7 +559,7 @@ def load(day):
                                "the read is broken, not the business empty")
     data["sentThreads"] = sent_threads(data["tasks"])
     data["linkLive"] = link_works()
-    data["advertChecks"] = {url: advert_up(url) for _, url, _ in adverts_live(data)}
+    data["advertChecks"] = {url: advert_up(url) for _, url, _, _ in adverts_live(data)}
     # The compliance book (agent-dispatch's reading, the one the Property Compliance page draws) says
     # what each house holds. Unreadable is recorded, never taken as "all in order".
     try:
@@ -862,6 +902,53 @@ def by_lead(data, kind):
     return out
 
 
+def uk_mobile(raw):
+    """A UK mobile in +447 form, or "" when it is not one (the same reading as send-text.py)."""
+    digits = re.sub(r"[^\d+]", "", str(raw or ""))
+    if digits.startswith("00"):
+        digits = "+" + digits[2:]
+    if digits.startswith("07"):
+        digits = "+44" + digits[1:]
+    elif digits.startswith("447"):
+        digits = "+" + digits
+    return digits if re.fullmatch(r"\+447\d{9}", digits) else ""
+
+
+def roy_text_body(lead, day):
+    """The text Roy gets about one applicant: who, how old, what they need, how to reach them. Never more
+    than one text's worth; the email on his viewings list carries the rest."""
+    f = lead["fields"]
+    name = " ".join(str(f.get(L["name"]) or "an applicant").split())[:40]
+    dob, move = parse_day(f.get(L["dob"])), parse_day(f.get(L["moveBy"]))
+    town = next(iter(lead_areas(lead)), "a room")
+    bits = [f"New room applicant for {town}: {name}"]
+    if dob:
+        bits.append(f"aged {age_on(dob, day)}")
+    bits.append("on Universal Credit")
+    bits.append(f"wants to move by {fmt_day(move)}" if move else "no move date given")
+    phone = " ".join(str(f.get(L["phone"]) or "").split())[:20]
+    body = (", ".join(bits) + ". " + (f"Mobile {phone}. " if phone else "No number given, email only. ")
+            + "Please call to book a viewing. The details are on your viewings email from info@. Agile Lets")
+    return body[:ROY_TEXT_MAX]
+
+
+def roy_texted_file():
+    try:
+        with open(ROY_TEXTED) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
+def save_roy_texted(state):
+    """Atomic: a half-written ledger would text Roy about everyone again (python-scripts rule)."""
+    os.makedirs(os.path.dirname(ROY_TEXTED), exist_ok=True)
+    tmp = ROY_TEXTED + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, ROY_TEXTED)
+
+
 def first_name(lead):
     return (str(lead["fields"].get(L["name"]) or "").split() or ["there"])[0].title()
 
@@ -908,15 +995,18 @@ def movein_task(data, lead, opens, rb, day):
 
 def docs_card(data, lead, town, day):
     """The one email asking a person who is securing a room for their UC statement and a reference."""
-    e = email_of(lead["fields"].get(L["email"]))
-    body = (f"Hello {first_name(lead)},\n\nThank you for choosing a room with Agile Lets in {town}. To hold it "
+    e, rent = email_of(lead["fields"].get(L["email"])), room_rent(town, day)
+    if not rent:
+        return None
+    body = (f"Hello {first_name(lead)},\n\nThank you for choosing a room with Agile Lets in {town}. The rent is "
+            f"£{rent} a month. To hold it "
             f"for you, please send us these with our two-minute form: {docs_link(lead)}\n\n"
             "1. Your latest Universal Credit statement showing the housing element. A screenshot of the "
             "statement in your UC journal is fine.\n"
             "2. The name and phone number or email of someone who can give you a reference: a previous "
             "landlord or a support worker.\n\n"
             "If the form does not work for you, reply to this email with them instead.\n\n"
-            "I will also check your photo ID in person before you move in. It is the right to rent check "
+            "We will also check your photo ID in person before you move in. It is the right to rent check "
             "the law asks every landlord to make.\n\n"
             "If you would rather not hear from us, reply STOP.")
     return {"kind": "docs", "town": town, "name": f"{PREFIXES['docs']}{first_name(lead)} for a room in {town} {fmt_day(day)}",
@@ -987,6 +1077,16 @@ def sent_days(tasks):
 
 
 # ─── emails (cards) ──────────────────────────────────────────────────
+def room_rent(town, day):
+    """'897.52', the exact monthly rent a room in this town is offered at, or '' when none is on file."""
+    return ROOM_RENTS.get(town, "") if day <= RENT_VALID_TO else ""
+
+
+def priced(towns, day):
+    """The towns whose rooms have an exact rent on file today: the only ones anything written goes out for."""
+    return {t: o for t, o in towns.items() if room_rent(t, day)}
+
+
 def rooms_line(opens):
     """(rooms, streets, when) as an outside reader is told them: ONLY rooms vacant and ready today. A room
     in works, a Growth Plan room move, a notice or a room kept for a move is never counted (Kevin's four
@@ -999,7 +1099,7 @@ def rooms_line(opens):
 
 def email_block(to_each, subject, body, record, carry):
     return (f"{record}\nTO-EACH: {', '.join(to_each)}\nFROM: {SENDER}\nSUBJECT: {subject}\n---\n"
-            f"{body.strip()}\n\nKind regards\nRoy Lavin\nAgile Lets\n\n"
+            f"{body.strip()}\n\nKind regards\nAgile Lets\n\n"
             f"**Carrying this out will involve:** {carry}")
 
 
@@ -1024,20 +1124,22 @@ def mailout_body(towns, day):
                 continue
             parts.append(f"- {town}: {n} room{'s' if n != 1 else ''} {when}, in "
                          f"{'a shared house' if n == 1 else 'shared houses'} on "
-                         f"{', '.join(streets) or 'a street in ' + town}.")
+                         f"{', '.join(streets) or 'a street in ' + town}. "
+                         f"The rent is £{room_rent(town, day)} a month{' for each room' if n != 1 else ''}.")
         where = " and ".join(open_towns)
         return (f"Rooms in {where} for single adults aged 35+ on Universal Credit",
                 f"Hello,\n\nAgile Lets has rooms for single adults aged 35 or over who claim Universal Credit:\n\n"
                 + "\n".join(parts) + "\n\n"
-                "The rent matches the one-bedroom Local Housing Allowance rate, so the housing element covers it. "
+                "That is the one-bedroom Local Housing Allowance rate, so the housing element covers it. "
                 "We welcome people moving on from hostels, supported housing or sofa surfing.\n\n"
                 "If you work with someone who needs a room, please ask them to fill in our two-minute form, "
                 f"or fill it in with them:\n{link}\n\nWe reply to everyone who fits.\n\n"
                 "If you would rather not hear from us, reply STOP and we will take you off our list.")
     where = " and ".join(t for t, _ in towns)
+    rents = sorted({room_rent(t, day) for t, _ in towns} - {""})
     return (f"Rooms in {where} for single adults aged 35+ on Universal Credit",
             f"Hello,\n\nAgile Lets lets rooms in {where} to single adults aged 35 or over who claim Universal "
-            "Credit. Rooms come up through the year, and the rent matches the one-bedroom Local Housing "
+            f"Credit. Rooms come up through the year at £{' or £'.join(rents)} a month, the one-bedroom Local Housing "
             "Allowance rate.\n\nIf you work with someone who needs one, please ask them to register now "
             f"with our two-minute form, so we can call them as soon as a room is free:\n{link}\n\n"
             "If you would rather not hear from us, reply STOP and we will take you off our list.")
@@ -1073,7 +1175,7 @@ def mailout_cards(data, towns, day):
     told nothing about rooms (Kevin, 28 Oct 2026); the card names every room and its Rental Units
     status, counted or not, so Kevin can check the number before he approves."""
     every_open = towns
-    towns = ready_by_town(every_open)
+    towns = priced(ready_by_town(every_open), day)
     stop = suppressed(data)
     busy_rooms, busy_quiet = referrers_busy(data, day, for_rooms=True), referrers_busy(data, day, for_rooms=False)
     rank = {"High": 0, "Medium": 1, "Low": 2}
@@ -1085,7 +1187,7 @@ def mailout_cards(data, towns, day):
             continue
         area = sel(f.get(R["area"]))
         near_open = tuple(sorted(t for t in towns if area in NEAR.get(t, {t})))
-        near_home = tuple(sorted(t for t in HOME_TOWNS if area in NEAR.get(t, {t})))
+        near_home = tuple(sorted(t for t in HOME_TOWNS if room_rent(t, day) and area in NEAR.get(t, {t})))
         key, every = (near_open, MAILOUT_EVERY_DAYS) if near_open else (near_home, MAILOUT_QUIET_EVERY_DAYS)
         if not key or r["id"] in (busy_rooms if near_open else busy_quiet):
             continue
@@ -1124,7 +1226,7 @@ def mailout_cards(data, towns, day):
                               "free for people aged 35+ on Universal Credit." if open_towns else
                               f"Ask {len(chunk)} housing and support contacts near {near} to register people aged 35+ on "
                               "Universal Credit for our next room. No room is free today, so the email gives no number."),
-                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Roy Lavin."})
+                "plainApprove": f"The same short email goes to each of the {len(chunk)} contacts separately, from info@agilelets.co.uk, signed Agile Lets."})
     return cards
 
 
@@ -1154,10 +1256,12 @@ def referral_card(data, town, opens, day):
     """The £50 referral email. It names a number of rooms, so with no room vacant and ready today it is
     not drafted at all (None), and the chain tries again on a later day."""
     n, _, _ = rooms_line(opens)
-    to = referral_recipients(data, town, day) if n else []
+    rent = room_rent(town, day)
+    to = referral_recipients(data, town, day) if n and rent else []
     if not to:
         return None
-    body = (f"Hello,\n\nWe have {n} room{'s' if n != 1 else ''} free in {town}. Do you know someone aged "
+    body = (f"Hello,\n\nWe have {n} room{'s' if n != 1 else ''} free in {town}, at £{rent} a month"
+            f"{' each' if n != 1 else ''}. Do you know someone aged "
             "35 or over, living on their own and claiming Universal Credit, who needs somewhere to live?\n\n"
             "Ask them to fill in this two-minute form and put your name where it asks who told them about us:\n"
             f"{form_link('Tenant referral')}\n\nIf they move in, we pay you £{BONUS_AMOUNT} once their first "
@@ -1211,7 +1315,9 @@ def referral_gate(data, town, day):
 
     ask:  tenants Roy has not answered for and who are on no check list from the last
           REFERRAL_EVERY_DAYS; empty while a list is still open (one list at a time).
-    wait: why the card waits for Roy ("" when it may go to the tenants he has said yes to)."""
+    wait: why the card waits for Roy ("" when it may go to the tenants he has said yes to). Once he has
+          answered a whole list, the tenants on it never wait for a newcomer he has not been asked about
+          (1 Dec 2026: six yeses would have waited another week for two new tenants)."""
     cands = referral_candidates(data, town, day)
     checks = chain_tasks(data, "refcheck", town)
     live = [c for c in checks if is_open(c)]
@@ -1219,7 +1325,9 @@ def referral_gate(data, town, day):
     unanswered = [t for t in cands if not sel(t["fields"].get(TN["referralAsk"]))]
     ask = [] if live else [t for t in unanswered if t["id"] not in recent][:TO_EACH_MAX]
     young = sorted((c for c in live if (day - (created_day(c) or day)).days < REFCHECK_WAIT_DAYS), key=created_day)
-    wait = ("Roy is being asked which tenants to email" if ask else
+    settled = (any(not is_open(c) and chain_ids(c) for c in checks)
+               and any(sel(t["fields"].get(TN["referralAsk"])) == ASK_YES for t in cands))
+    wait = ("" if settled else "Roy is being asked which tenants to email" if ask else
             f"waiting for Roy's answer on the list of {fmt_day(created_day(young[0]))}" if young else "")
     return {"ask": ask, "wait": wait, "candidates": cands, "unanswered": unanswered, "open": live}
 
@@ -1267,17 +1375,24 @@ def roy_ask_verdicts(words, people):
     Peter no"). With no commas the verdict sits after each name ("Andy yes Peter no") unless the line
     opens with one ("Yes Andy no Peter"). "All yes except Peter" is a yes for everyone not named and a
     no for Peter; a name read two ways, or named with nothing readable, is UNCLEAR."""
-    text = str(words or "").replace("\u2019", "'")
+    text = ASK_WRAP.sub(" ", str(words or "").replace("\u2019", "'"))
 
     def named(seg):
         return [p for p in people if name_spans(seg, p, people)]
+
+    def everyone(head):
+        """What a sentence about all of them says: a plain reading, or an instruction to send to all."""
+        if not ASK_ALL.search(head) or named(head):
+            return None
+        return ask_reading(head) or (ASK_YES if ASK_SEND_ALL.search(head) and not ASK_LATER.search(head) else None)
 
     direct, blanket, pieces = {}, [], []
     for seg in (x for x in ASK_SPLIT.split(text) if x and x.strip()):
         m = ASK_EXCEPT.search(seg)
         head = seg[:m.start()] if m else seg
-        if ASK_ALL.search(head) and not named(head) and ask_reading(head):
-            blanket.append((ask_reading(head), named(seg[m.end():]) if m else []))
+        verdict = everyone(head)
+        if verdict:
+            blanket.append((verdict, named(seg[m.end():]) if m else []))
             continue
         pieces += [x for x in seg.split(",") if x.strip()] if len(named(seg)) > 1 else [seg]
     for seg in pieces:
@@ -1360,35 +1475,123 @@ def keepwarm_card(data, day):
 #   * "Universal Credit welcome" is lawful (Renters' Rights Act 2025 s.34 bans "No DSS");
 #   * never "no children" (s.33): a room "suits one adult".
 ADVERT_CHANNELS = (
-    ("SpareRoom", "SpareRoom (free ad. Post it once and leave it live: people who do not pay SpareRoom can "
-                  "only reply after its first 7 days, so posting it again can restart that wait)", True),
-    ("OpenRent", "OpenRent (free listing; tick 'DSS/LHA Covers Rent')", True),
-    ("Gumtree", "Gumtree (Flats and Houses, rooms to rent; free)", True),
+    ("OpenRent", "OpenRent (free listing; turn on 'DSS Preferred'. It bans links in the text, and the landlord tick on "
+                 "its last page is Kevin's yes. Contact name Roy)", True),
+    ("Gumtree", "Gumtree (Flats and Houses, rooms to rent; free, from the info@ account. A link in the text is a paid "
+                "extra, so this version has none. If the price box takes whole pounds only, put {box}. Contact name "
+                "Roy)", True),
     ("Other", "Find My Move (free; tick 'Suitable for DSS')", True),
+    ("DSS Move", "DSS Move (dssmove.co.uk, £3 a month per home, stop any time; Kevin pays. At least 3 photos of the real "
+                 "room and house: its terms say the photos must be accurate and the house must hold its gas, "
+                 "electrical and energy certificates. It hides links and phone numbers in the text, so this version "
+                 "has none: enquiries come through DSS Move. Its price box takes whole pounds: put {box}, because a "
+                 "box lower than the exact rent would break the rent law)", True),
     ("Facebook", "Facebook: Marketplace and the {town} community groups, from the Agile Lets page or your own. "
                  "Facebook bans age preferences, so this version does not mention age", False),
 )
 
 
-def adverts_task(town, opens, day):
-    """Advert copy for the rooms vacant and ready today, or None when there is none to advertise."""
+def listing_blockers(data, opens):
+    """{property: [what it still lacks]} for houses with a room ready to tell people about that may not go
+    on a site whose terms make the landlord confirm the gas, electrical and energy certificates (DSS Move,
+    terms read 1 Dec 2026)."""
+    rb = room_blockers(data, [o for o in opens if o.get("ready")])
+    need = ("GSC", "EICR", "EPC")
+    out = {}
+    for pid, r in rb.items():
+        page = (data.get("book") or {}).get(pid)
+        holds = (page or {}).get("holds") or {}
+        lacks = [BLOCKER_SHORT[t] for t in need if (holds.get(t) or {}).get("state") not in ("in date", "due")]
+        if not page or lacks:
+            out[r["property"]] = lacks or ["no compliance record"]
+    return out
+
+
+# Sites that hide or refuse a link in the advert text: people answer through the site, and Roy's reply
+# carries the form (Kevin, 1 Dec 2026: Roy is the contact on every advert).
+NO_LINK_CHANNELS = ("OpenRent", "Gumtree", "DSS Move")
+# SpareRoom is gone: on 1 Dec 2026 it removed our advert four minutes after it was posted and closed the
+# account ("only available to a specific client group"). Our text said the room was for someone "on
+# Universal Credit" and quoted the housing rate. So the copy says the room is SUITABLE for a Universal
+# Credit tenant, never that it is only for one, and never quotes the rate.
+#
+# One template per house (Kevin, 1 Dec 2026: "save them as a template and then apply them to every site").
+# It lives in the private project, never in this public repo. A house without one gets the plain words
+# below. A template with no {rent} in it is refused: every advert states one exact rent.
+ADVERT_TEMPLATES = os.path.expanduser("~/Projects/kevin-hq/property/room-advert-template.json")
+APPLY_BY_MESSAGE = ("To apply, send a message with your age, your town now and the date you need to move. "
+                    "Roy from Agile Lets replies with a two-minute form.")
+
+
+def advert_template(prop):
+    """Kevin's saved answers for this house, or None. Unreadable or without the exact rent = None, said aloud."""
+    try:
+        with open(ADVERT_TEMPLATES) as fh:
+            t = json.load(fh).get(prop)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:                       # noqa: BLE001 — a bad file never stops the daily run
+        print(f"advert template unreadable, plain words used: {exc}", file=sys.stderr)
+        return None
+    if t and "{rent}" not in "".join(t.get("text") or []):
+        print(f"advert template for {prop} states no rent, plain words used", file=sys.stderr)
+        return None
+    return t
+
+
+def advert_text(t, channel, rent, box, says_age, apply):
+    """One site's text from a house's template. DSS Move carries no photo line: only real photos of the house
+    go there, so a line about another house's photo would describe a photo that is not on the advert."""
+    fill = {"{age}": " aged 35 or over" if says_age else "", "{rent}": rent, "{apply}": apply,
+            "{box}": f" ({channel} shows whole pounds only, so the price says {box}.)" if channel == "DSS Move" else "",
+            "{photo}": "" if channel == "DSS Move" else str(t.get("photo") or "")}
+    out = []
+    for para in t["text"]:
+        for k, v in fill.items():
+            para = para.replace(k, v)
+        if para.strip():
+            out.append(para.strip())
+    return "\n".join(out)
+
+
+def adverts_task(town, opens, day, blocked=None):
+    """Advert copy for the rooms vacant and ready today, or None when there is none to advertise.
+    blocked = listing_blockers: houses DSS Move may not carry until their certificates are in date.
+    Kevin, 1 Dec 2026: every advert says the room is suitable for a Universal Credit tenant."""
     n, streets, when = rooms_line(opens)
-    if not n:
+    rent = room_rent(town, day)
+    if not n or not rent:
         return None
     where = ", ".join(streets) or town
     blocks = []
+    box = f"£{math.ceil(float(rent))}"
+    houses = sorted({o["property"] for o in ready_rooms(opens) if o["property"]})
+    template = advert_template(houses[0]) if len(houses) == 1 else None
     for channel, label, says_age in ADVERT_CHANNELS:
         who = "Suits one adult aged 35 or over" if says_age else "Suits one adult"
-        title = (f"Room to rent in {town}, suits one adult aged 35+, Universal Credit welcome" if says_age
-                 else f"Room to rent in {town}, suits one adult, Universal Credit welcome")
-        blocks.append(
-            f"{label.format(town=town)}\nTitle: {title}\n"
-            f"Text: Room in a shared house on {where}, {town}, {when}. {who}. Universal Credit welcome: the rent "
-            f"matches the one-bedroom housing rate. To apply, fill in our two-minute form: {form_link(channel)}")
-    desc = (f"Rooms to fill: {'; '.join(o['label'] for o in ready_rooms(opens))}.\n\nAdvert copy. Each has its own form link, "
-            "so we can see which site brings people in. Photos: two of the room and one of the kitchen. If an advert "
+        # DSS Move and OpenRent print the town themselves.
+        title = ("Room suitable for a Universal Credit tenant" if channel in NO_LINK_CHANNELS and channel != "Gumtree" else
+                 f"Room to rent in {town}, aged 35+, suitable for a Universal Credit tenant" if says_age else
+                 f"Room to rent in {town}, suitable for a Universal Credit tenant")
+        apply = APPLY_BY_MESSAGE if channel in NO_LINK_CHANNELS else f"To apply, fill in our two-minute form: {form_link(channel)}"
+        if template:
+            title = (template.get("gumtree_title") if channel == "Gumtree" else template.get("title") if channel in NO_LINK_CHANNELS
+                     else None) or title
+            text = advert_text(template, channel, rent, box, says_age, apply)
+        else:
+            text = (f"Room in a shared house on {where}, {town}, {when}, suitable for a Universal Credit tenant. {who}. "
+                    f"The rent is £{rent} a month."
+                    + (f" DSS Move shows whole pounds only, so the price says {box}." if channel == "DSS Move" else "")
+                    + f" {apply}")
+        if channel == "DSS Move":
+            held = "; ".join(f"{p}: {', '.join(x)}" for p, x in (blocked or {}).items())
+            label += f"\nNOT YET: needs {held}" if held else ""
+        blocks.append(f"{label.replace('{town}', town).replace('{box}', box)}\nTitle: {title}\nText: {text}")
+    desc = (f"Rooms to fill: {'; '.join(o['label'] for o in ready_rooms(opens))}.\n\nAdvert copy. Where a site allows a link, "
+            "its own form link shows which site brings people in. Photos: two of the room and one of the kitchen. If an advert "
             "is still live, leave it up and only post where it is not. Record each live advert on a TENANT ADVERTS "
-            "task as a line: ADVERT LIVE: <site> <url>\n\n" + "\n\n".join(blocks))
+            "task as a line: ADVERT LIVE: <site> <url> FROM <day> UNTIL <last day, if the site has one>\n\n"
+            + "\n\n".join(blocks))
     return {"kind": "adverts", "town": town, "name": f"{PREFIXES['adverts']}{town} advert copy {fmt_day(day)}",
             "description": desc}
 
@@ -1529,15 +1732,16 @@ def pastmail_card(data, town, opens, day):
     """Past applicants are emailed ONCE each, with a number of rooms, so with no room vacant and ready
     today there is no card (None): nobody is used up on an email with nothing to offer."""
     n, streets, when = rooms_line(opens)
-    leads = pastmail_leads(data, town, day) if n else []
+    rent = room_rent(town, day)
+    leads = pastmail_leads(data, town, day) if n and rent else []
     if not leads:
         return None
     to = [email_of(l["fields"].get(L["email"])) for l in leads]
     where = " and ".join(streets) or town
     body = (f"Hello,\n\nYou applied to Agile Lets for a room a few years ago. We have {n} room{'s' if n != 1 else ''} "
             f"{when} in {town}, in {'a shared house' if n == 1 else 'shared houses'} on {where}, for single adults "
-            "aged 35 or over. Universal Credit "
-            "welcome: the rent matches the one-bedroom housing rate.\n\n"
+            f"aged 35 or over. The rent is £{rent} a month{' for each room' if n != 1 else ''}, which is the "
+            "one-bedroom housing rate. Universal Credit welcome.\n\n"
             f"If you still need a room, fill in our two-minute form:\n{form_link('Past applicant')}\n\n"
             "If you no longer need one, reply STOP and we will take you off our list.")
     return {"kind": "pastmail", "town": town, "name": f"{PREFIXES['pastmail']}{town} {fmt_day(day)}",
@@ -1554,21 +1758,30 @@ def pastmail_card(data, town, opens, day):
 
 
 def adverts_live(data):
-    """[(site, url, day recorded)] from the newest TENANT ADVERTS task that records any live advert."""
+    """[(site, url, first day, last day or None)] from the newest TENANT ADVERTS task that records any. The
+    newest line for a page wins, so a renewal is one more line with a later UNTIL."""
     for t in sorted(chain_tasks(data, "adverts"), key=lambda t: t.get("createdTime") or "", reverse=True):
-        found = ADVERT_RE.findall(str(t["fields"].get(TK["notes"]) or ""))
+        found = {}
+        for site, url, since, until in ADVERT_RE.findall(str(t["fields"].get(TK["notes"]) or "")):
+            found[url] = (site, url, parse_day(since) or created_day(t), parse_day(until))
         if found:
-            return [(site, url, created_day(t)) for site, url in found]
+            return list(found.values())
     return []
 
 
+def advert_text_up(page):
+    """Does this page still offer the room? A page that says it was taken down does not, whatever else is on it."""
+    return "Haverhill" in page and not ADVERT_GONE_RE.search(page)
+
+
 def advert_up(url):
-    """True when the advert page opens and still shows Haverhill, False when it is gone (404/410 or the
-    town no longer on the page), None when the site would not say (blocked or down): never a guess."""
+    """True when the advert page opens, still shows Haverhill and still offers the room. False when it is gone
+    (404/410, the town no longer on the page, or the page says it is taken down: ADVERT_GONE_RE). None when the
+    site would not say (blocked or down): never a guess."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh) tenant-leads advert check"})
         with urllib.request.urlopen(req, timeout=20) as r:
-            return "Haverhill" in r.read().decode("utf-8", "replace")
+            return advert_text_up(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         return False if exc.code in (404, 410) else None
     except Exception:                              # noqa: BLE001 — unknown, shown as unknown
@@ -1682,6 +1895,19 @@ def roy_lines(notes_text):
     return out
 
 
+def list_roy_mail():
+    """Roy's replies to his task emails, sent to info@ from his own Gmail (Kevin, 6 Oct 2026: that is how
+    he works). Nothing wrote them onto his tasks after that day, so for eight weeks the chain took him
+    for silent while his 3 Nov answer sat in info@ (found 1 Dec 2026)."""
+    tri = module("tri")
+    try:
+        msgs, _ = tri.worker_list(q='newer_than:%dd from:%s subject:"a task is yours - TENANT"'
+                                    % (ROY_MAIL_WINDOW_DAYS, module("ad").ROY_EMAIL), account=SENDER, max_pages=6)
+    except SystemExit as exc:
+        raise RuntimeError(f"could not read Roy's replies in info@: {getattr(tri, '_last_fail', {}) or exc}")
+    return msgs
+
+
 def roy_outcome(text):
     """One reading of Roy's words: a ROY_NEGATIVE / ROY_POSITIVE label, UNCLEAR, or None (nothing said)."""
     found, rest = set(), str(text or "").replace("\u2019", "'")      # "isn’t" as typed on a phone
@@ -1769,6 +1995,13 @@ def save_roy_state(state):
     os.replace(tmp, ROY_SEEN)
 
 
+def approved_as_email(task):
+    """False when the version Kevin approved was not an email: a card he questioned that came back as a
+    recommendation to send nothing (28 Oct and 16 Nov 2026) is closed, not unsent."""
+    kinds = SUBMITTED_RE.findall(str(task["fields"].get(TK["notes"]) or ""))
+    return not kinds or kinds[-1] == "Correspondence"
+
+
 # ─── the monitor ─────────────────────────────────────────────────────
 def monitor(data, day, opens, run_notes):
     """Each step, the last time it happened, and what did NOT happen that should have.
@@ -1801,17 +2034,31 @@ def monitor(data, day, opens, run_notes):
          f"{SHORT_BASE} does not open the sign-up form, so no email or advert is going out"
          + (" while rooms need tenants." if opens else "."))
 
+    unpriced = [t for t in (ready or {t: [] for t in HOME_TOWNS}) if not room_rent(t, day)]
+    step("rent", "Exact rent in every email and advert", day if not unpriced else None, "fail" if unpriced else "ok",
+         (f"No exact rent on file for {', '.join(unpriced)}, so nothing written goes out there (the law asks for one "
+          "figure): set ROOM_RENTS and RENT_VALID_TO from the new housing rates." if unpriced else
+          "; ".join(f"{t} £{room_rent(t, day)} a month" for t in (ready or HOME_TOWNS)) + f", to {fmt_day(RENT_VALID_TO)}"))
+
     # Adverts (Kevin, 30 Sep 2026: we post them, not Roy): each recorded advert's page still shows the room.
     ads, checks = adverts_live(data), data.get("advertChecks") or {}
-    down = [f"{site} ({url})" for site, url, _ in ads if checks.get(url) is False]
-    unsure = [site for site, url, _ in ads if checks.get(url) is None]
+    ended = [f"{site} ({url}, ended {fmt_day(until)})" for site, url, _, until in ads
+             if until and until < day and checks.get(url) is not False]
+    down = [f"{site} ({url})" for site, url, _, _ in ads if checks.get(url) is False] + ended
+    soon = [f"{site} by {fmt_day(until)}" for site, url, _, until in ads
+            if until and day <= until <= day + timedelta(days=ADVERT_RENEW_DAYS) and checks.get(url) is not False]
+    unsure = [site for site, url, _, until in ads if checks.get(url) is None and not (until and until < day)]
+    up = [a for a in ads if checks.get(a[1]) is not False and not (a[3] and a[3] < day)]
     if not ads:
         step("adverts", "Adverts live", None, "fail" if free else "idle",
              "No advert recorded as live" + (" while rooms need tenants: post them (copy: tenant-leads.py adverts)" if free else "."))
     else:
-        step("adverts", "Adverts live", max(d for _, _, d in ads), "warn" if down or unsure else "ok",
-             "; ".join((["Gone: " + ", ".join(down)] if down else []) + (["Could not check: " + ", ".join(unsure)] if unsure else []))
-             or f"Live since {fmt_day(max(d for _, _, d in ads))}: " + ", ".join(site for site, _, _ in ads))
+        since = max(d for _, _, d, _ in ads)
+        step("adverts", "Adverts live", since, "fail" if free and not up else "warn" if down or soon or unsure else "ok",
+             "; ".join((["No advert is live while rooms need tenants"] if free and not up else [])
+                       + (["Gone: " + ", ".join(down)] if down else []) + (["Renew free: " + ", ".join(soon)] if soon else [])
+                       + (["Could not check: " + ", ".join(unsure)] if unsure else []))
+             or f"Live since {fmt_day(since)}: " + ", ".join(site for site, _, _, _ in ads))
 
     for kind, label, every in (("mailout", "Referrer mail-out", MAILOUT_EVERY_DAYS),
                                ("referral", "Tenant referral email", REFERRAL_EVERY_DAYS)):
@@ -1879,7 +2126,7 @@ def monitor(data, day, opens, run_notes):
             notes = str(f.get(TK["notes"]) or "")
             approved_at = parse_day(f.get(TK["approvedAt"]))
             if sel(f.get(TK["outcome"])) in APPROVED and approved_at and (day - approved_at).days >= 1 \
-                    and not SENT_RE.search(notes):
+                    and not SENT_RE.search(notes) and approved_as_email(t):
                 (partial if PARTIAL_RE.search(notes) else unsent).append(str(f.get(TK["name"]) or t["id"]))
     sends = sent_days(data["tasks"])
     unsure = [str(t["fields"].get(TK["name"]) or t["id"]) for kind in EMAIL_KINDS for t in chain_tasks(data, kind)
@@ -2065,9 +2312,10 @@ _MODS = {}
 
 
 def module(key):
-    """agent-dispatch.py (submit, handover, Roy's address, the Compliance id), loaded
+    """agent-dispatch.py (submit, handover, Roy's address, the Compliance id) and inbound-triage.py
+    (the Gmail transport, for Roy's replies), each loaded
     once and called IN PROCESS, so there is no command line to get wrong."""
-    files = {"ad": "agent-dispatch.py"}
+    files = {"ad": "agent-dispatch.py", "tri": "inbound-triage.py", "se": "send-email.py"}
     if key not in _MODS:
         spec = importlib.util.spec_from_file_location("tl_" + key, os.path.join(HERE, files[key]))
         m = importlib.util.module_from_spec(spec)
@@ -2203,6 +2451,46 @@ class Writer:
                 raise RuntimeError(f"{task['name']} is Roy's but was NOT emailed to him: {out}")
         return tid
 
+    def roy_texted(self):
+        return roy_texted_file()
+
+    def text_roy(self, lead, body, task_id, day):
+        """One text to Roy about one applicant. Returns 'sent', 'off' (switch or number missing) or raises.
+        The ledger says 'intent' before the send, so a crash mid-send never texts him twice."""
+        number = ""
+        try:
+            with open(ROY_MOBILE_FILE) as fh:
+                number = uk_mobile(fh.read().strip())
+        except FileNotFoundError:
+            pass
+        if not number or not os.path.exists(TEXT_SWITCH):
+            self.note(f"NOT texted Roy about {first_name(lead)}: " + ("his mobile is not on file" if not number
+                                                                        else "text sending is switched off"))
+            return "off"
+        self.note(f"text Roy about {first_name(lead)}")
+        if self.dry:
+            return "dry"
+        state = roy_texted_file()
+        state[lead["id"]] = {"ts": datetime.now(timezone.utc).isoformat(), "event": "intent"}
+        save_roy_texted(state)
+        se = module("se")
+        try:
+            sent = se.worker_call(se.SEND_URL, {"to": f"{number.lstrip('+')}@sms.clicksend.com", "from": SENDER,
+                                                "subject": "Agile Lets", "text": body})
+        except SystemExit as exc:
+            state[lead["id"]]["event"] = "failed" if se.NOT_SENT_RE.search(str(exc)) else "uncertain"
+            save_roy_texted(state)
+            raise RuntimeError(f"text to Roy about {first_name(lead)} {state[lead['id']]['event']}: {str(exc)[:200]}")
+        state[lead["id"]].update(event="sent", messageId=str((sent or {}).get("id") or ""))
+        save_roy_texted(state)
+        if task_id:
+            live = api("GET", f"{T_TASKS}/{task_id}", params={"returnFieldsByFieldId": "true"}).get("fields") or {}
+            line = (f"[{datetime.now().strftime('%d %b %Y %H:%M')} — tenant-leads] TEXTED Roy about "
+                    f"{first_name(lead)} on his mobile ending {number[-3:]}, as well as this email")
+            api("PATCH", f"{T_TASKS}/{task_id}", {"fields": {TK["notes"]: (str(live.get(TK["notes"]) or "").rstrip()
+                                                                          + "\n\n" + line).strip()[-90000:]}})
+        return "sent"
+
     def seen_replies(self):
         return replies_seen()
 
@@ -2259,10 +2547,12 @@ STEPS = ("replies", "roy", "screen", "mail-out", "past-mail", "referral", "viewi
          "keep-warm", "settle", "convert", "bonus", "archive")
 
 
-def run(data, day, w, only=None, replies=None):
+def run(data, day, w, only=None, replies=None, roy_inbox=None):
     """Run every step (or only one). One failing step is recorded and the rest still run.
 
-    `replies` is a callable returning Gmail messages (list_replies on a real run)."""
+    `replies` is a callable returning Gmail messages (list_replies on a real run); `roy_inbox` the same
+    for Roy's replies (list_roy_mail on a real run, nothing when only `replies` is given, as tests do)."""
+    roy_inbox = roy_inbox or (list_roy_mail if replies is None else list)
     notes, failures = [], []
 
     def guard(label, fn):
@@ -2373,7 +2663,8 @@ def run(data, day, w, only=None, replies=None):
                         lead_rows.append({"id": l["id"], "fields": {L["notes"]: note, L["heardFrom"]: day.isoformat()}})
                         lf[L["notes"]] = note
                         acted += 1
-            if not replier or replier == SENDER or not verdict:
+            # Roy's own mail to info@ is a colleague at work, never someone on our lists asking us to stop.
+            if not replier or replier in (SENDER, module("ad").ROY_EMAIL.lower()) or not verdict:
                 continue
             acted += act(replier, verdict, subject, m, h)
             # A STOP (or a maybe) from a colleague's address, in the thread of an email we sent to a
@@ -2403,6 +2694,19 @@ def run(data, day, w, only=None, replies=None):
         someone without a clear meaning, moves nothing and shows on the monitor for a person to read."""
         state = w.roy_state()
         read, unclear = state.setdefault("read", {}), state.setdefault("unclear", {})
+        # First his emailed replies go onto the task each one answers, once each (the message id is on
+        # the line), so the reading below, the monitor and anyone opening the task all see his words.
+        ours_by_id, noted = {t["id"]: t for t in data["tasks"]}, {}
+        for tid, mid, when, words in roy_mail.parse(roy_inbox(), module("ad").ROY_EMAIL):
+            t = ours_by_id.get(tid)
+            old = str(t["fields"].get(TK["notes"]) or "") if t else ""
+            if not t or roy_mail.has_line(old, mid):
+                continue
+            if not old.strip():             # never rebuild a Notes that reads blank (28 Sep 2026)
+                failures.append(f"roy: {t['fields'].get(TK['name']) or tid} reads with blank Notes, so his reply was not added")
+                continue
+            t["fields"][TK["notes"]] = noted[tid] = f"{old.rstrip()}\n\n{roy_mail.line(mid, when, words)}"
+        w.patch(T_TASKS, [{"id": i, "fields": {TK["notes"]: n}} for i, n in noted.items()], "task(s) with Roy's reply added")
         rows = {}
         for t in chain_tasks(data, "viewings"):
             lines = roy_lines(t["fields"].get(TK["notes"]))
@@ -2472,7 +2776,8 @@ def run(data, day, w, only=None, replies=None):
         w.patch_leads([{"id": i, "fields": f} for i, f in rows.items()])
         w.patch(T_TENANTS, [{"id": i, "fields": f} for i, f in said.items()], "tenant(s) Roy answered for")
         w.patch(T_TASKS, closed, "referral check(s) closed")
-        out = ([f"{len(rows)} lead(s) moved by Roy's replies"] if rows else []) + \
+        out = ([f"{len(noted)} of his replies added to their tasks"] if noted else []) + \
+              ([f"{len(rows)} lead(s) moved by Roy's replies"] if rows else []) + \
               ([f"Roy answered for {len(said)} tenant(s)"] if said else [])
         return ", ".join(out)
 
@@ -2589,6 +2894,24 @@ def run(data, day, w, only=None, replies=None):
             handed |= {l["id"] for l in fresh}
             done.append(f"{town} ({len(fresh)} new)")
         w.patch_leads(rows)
+        # Then a text to Roy for every applicant on an open viewings list he has not been texted about:
+        # today's new people, and anyone already waiting on him (Kevin, 2 Dec 2026).
+        moved = {r["id"]: r["fields"] for r in rows}
+        open_lists = {t["id"] for t in chain_tasks(data, "viewings") if is_open(t)} | set(
+            x for r in rows for x in r["fields"][L["royTask"]])
+        texted, sent, off = w.roy_texted(), [], []
+        for l in data["leads"]:
+            f = dict(l["fields"], **moved.get(l["id"], {}))
+            task = next((x for x in links(f.get(L["royTask"])) if x in open_lists), None)
+            prior = (texted.get(l["id"]) or {}).get("event")
+            if sel(f.get(L["stage"])) != "With Roy" or not task or prior in ("sent", "intent", "uncertain"):
+                continue
+            how = w.text_roy(dict(l, fields=f), roy_text_body(dict(l, fields=f), day), task, day)
+            (off if how == "off" else sent).append(first_name(l))
+        if sent:
+            done.append(f"Roy texted about {', '.join(sent)}")
+        if off:
+            done.append(f"Roy NOT texted about {', '.join(off)} (no mobile on file, or texts switched off)")
         return ", ".join(done)
 
     def do_movein():
@@ -2604,8 +2927,9 @@ def run(data, day, w, only=None, replies=None):
             if l["id"] not in tasks:
                 w.to_roy(dict(t, notes=f"TENANT CHAIN IDS: {l['id']}"))
                 made.append(f"move-in task for {first_name(l)}")
-            if l["id"] not in cards and can_email(data, l):
-                w.raise_card(docs_card(data, l, t["town"], day))
+            card = docs_card(data, l, t["town"], day) if l["id"] not in cards and can_email(data, l) else None
+            if card:
+                w.raise_card(card)
                 made.append(f"documents email for {first_name(l)}")
         return ", ".join(made)
 
@@ -2776,7 +3100,7 @@ def main(argv=None):
         return 0
     if a.cmd == "adverts":           # the copy to post, per town with rooms open (Kevin, 30 Sep 2026: we post them)
         for town, os_ in by_town(openings(data, day)).items():
-            t = adverts_task(town, os_, day)
+            t = adverts_task(town, os_, day, listing_blockers(data, os_))
             print((t["description"] if t else f"{town}: no room is vacant and ready today, so no advert copy.\n"
                    + rooms_evidence(os_)) + "\n")
         return 0

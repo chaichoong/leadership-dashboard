@@ -9,9 +9,10 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import {
-  description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, makeLedger, PAID_URL, perPersonShown, deliveryOf,
+  description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, matchStarted, makeLedger, PAID_URL, perPersonShown, deliveryOf,
   matchSplitwise, matchPhone, linkPlayer, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
   signedOutOfSplitwise, SIGNED_OUT_NOTE, NOTE_MAX, setupStatus, setupRun, SETUP_URL, SETUP_EVERY_MS, SETUP_RETRY_MS, SETUP_FRESH_MS,
+  awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN,
 } from '../scripts/padel-paid.mjs';
 import { SIGNED_OUT_MARK } from '../workers/padel/padel.js';
 
@@ -106,6 +107,7 @@ const go = (w, s, extra = {}) => {
       save: (id, add) => { saved.push([id, add]); return { ...(players.players[String(id)] || {}), ...add }; },
       textOne: async (number, text) => { sent.push({ number, text }); return (extra.textOk || (() => ({ ok: true, via: 'iMessage' })))(number); },
       setup: async () => [],                              // the setup check has its own tests below
+      awards: async () => [],                             // so has the monthly awards text
       ...extra.opts }),
   };
 };
@@ -582,6 +584,360 @@ describe('a run', () => {
     const w3 = worker([booking({ splitwise: { state: 'claimed', at: '2026-11-01T11:00:00.000Z', note: null } })]);
     expect(await go(w3, splitwise()).run()).toBe(1);
     expect(w3.posts).toEqual([expect.objectContaining({ step: 'splitwise', state: 'failed', note: 'the robot stopped part-way: check Splitwise before Retry' })]);
+  });
+});
+
+// 29 Nov 2026: a booking parked by a lapsed Splitwise sign-in would have texted three players "Padel
+// booked" at 07:30 the morning after they played it. The hours were checked, the match never was.
+describe('a match that has started: nobody is texted about it', () => {
+  const done = { state: 'done', at: AT, note: 'entry 1' };
+  const LATE = 'not sent: the match had started';
+  const held = () => splitwise({ expenses: [entry(1, description(booking()), NINES)] });
+  const at = (iso) => ({ now: () => Date.parse(iso) });
+  const bobHasHis = (x) => x.ledger.add({ at: AT, slot: '2026-11-03|19', person: 2, ok: true, via: 'iMessage' });
+
+  it('starts at its own minute on the London clock, in winter and in summer time', () => {
+    expect(matchStarted(booking(), Date.parse('2026-11-03T19:29:59Z'))).toBe(false);
+    expect(matchStarted(booking(), Date.parse('2026-11-03T19:30:00Z'))).toBe(true);
+    expect(matchStarted(booking(), Date.parse('2026-11-04T07:30:00Z'))).toBe(true);     // earlier on the clock, a day later
+    expect(matchStarted(booking(), Date.parse('2026-11-02T20:00:00Z'))).toBe(false);    // later on the clock, a day sooner
+    const july = booking({ date: '2026-07-07', slot: '2026-07-07|19' });
+    expect(matchStarted(july, Date.parse('2026-07-07T18:29:59Z'))).toBe(false);         // 19:29 in London
+    expect(matchStarted(july, Date.parse('2026-07-07T18:30:00Z'))).toBe(true);
+  });
+
+  it('a booking with no readable start counts as started on its day: a text is never risked', () => {
+    for (const start of [undefined, null, '', '7pm']) {
+      expect(matchStarted(booking({ start }), Date.parse('2026-11-02T20:00:00Z'))).toBe(false);
+      expect(matchStarted(booking({ start }), Date.parse('2026-11-03T08:00:00Z'))).toBe(true);
+    }
+  });
+
+  it('the morning after: no text goes, the step says why, and the run is not a fault', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const s = held();
+    const r = go(w, s, { opts: at('2026-11-04T07:30:00Z') });
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.map((p) => [p.step, p.state, p.note])).toEqual([['texts', 'claimed', undefined], ['texts', 'failed', `0 of 3 sent; 3 ${LATE}`]]);
+    expect(s.calls).toEqual([]);                              // Splitwise is not opened for texts that cannot go
+    expect(await r.run()).toBe(0);
+    expect(w.posts).toHaveLength(2);                          // settled: the next run leaves it
+  });
+
+  it('a minute before the start the texts still go', async () => {
+    const r = go(worker([booking({ splitwise: done })]), held(), { opts: at('2026-11-03T19:29:00Z') });
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toHaveLength(3);
+  });
+
+  it('signed in again after the match: the Splitwise entry is still made, and the texts are not sent', async () => {
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
+    const s = splitwise();
+    const r = go(w, s, { opts: at('2026-11-04T08:00:00Z') });
+    expect(await r.run()).toBe(0);
+    expect(s.expenses).toHaveLength(1);
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.map((p) => [p.step, p.state])).toEqual([['splitwise', 'resume'], ['splitwise', 'claimed'], ['splitwise', 'done'], ['texts', 'claimed'], ['texts', 'failed']]);
+  });
+
+  it('texts parked by a sign-out are settled after the match without waiting for the sign-in', async () => {
+    const w = worker([booking({ splitwise: done, texts: { state: 'failed', at: AT, note: `No texts sent: ${SIGNED_OUT_NOTE}` } })]);
+    const r = go(w, splitwise({ signedOut: ['get_group/', 'get_expenses'] }), { opts: at('2026-11-04T08:00:00Z') });
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.map((p) => [p.step, p.state])).toEqual([['texts', 'resume'], ['texts', 'claimed'], ['texts', 'failed']]);
+  });
+
+  it('the match starts part-way through the texts: the rest are not sent, and whoever has theirs is counted', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: { now: () => Date.parse(r.sent.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z') } });
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toHaveLength(1);
+    expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: `1 of 3 sent; 2 ${LATE}` });
+  });
+
+  it('a Retry after the match sends nothing to anyone, and counts whoever was texted before it', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    bobHasHis(r);
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: `1 of 3 sent; 2 ${LATE}` });
+  });
+
+  it('everyone had theirs before it started: done, never "not sent"', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    for (const person of [2, 3, 4]) r.ledger.add({ at: AT, slot: '2026-11-03|19', person, ok: true, via: 'iMessage' });
+    expect(await r.run()).toBe(0);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'done', note: '3 of 3 sent' });
+  });
+
+  it('a mobile still missing after the match is not looked for, and not asked of Kevin', async () => {
+    const players = structuredClone(PLAYERS);
+    delete players.players[4].phones;
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { players, opts: at('2026-11-04T08:00:00Z') });
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1).note).toBe(`0 of 3 sent; 3 ${LATE}`);
+    expect(r.saved).toEqual([]);
+  });
+
+  it('the SMS copy of a failed iMessage does not go once the match has started', async () => {
+    const run = async (iso) => {
+      const b = booking({ splitwise: done, texts: { state: 'claimed', at: '2026-11-03T19:15:00.000Z', note: null } });
+      const sms = [];
+      const r = go(worker([b]), held(), { opts: { ...at(iso), delivery: async () => ({ known: true, readable: true, error: 22 }), sendSms: async (n) => { sms.push(n); return { code: 0 }; } } });
+      r.ledger.add({ at: '2026-11-03T19:15:00.000Z', slot: b.slot, person: 2, ok: null, via: 'iMessage (checked on the next run)', text: 'hi', sentAt: '2026-11-03T19:15:00.000Z' });
+      await r.run();
+      return sms;
+    };
+    expect(await run('2026-11-03T19:29:00Z')).toHaveLength(1);
+    expect(await run('2026-11-03T19:31:00Z')).toEqual([]);
+  });
+
+  // From the review of this change, 30 Nov 2026: each of these sent, hid or looped something.
+  const SMS_REFUSED = { known: true, readable: true, error: 22 };
+  const claimedAt = (iso) => booking({ splitwise: done, texts: { state: 'claimed', at: iso, note: null } });
+  const unsureLine = (r, person) => r.ledger.add({ at: '2026-11-03T19:15:00.000Z', slot: '2026-11-03|19', person, ok: null, via: 'iMessage (checked on the next run)', text: 'hi', sentAt: '2026-11-03T19:15:00.000Z' });
+
+  it('the match starts during the wait on one iMessage: its SMS copy does not go', async () => {
+    const run = async (tooLate) => {
+      const sends = [];
+      const r = await texted('+447700900002', 'hi', { send: async (n, x, via) => { sends.push(via); return { code: 0 }; }, delivery: async () => SMS_REFUSED, sleep: async () => {}, now: () => NOON, tooLate });
+      return { sends, r };
+    };
+    expect((await run(() => false)).sends).toEqual(['iMessage', 'SMS']);
+    const late = await run(() => true);
+    expect(late.sends).toEqual(['iMessage']);
+    expect(late.r).toMatchObject({ ok: false, late: true });
+  });
+
+  it('the run gives each send that check, on the booking it is texting', async () => {
+    const asked = [];
+    const w = worker([booking({ splitwise: done })]);
+    let t = '2026-11-03T19:29:58Z';
+    const r = go(w, held(), { opts: { now: () => Date.parse(t), textOne: async (n, x, o) => { asked.push(o.tooLate()); t = '2026-11-03T19:30:02Z'; asked.push(o.tooLate()); return { ok: false, late: true, why: LATE }; } } });
+    expect(await r.run()).toBe(0);
+    expect(asked).toEqual([false, true]);
+    expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('a follow-up that finds a failed iMessage after the start never calls it sent', async () => {
+    const w = worker([claimedAt('2026-11-03T19:15:00.000Z')]);
+    const sms = [];
+    const r = go(w, held(), { opts: { ...at('2026-11-03T19:31:00Z'), sendSms: async (n) => { sms.push(n); return { code: 0 }; },
+      delivery: async (n) => (n === '+447700900002' ? SMS_REFUSED : { known: true, readable: true, error: 0, sent: true, delivered: true }) } });
+    for (const person of [2, 3, 4]) unsureLine(r, person);
+    expect(await r.run()).toBe(0);
+    expect(sms).toEqual([]);
+    expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: `2 of 3 sent; 1 ${LATE}` });
+  });
+
+  it('the follow-up checks the start before each SMS, not once', async () => {
+    const w = worker([claimedAt('2026-11-03T19:15:00.000Z')]);
+    const sms = [];
+    const r = go(w, held(), { opts: { now: () => Date.parse(sms.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z'), delivery: async () => SMS_REFUSED, sendSms: async (n) => { sms.push(n); return { code: 0 }; } } });
+    for (const person of [2, 3, 4]) unsureLine(r, person);
+    expect(await r.run()).toBe(0);
+    expect(sms).toHaveLength(1);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `1 of 3 sent, 1 by SMS (1 not confirmed); 2 ${LATE}` });
+  });
+
+  it('a Retry after the start with texts not yet confirmed: the follow-up decides them, nothing is assumed sent', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T20:30:00.000Z' });
+    const r = go(w, held(), { opts: { ...at('2026-11-03T20:30:00Z'), delivery: async () => SMS_REFUSED, sendSms: async () => { throw new Error('no SMS after the start'); } } });
+    for (const person of [2, 3, 4]) unsureLine(r, person);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.map((p) => p.state)).toEqual(['claimed']);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('a text Messages refused before the start is never counted as sent', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 2, ok: false, via: null });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 3, ok: true, via: 'iMessage (not confirmed)' });
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `1 of 3 sent (1 not confirmed); 2 ${LATE}` });
+  });
+
+  it('someone already texted is counted as sent even when the start arrives first in the loop', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: { now: () => Date.parse(r.sent.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z') } });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 4, ok: true, via: 'iMessage' });
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `2 of 3 sent; 1 ${LATE}` });
+  });
+
+  it('a real refusal is still reported, and a missing mobile asks nothing, once the start has come', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { textOk: () => ({ ok: false, why: 'Messages refused both iMessage and SMS' }), opts: { now: () => Date.parse(r.sent.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z') } });
+    expect(await r.run()).toBe(1);
+    expect(w.posts.at(-1).note).toBe(`0 of 3 sent: Messages refused both iMessage and SMS; 2 ${LATE}`);
+    const players = structuredClone(PLAYERS);
+    delete players.players[2].phones;
+    const w2 = worker([booking({ splitwise: done })]);
+    const r2 = go(w2, held(), { players, opts: { now: () => Date.parse(r2.sent.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z') } });
+    await r2.run();
+    expect(w2.posts.at(-1).note).toBe(`1 of 3 sent; 1 ${LATE}; 1 with no mobile`);
+  });
+
+  it('a claim whose "failed" the Worker missed is settled by the next run with its reason, not as a fault', async () => {
+    let once = true;
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-04T08:00:00.000Z', refuse: (p) => p.state === 'failed' && once && !(once = false) });
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    await r.run();
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('still signed out: Splitwise after the match, and texts before it, both wait untouched', async () => {
+    const out = () => splitwise({ signedOut: ['get_group/', 'get_expenses'] });
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
+    expect(await go(w, out(), { opts: at('2026-11-04T08:00:00Z') }).run()).toBe(1);
+    expect(w.posts).toEqual([]);
+    const w2 = worker([booking({ splitwise: done, texts: { state: 'failed', at: AT, note: `No texts sent: ${SIGNED_OUT_NOTE}` } })]);
+    expect(await go(w2, out()).run()).toBe(1);
+    expect(w2.posts).toEqual([]);
+  });
+
+  it('a run that died before the start is reported, never blamed on the match', async () => {
+    const w = worker([claimedAt('2026-11-03T19:15:00.000Z')]);
+    const r = go(w, held(), { opts: { ...at('2026-11-03T19:31:00Z'), delivery: async () => ({ known: false, readable: true }) } });
+    r.ledger.add({ at: '2026-11-03T19:15:00.000Z', slot: '2026-11-03|19', person: 2, state: 'sending' });
+    expect(await r.run()).toBe(1);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: '1 of 3 sent (1 not confirmed)' });
+    const w2 = worker([claimedAt('2026-11-03T19:15:00.000Z')]);                      // all refused, and the Worker missed it
+    const r2 = go(w2, held(), { opts: at('2026-11-03T19:31:00Z') });
+    for (const person of [2, 3, 4]) r2.ledger.add({ at: AT, slot: '2026-11-03|19', person, ok: false, via: null });
+    expect(await r2.run()).toBe(1);
+    expect(w2.posts.at(-1).note).toBe('0 of 3 sent');
+  });
+
+  it('known failed, and past 21:30 as well as past the start: still never called sent', async () => {
+    const w = worker([booking({ start: '21:00', splitwise: done, texts: { state: 'claimed', at: '2026-11-03T20:59:00.000Z', note: null } })]);
+    let reads = 0;                                                                  // the follow-up crosses 21:30 as it works
+    const r = go(w, held(), { opts: { now: () => Date.parse(reads ? '2026-11-03T21:31:00Z' : '2026-11-03T21:29:00Z'), delivery: async () => { reads++; return SMS_REFUSED; } } });
+    for (const person of [2, 3, 4]) unsureLine(r, person);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('the start arrives with a text still unconfirmed: the follow-up decides that one and keeps the rest as not sent', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T19:29:00.000Z' });
+    const opts = { now: () => Date.parse(r.sent.length ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z'), delivery: async () => SMS_REFUSED, sendSms: async () => { throw new Error('no SMS after the start'); } };
+    const r = go(w, held(), { textOk: () => ({ ok: null, via: 'iMessage (checked on the next run)' }), opts });
+    expect(await r.run()).toBe(0);
+    expect(w.posts.map((p) => p.state)).toEqual(['claimed']);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+    expect(r.sent).toHaveLength(1);
+    expect([2, 3, 4].map((p) => r.ledger.last('2026-11-03|19', p).ok)).toEqual([false, false, false]);   // a Retry reads them as not sent
+  });
+
+  it('a refused SMS in the follow-up is still reported when the start kept another back', async () => {
+    const w = worker([claimedAt('2026-11-03T19:15:00.000Z')]);
+    let smses = 0;
+    const r = go(w, held(), { opts: { now: () => Date.parse(smses ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z'), delivery: async () => SMS_REFUSED, sendSms: async () => { smses++; return { code: 1 }; } } });
+    for (const person of [2, 3, 4]) unsureLine(r, person);
+    expect(await r.run()).toBe(1);
+    expect(w.posts.at(-1).note).toBe(`0 of 3 sent: Messages refused the SMS too; 2 ${LATE}`);
+  });
+
+  it('a text cut off mid-send is left for the follow-up, never read as not sent', async () => {
+    const w = worker([booking({ splitwise: done })]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 2, state: 'sending' });
+    expect(await r.run()).toBe(0);
+    expect(w.posts.map((p) => p.state)).toEqual(['claimed']);
+  });
+
+  it('a text older than Messages\' 48-hour record is not confirmed by a later one to the same person', async () => {
+    const run = async (iso) => {
+      const asked = [];
+      const w = worker([claimedAt(iso.replace('Z', '.000Z'))]);
+      const r = go(w, held(), { opts: { ...at(iso), delivery: async (n) => { asked.push(n); return { known: true, readable: true, error: 0, sent: true, delivered: true }; } } });
+      for (const person of [2, 3, 4]) unsureLine(r, person);
+      await r.run();
+      return [asked.length, w.posts.at(-1).note];
+    };
+    expect(await run('2026-11-05T19:14:00Z')).toEqual([3, '3 of 3 sent']);
+    expect(await run('2026-11-05T19:16:00Z')).toEqual([0, '3 of 3 sent (3 not confirmed)']);
+  });
+
+  it('the note keeps what the robot matched for a new player that week', async () => {
+    const players = structuredClone(PLAYERS);
+    Object.assign(players.players[4], { linked_at: '2026-11-03', splitwise_as: 'Dan T' });
+    const w = worker([booking({ splitwise: done })]);
+    await go(w, held(), { players, opts: at('2026-11-04T08:00:00Z') }).run();
+    expect(w.posts.at(-1).note).toBe(`0 of 3 sent; 3 ${LATE}${newNote(booking(), players, Date.parse('2026-11-04T08:00:00Z'), 160)}`);
+    expect(w.posts.at(-1).note).toMatch(/new: /);
+  });
+
+  it('a claim with an unreadable time never stops the run, and the next booking is still carried out', async () => {
+    for (const bad of [null, '', 'garbage']) {
+      const w = worker([booking({ splitwise: done, texts: { state: 'claimed', at: bad, note: null } }),
+        booking({ slot: '2026-11-10|19', date: '2026-11-10', day: 'Tue 10 Nov' })]);
+      const r = go(w, splitwise(), { opts: { ...at('2026-11-03T20:00:00Z'), delivery: async () => ({ known: false, readable: true }) } });
+      unsureLine(r, 2);
+      await r.run();
+      expect(w.posts.filter((p) => p.slot === '2026-11-10|19').map((p) => p.state)).toEqual(['claimed', 'done']);
+    }
+  });
+
+  it('the Worker and the Mac a second apart at the start: the ones kept back still say why', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T19:29:59.900Z' });
+    const r = go(w, held(), { opts: { ...at('2026-11-03T19:30:00.500Z'), delivery: async () => ({ known: false, readable: true }) } });
+    unsureLine(r, 2);
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `1 of 3 sent (1 not confirmed); 2 ${LATE}` });
+  });
+
+  it('kept back inside one send, next to a text still unconfirmed: the follow-up knows why', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T19:29:00.000Z' });
+    let n = 0;
+    const r = go(w, held(), { opts: { now: () => Date.parse(n > 1 ? '2026-11-03T19:30:00Z' : '2026-11-03T19:29:00Z'), delivery: async () => SMS_REFUSED,
+      textOne: async () => (++n === 1 ? { ok: null, via: 'iMessage (checked on the next run)' } : { ok: false, late: true, why: LATE }) } });
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('refused before the start, retried after it beside an unconfirmed text: not sent, and not a fault', async () => {
+    const w = worker([booking({ splitwise: done })], { clock: () => '2026-11-03T20:30:00.000Z' });
+    const r = go(w, held(), { opts: { ...at('2026-11-03T20:30:00Z'), delivery: async () => SMS_REFUSED } });
+    r.ledger.add({ at: AT, slot: '2026-11-03|19', person: 2, ok: false, via: null });
+    unsureLine(r, 3);
+    unsureLine(r, 4);
+    expect(await r.run()).toBe(0);
+    expect(await r.run()).toBe(0);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('a second Retry after the match changes nothing and adds no more lines', async () => {
+    const b = booking({ splitwise: done });
+    const w = worker([b]);
+    const r = go(w, held(), { opts: at('2026-11-04T08:00:00Z') });
+    let added = 0;
+    const add = r.ledger.add;
+    r.ledger.add = (l) => { added++; return add.call(r.ledger, l); };
+    await r.run();
+    expect(added).toBe(3);
+    b.texts = { state: null, at: null, note: null };                                 // Kevin's Retry
+    expect(await r.run()).toBe(0);
+    expect(added).toBe(3);
+    expect(r.sent).toEqual([]);
+    expect(w.posts.at(-1)).toMatchObject({ state: 'failed', note: `0 of 3 sent; 3 ${LATE}` });
+  });
+
+  it('a start that is not a real time counts as the start of its day', () => {
+    for (const start of ['99:99', '24:00', '19:60']) expect(matchStarted(booking({ start }), Date.parse('2026-11-03T08:00:00Z'))).toBe(true);
   });
 });
 
@@ -1474,3 +1830,142 @@ describe('the robot carries out each booking email once', () => {
     expect(readEmails(join(tmp(), 'missing.json'), () => NOON)).toBeNull();
   });
 });
+
+// Kevin, 28 Nov 2026: "Awards text on the 1st": last month's league winners, once to each player. Sent from the
+// 8th instead (code review, 28 Nov 2026): a score can go in 6 days late and its feedback a day after, so the month is final then.
+describe('the monthly awards text', () => {
+  const TEXT = 'Padel awards, November 2026\nClimber of the month: Test Bob (+0.30)\nAll the boards: https://padel.runpreneur.org.uk';
+  const DEC1 = Date.parse('2026-12-08T10:30:00Z');                    // 10:30 London (GMT), the 8th
+  const awardsWorker = (reply = { ok: true, month: '2026-11', text: TEXT, people: [1, 2, 3, 4] }, status = 200) => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => { calls.push({ url, key: (init.headers || {})['X-Robot-Key'] }); return new Response(JSON.stringify(reply), { status }); };
+    return { fetchImpl, calls };
+  };
+  const step = (w, { now = DEC1, players = PLAYERS, ledger = makeLedger(join(tmp(), 'texts.jsonl')), ok = () => ({ ok: true, via: 'iMessage' }), delivery = async () => ({ known: false, readable: false }), smsCode = 0 } = {}) => {
+    const sent = [];
+    const sms = [];
+    const lines = [];
+    const run = () => awardsStep({ fetchImpl: w.fetchImpl, headers: { 'X-Robot-Key': 'robot-key-test' }, players, ledger, now: () => now, log: (l) => lines.push(l),
+      textOne: async (number, text) => { sent.push({ number, text }); return ok(number); },
+      delivery, sendSms: async (number, text) => { sms.push({ number, text }); return { code: smsCode }; } });
+    return { run, sent, sms, lines, ledger };
+  };
+
+  it('goes on the 8th to the 10th, 10:00 to 20:00 London only: never on the 1st, when last month can still change', () => {
+    expect(awardsDue(DEC1)).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-10T19:59:00Z'))).toBe(true);
+    expect(awardsDue(Date.parse('2026-12-01T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-07T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-11T12:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T09:59:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-12-08T20:00:00Z'))).toBe(false);
+    expect(awardsDue(Date.parse('2026-07-08T09:30:00Z'))).toBe(true);                   // 10:30 London in summer time
+  });
+  it('outside those days and hours the Worker is not even asked', async () => {
+    const w = awardsWorker();
+    expect(await step(w, { now: Date.parse('2026-12-01T12:00:00Z') }).run()).toEqual([]);
+    expect(await step(w, { now: Date.parse('2026-12-08T09:00:00Z') }).run()).toEqual([]);
+    expect(w.calls).toEqual([]);
+  });
+  it('a Worker naming another month than this robot\'s last month sends nothing', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-10', text: TEXT, people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual(['awards: the Worker named 2026-10, not 2026-11']);
+    expect(s.sent).toEqual([]);
+  });
+  it('a text not confirmed is decided on a later run: delivered, or by SMS when the iMessage failed, never a third time', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    expect(s.sent).toHaveLength(3);
+    const failed = (n) => n.endsWith('03');
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, delivery: async (n) => (failed(n) ? { known: true, readable: true, error: 22 } : { known: true, readable: true, delivered: true }) });
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);                                                    // nobody gets the iMessage again
+    expect(next.sms).toEqual([{ number: '+447700900003', text: TEXT }]);
+    expect(next.lines).toEqual(['padel-paid: awards for 2026-11: 1 sent again by SMS']);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
+  });
+  it('the follow-up still runs on the day after the last awards day, inside the text hours', async () => {
+    const w = awardsWorker();
+    const s = step(w, { now: Date.parse('2026-12-10T19:50:00Z'), ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: Date.parse('2026-12-11T08:00:00Z'), delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    await next.run();
+    expect(next.sms).toHaveLength(3);
+    expect(w.calls).toHaveLength(1);                                                  // the day after: no new texts, so no Worker read
+  });
+  it('one text each to the players on the list with a mobile, never Kevin, never twice', async () => {
+    const w = awardsWorker();
+    const s = step(w);
+    expect(await s.run()).toEqual([]);
+    expect(w.calls).toEqual([{ url: AWARDS_URL, key: 'robot-key-test' }]);
+    expect(s.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);   // 9 is not on the list; 1 is Kevin
+    expect(s.sent.every((x) => x.text === TEXT)).toBe(true);
+    expect(s.lines).toEqual(['padel-paid: awards for 2026-11: 3 sent']);
+    const again = step(w, { ledger: s.ledger });
+    expect(await again.run()).toEqual([]);
+    expect(again.sent).toEqual([]);
+  });
+  it('a month with every board empty texts nobody', async () => {
+    const s = step(awardsWorker({ ok: true, month: '2026-11', text: '', people: [1, 2, 3, 4] }));
+    expect(await s.run()).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+  it('a few a run: the rest go on the next run', async () => {
+    const many = { ...PLAYERS, players: { ...PLAYERS.players } };
+    const ids = [];
+    for (let i = 20; i < 28; i += 1) { many.players[i] = { page_name: `Test ${i}`, phones: [`+4477009000${i}`] }; ids.push(i); }
+    const w = awardsWorker({ ok: true, month: '2026-11', text: TEXT, people: ids });
+    const s = step(w, { players: many });
+    await s.run();
+    expect(s.sent).toHaveLength(AWARDS_PER_RUN);
+    const next = step(w, { players: many, ledger: s.ledger });
+    await next.run();
+    expect(next.sent).toHaveLength(ids.length - AWARDS_PER_RUN);
+    expect(new Set([...s.sent, ...next.sent].map((x) => x.number)).size).toBe(ids.length);
+  });
+  it('once a month per person, whatever happened: a refused text is reported and never tried again', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: (n) => (n.endsWith('02') ? { ok: false, why: 'Messages refused both iMessage and SMS' } : n.endsWith('03') ? { ok: null, via: 'iMessage (not yet delivered)' } : { ok: true, via: 'iMessage' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages refused both iMessage and SMS']);
+    const next = step(w, { ledger: s.ledger });
+    expect(await next.run()).toEqual([]);
+    expect(next.sent).toEqual([]);
+  });
+  it('an SMS the follow-up could not send is not followed by a fresh iMessage', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: null, via: 'iMessage (checked on the next run)' }) });
+    await s.run();
+    const next = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, smsCode: 1, delivery: async () => ({ known: true, readable: true, error: 22 }) });
+    expect(await next.run()).toEqual(['awards for 2026-11: Messages refused the SMS too']);
+    expect(next.sms).toHaveLength(3);
+    expect(next.sent).toEqual([]);
+    const third = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await third.run();
+    expect(third.sent).toEqual([]);
+    expect(third.sms).toEqual([]);
+  });
+  it('Messages without permission stops after the first try, and nobody misses out once it is back; a Worker fault is reported', async () => {
+    const w = awardsWorker();
+    const s = step(w, { ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    expect(await s.run()).toEqual(['awards for 2026-11: Messages needs permission on the Mac (Privacy, Automation)']);
+    expect(s.sent).toHaveLength(1);
+    const stillOff = step(w, { ledger: s.ledger, now: DEC1 + 15 * 60000, ok: () => ({ ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' }) });
+    await stillOff.run();
+    expect(stillOff.sent.map((x) => x.number)).toEqual(['+447700900002']);               // the same first player again, nobody burnt
+    const back = step(w, { ledger: s.ledger, now: DEC1 + 30 * 60000 });
+    await back.run();
+    expect(back.sent.map((x) => x.number)).toEqual(['+447700900002', '+447700900003', '+447700900004']);
+    expect(await step(awardsWorker({ error: 'down' }, 500)).run()).toEqual(['awards: the Worker answered 500']);
+  });
+  it('the run sends the awards even with no booking waiting, and reports their problems', async () => {
+    const w = worker([]);
+    const g = go(w, splitwise(), { opts: { awards: async () => ['awards: the Worker answered 500'] } });
+    expect(await g.run()).toBe(1);
+    expect(g.lines.at(-1)).toBe('FAILED: padel-paid: awards: the Worker answered 500');
+  });
+});
+

@@ -233,7 +233,13 @@ def team_map(bootstrap, fantasy_fixtures, draft_fixtures):
     draft_pairs = {(int(f["team_h"]), int(f["team_a"])) for f in draft_fixtures
                    if f.get("team_h") and f.get("team_a")}
     fantasy_pairs = {(int(f["team_h"]), int(f["team_a"])) for f in fantasy_fixtures}
-    if draft_pairs and draft_pairs != fantasy_pairs:
+    # A control that cannot run is not a pass (build review, 30 Nov 2026): with no draft
+    # fixtures for the gameweek there is nothing to compare, so the ids are unproven and the
+    # run stops as NOT CHECKED rather than scoring on a mapping nobody checked.
+    if not draft_pairs:
+        raise FplReadError("team ids could not be checked: the draft site lists no fixtures "
+                           "for the gameweek being scored")
+    if draft_pairs != fantasy_pairs:
         raise FplReadError("team ids do not line up between the draft and fantasy sites: "
                            "%d fixtures matched of %d" % (len(draft_pairs & fantasy_pairs), len(draft_pairs)))
     return {int(t["id"]): t.get("short_name", "?") for t in bootstrap["teams"]}
@@ -610,7 +616,9 @@ def selftest(fixture_root=None):
     failed = 0
     for name, check in (("gw11-expected", _check_expected), ("edge", _check_edge),
                         ("fail-game-500", _check_fail), ("fail-no-waivers-key", _check_fail),
-                        ("fail-no-pick-history", _check_fail)):
+                        ("fail-no-pick-history", _check_fail),
+                        ("fail-team-id-mismatch", _check_fail),
+                        ("fail-no-draft-fixtures", _check_fail)):
         where = os.path.join(root, name)
         if not os.path.isdir(where):
             print("MISSING fixture %s" % where)

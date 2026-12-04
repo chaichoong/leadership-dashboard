@@ -593,3 +593,133 @@ print(m.TWINS_WALK_SECONDS)`], { encoding: 'utf8',
     expect(r.reason).toMatch(/^local mount:/);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2 Dec 2026. job-queue's probe answers ok=True on a macOS permission refusal so
+// a JOB is not deferred for ever. drive-auth took that same ok and printed
+// HEALTHY "local vault readable" when nothing had been read. These run the REAL
+// probe (not a stub) against a folder this process cannot read, so a change to
+// the probe's own wording for that path also fails here.
+// ─────────────────────────────────────────────────────────────────────────────
+function realProbeVerdict(vault) {
+  const py = `
+import importlib.util, io, json, contextlib
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VAULT = ${JSON.stringify(vault)}
+m.fetch = lambda: (200, '{}')
+m.classify = lambda sc, b: ('HEALTHY', 'stubbed api')
+m.check_fresh = lambda: ('HEALTHY', 'stubbed freshness')
+m.check_twins = lambda: ('HEALTHY', 'stubbed twins', [])
+m._sleep = lambda s: None
+m.load_state = lambda: {}
+m.save_state = lambda s: None
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = m.run()
+out = json.loads(buf.getvalue())
+out['exit'] = code
+print(json.dumps(out))
+`;
+  return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+}
+
+describe('a permission refusal is not a readable vault', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'drive-auth-perm-'));
+  afterAll(() => {
+    try { chmodSync(join(tmp, 'refused', 'note.md'), 0o644); } catch (_) { /* already gone */ }
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('BACK-TEST: a read macOS refused is NOT healthy, and says why in plain words', () => {
+    const dir = join(tmp, 'refused');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const r = realProbeVerdict(dir);
+    expect(r.vault_verdict).not.toBe('HEALTHY');
+    expect(r.verdict).not.toBe('HEALTHY');
+    expect(r.alert_kevin).toBe(true);
+    expect(r.exit).not.toBe(0);
+    expect(r.vault_reason).toMatch(/macOS refused this process/);
+    expect(r.vault_reason).toMatch(/jobs started the same way cannot read the vault/);
+  });
+
+  it('a refusal on every attempt says how many attempts it took (it waited, it did not alarm on one)', () => {
+    const dir = join(tmp, 'refused-all');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const r = realProbeVerdict(dir);
+    chmodSync(join(dir, 'note.md'), 0o644);
+    expect(r.vault_verdict).toBe('BROKEN');
+    expect(r.vault_reason).toMatch(/on all \d+ attempts/);
+  });
+
+  it('a read refused once and then allowed is HEALTHY: one refusal never reaches Kevin', () => {
+    const dir = join(tmp, 'refused-once');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    chmodSync(join(dir, 'note.md'), 0o000);
+    const py = `
+import importlib.util, io, json, os, contextlib
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VAULT = ${JSON.stringify(dir)}
+m.VAULT_PROBE_ATTEMPTS = 3
+m._sleep = lambda s: os.chmod(os.path.join(m.VAULT, 'note.md'), 0o644)
+print(json.dumps(list(m.check_vault())))
+`;
+    const [verdict, reason, attempt] = JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+    expect(verdict).toBe('HEALTHY');
+    expect(attempt).toBe(2);
+    expect(reason).toMatch(/only on attempt 2/);
+  });
+
+  it('CONTROL: a real read is still HEALTHY, or the back-test proves nothing', () => {
+    const dir = join(tmp, 'readable');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'note.md'), '# invented page\n');
+    const r = realProbeVerdict(dir);
+    expect(r.vault_verdict).toBe('HEALTHY');
+    expect(r.vault_reason).toBe('local vault readable');
+  });
+});
+
+describe('a refusal is counted, not assumed', () => {
+  // Item 7 of the 2 Dec 2026 attack: an earlier deadlock followed by a refusal on the last
+  // attempt read "refused on all N attempts", which sends Kevin to grant access for a mount
+  // that was only waking.
+  function mixed(sequence) {
+    const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('dac', ${JSON.stringify(CHECK)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+seq = json.loads(${JSON.stringify(JSON.stringify(sequence))})
+m.VAULT_PROBE_ATTEMPTS = len(seq)
+m._sleep = lambda s: None
+it = iter(seq)
+def probe():
+    if next(it) == 'refused':
+        return True, 'cannot probe ([Errno 1] Operation not permitted); letting the job run'
+    return False, 'cannot read note.md: [Errno 11] Resource deadlock avoided'
+m._drive_ready = probe
+print(json.dumps(list(m.check_vault())))
+`;
+    return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8' }));
+  }
+
+  it('a deadlock first and a refusal last is NOT "refused on all", and says the last was refused', () => {
+    const [verdict, reason] = mixed(['deadlock', 'deadlock', 'refused']);
+    expect(verdict).toBe('BROKEN');
+    expect(reason).not.toMatch(/on all \d+ attempts/);
+    expect(reason).toMatch(/NOT readable after 3 attempts/);
+    expect(reason).toMatch(/refused 1 of the 3 attempts, the last one included/);
+  });
+
+  it('CONTROL: refused on every attempt still says "all"', () => {
+    const [verdict, reason] = mixed(['refused', 'refused', 'refused']);
+    expect(verdict).toBe('BROKEN');
+    expect(reason).toMatch(/on all 3 attempts/);
+  });
+});

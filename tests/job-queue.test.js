@@ -1988,11 +1988,14 @@ describe('the consolidated schedule', () => {
     expect(d.queued).toBe(false);
   });
 
-  it('leaves exactly one Claude routine enabled', () => {
+  it('leaves exactly two Claude routines enabled: the daily run and the build slot', () => {
+    // The build slot was daily-ops phase 6 until 2 Dec 2026. As the last phase of a long run it never
+    // started on 5 of 12 mornings, so it is its own routine at 10:50 (Kevin's "Own slot", 20 Nov 2026).
+    // A third enabled Claude routine is still a capacity decision, not a config edit: it fails here.
     const claude = Object.entries(REAL)
       .filter(([k, v]) => !k.startsWith('_') && v.mode === 'cooperative' && v.enabled !== false)
       .map(([k]) => k);
-    expect(claude).toEqual(['daily-ops']);
+    expect(claude.sort()).toEqual(['build-slot', 'daily-ops']);
   });
 
   it('keeps the absorbed routines listed, so the digest does not cry wolf', () => {

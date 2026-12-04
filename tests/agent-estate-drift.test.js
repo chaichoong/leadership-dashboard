@@ -568,3 +568,86 @@ print(json.dumps({
     });
   });
 });
+
+// Check 4 (Kevin, 2 Dec 2026): the brain page check runs inside this job, so a red page makes
+// the job's status line not ok. `--brain-pages report` runs it on the fixture without raising
+// the Quality Checker's task (auto runs it only against the live vault).
+describe('agent-estate-drift counts brain page reds (check 4)', () => {
+  const FRESH = '\n\nChecked against live records: 7 Sep 2026.\n';
+  function withPages(overdue) {
+    const e = estate();
+    for (const b of ['founder-profile.md', 'current-priorities.md', 'constraints-and-red-lines.md']) {
+      writeFileSync(join(e.brain, b), '# brain\nclean' + FRESH);
+    }
+    for (let i = 0; i < 8; i++) writeFileSync(join(e.brain, `invented-${i}.md`), '# page' + FRESH);
+    if (overdue) writeFileSync(join(e.brain, 'invented-0.md'), '# page\n\nChecked against live records: 1 Jul 2026.\n');
+    return e;
+  }
+
+  it('CONTROL: a fixture whose pages are all fresh still exits 0', () => {
+    const r = run(withPages(false), ['--brain-pages', 'report']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr + r.stdout).not.toMatch(/OVERDUE/);
+  });
+
+  it('an overdue brain page turns a clean estate red', () => {
+    const r = run(withPages(true), ['--brain-pages', 'report']);
+    expect(r.code, r.stderr).toBe(1);
+    expect(r.stderr).toMatch(/1 brain pages red/);
+  });
+
+  it('a vault too small to judge is CANNOT VERIFY, never green', () => {
+    const r = run(estate(), ['--brain-pages', 'report']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toMatch(/CANNOT VERIFY: brain pages: only \d+ page/);
+  });
+
+  it('auto leaves a fixture brain alone, so checks 1 to 3 are judged on their own', () => {
+    const r = run(estate());
+    expect(r.code, r.stderr).toBe(0);
+  });
+});
+
+// Item 1 of the 2 Dec 2026 attack: a test ran this script with --now and no --brain, and check 4's
+// auto mode would have raised a REAL "BRAIN CHECK" task. auto raises only as the real scheduled
+// job: the live vault, no --now, and no test runner in the environment.
+describe('check 4 never raises a task outside the real scheduled job', () => {
+  function raiseFlag(e, { now = true, env = {} } = {}) {
+    const args = ['--json', '--agents', e.agents, '--skills', e.skills, '--tasks', e.tasks,
+      '--brain', e.brain, '--repo', e.repo, '--claude-md', e.claudeMd, '--memory', e.memory,
+      '--sweep-done', ...(now ? ['--now', DAYTIME] : [])];
+    const py = `
+import importlib.util, json, sys, io, contextlib
+spec = importlib.util.spec_from_file_location('drift', ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.BRAIN = ${JSON.stringify(e.brain)}          # this fixture now stands for the live vault
+calls = []
+def rec(*a, **k):
+    calls.append({"raise": k.get("raise_task"), "live": k.get("live")})
+    return {"code": 0, "red": 0, "message": ""}
+m.brain_pages_verdict = rec
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    code = m.main(json.loads(sys.argv[1]))
+print(json.dumps({"code": code, "calls": calls}))
+`;
+    const base = { ...process.env };
+    delete base.VITEST; delete base.CI;
+    const r = spawnSync('python3', ['-c', py, JSON.stringify(args)], { encoding: 'utf8', env: { ...base, ...env } });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return JSON.parse(r.stdout);
+  }
+
+  it('with --now against the live vault, auto reports and does not raise', () => {
+    const r = raiseFlag(estate(), { now: true });
+    expect(r.calls).toEqual([{ raise: false, live: false }]);
+  });
+
+  it('under a test runner (VITEST or CI), auto does not raise', () => {
+    expect(raiseFlag(estate(), { now: false, env: { VITEST: 'true' } }).calls).toEqual([{ raise: false, live: false }]);
+    expect(raiseFlag(estate(), { now: false, env: { CI: '1' } }).calls).toEqual([{ raise: false, live: false }]);
+  });
+
+  it('CONTROL: the real job shape (live vault, no --now, no runner) does raise, or the two above prove nothing', () => {
+    expect(raiseFlag(estate(), { now: false }).calls).toEqual([{ raise: true, live: true }]);
+  });
+});

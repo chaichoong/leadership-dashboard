@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';  // not `cat`: agent-dispatch.py passed execFileSync's 1 MB buffer on 1 Dec 2026
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { resolve, dirname } from 'path';
@@ -124,7 +125,7 @@ describe('agent-dispatch tier-2 parking', () => {
   it('a tier-2 park raises an alarm rather than sitting in the report', () => {
     // The park itself is fine. A park nobody is told about is the defect: the
     // task is worked by no one, and the only record was a JSON key.
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     const alarmBlock = src.slice(src.indexOf('parkedFlags'));
     expect(alarmBlock).toContain('skippedTier2');
   });
@@ -132,7 +133,7 @@ describe('agent-dispatch tier-2 parking', () => {
   it('a park is counted, so it cannot hide the emptiness it causes (111)', () => {
     // cmd_queue `continue`s on a park, so the task drops out of newWork too.
     // Without a count, counts.newWork reads 0 and looks like a quiet morning.
-    const src = execFileSync('cat', [DISPATCH], { encoding: 'utf8' });
+    const src = readFileSync(DISPATCH, 'utf8');
     const counts = src.slice(src.indexOf('"counts": {'), src.indexOf('print(json.dumps(out, indent=2))'));
     expect(counts, 'tier-2 parks are not in the counts object').toContain('tier2Parked');
   });

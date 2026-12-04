@@ -18,6 +18,13 @@
 //      total and who owes what before it counts as done.
 //   2. TEXTS: once that entry is done, one text from Kevin's own number (Messages: iMessage, or
 //      SMS when iMessage does not deliver) to each player except Kevin, with his or her own share.
+//   3. AWARDS (Kevin, 28 Nov 2026): on the 8th to the 10th of a month, 10:00 to 20:00 London, one text
+//      from Kevin's number to each player on the app's list except Kevin, naming last month's league
+//      winners (the Worker writes the words). Not the 1st: a score can go in up to 6 days late and its
+//      feedback a day after that, so a month is final on the 8th. Nothing at all when every board was
+//      empty. Once per person per month, by the same ledger as the booking texts; a few per run, so the
+//      job never holds the queue. A text not confirmed is decided on a later run as the booking texts'
+//      are: delivered, or by SMS when Messages shows the iMessage failed.
 //
 // SAFETY, IN CODE
 // ---------------
@@ -40,6 +47,9 @@
 //     step starts in the same daytime window, because Splitwise notifies the players the moment the
 //     entry is saved (5 Nov 2026: a booking marked paid at 00:40 would otherwise have pinged six phones
 //     at 06:00).
+//   * No text goes about a match that has started, checked before every single text (30 Nov 2026). The
+//     texts step then reads failed, "not sent: the match had started", because the page shows a done
+//     one as "sent". That is not a fault, so the run does not report it. The Splitwise step still runs.
 //   * No phone number or key is ever printed or sent to the Worker. A note names a player only by
 //     the name the app already shows, so Kevin knows who to fix (6 Nov 2026); the job log says counts.
 //   * The players' phone numbers and Splitwise ids live in ~/Projects/kevin-hq/padel/players.json
@@ -62,7 +72,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK } from '../workers/padel/padel.js';
+import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, monthBefore } from '../workers/padel/padel.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PAID_URL = 'https://padel.runpreneur.org.uk/api/robot/paid';
@@ -76,6 +86,7 @@ export const STALE_TEXTS_MS = 60 * 60 * 1000;      // an open texts step waits f
 export const TEXT_FROM = '07:30';                   // texts go out between these London times only
 export const TEXT_UNTIL = '21:30';
 export const TEXT_LAST_START = '21:00';
+export const DELIVERY_KEPT_MS = 48 * 3600 * 1000;   // how far back padel-delivery.py's record of texts goes
 export const DELIVERY_WAIT_MS = 20000;              // how long an iMessage has to show it was delivered
 export const BOOKING_URL = 'https://padel.runpreneur.org.uk/api/robot/booking';
 export const EMAILS_FILE = join(LOG_DIR, 'emails.json');            // written each run by scripts/padel-emails.py
@@ -83,6 +94,12 @@ export const EMAILS_DONE_FILE = join(LOG_DIR, 'emails-done.json');  // each book
 export const EMAILS_FRESH_MS = 60 * 60 * 1000;      // an older list means padel-emails.py has stopped: use nothing
 export const EMAIL_HOLD_MS = 30 * 60 * 1000;        // a booking paid from an email waits this long, so Kevin can Change the players
 export const SETUP_URL = 'https://padel.runpreneur.org.uk/api/robot/setup';
+export const AWARDS_URL = 'https://padel.runpreneur.org.uk/api/robot/awards';
+export const AWARDS_FROM = '10:00';                 // the awards text goes out between these London times...
+export const AWARDS_UNTIL = '20:00';
+export const AWARDS_FIRST_DAY = 8;                  // ...on the 8th, when last month is final (scores 6 days late, feedback a day more)...
+export const AWARDS_LAST_DAY = 10;                  // ...to the 10th (a Mac asleep on the 8th catches up), never later
+export const AWARDS_PER_RUN = 6;                    // each text waits up to DELIVERY_WAIT_MS: a few a run keeps the job short
 export const SETUP_FILE = join(LOG_DIR, 'setup.json');              // when the setup check last ran, and on which list
 export const SETUP_EVERY_MS = 20 * 3600 * 1000;     // the setup check runs once a day...
 export const SETUP_RETRY_MS = 60 * 60 * 1000;       // ...hourly while a list could not be read or a save failed, and at once when the list changes
@@ -194,6 +211,16 @@ export const textHours = (ms) => clock(ms) >= TEXT_FROM && clock(ms) < TEXT_UNTI
 // before 21:30; the 21:30 check before each text only bites if the Mac slept mid-run. The Splitwise
 // step starts in the same window: its own notification reaches the players at once.
 export const textStart = (ms) => textHours(ms) && clock(ms) < TEXT_LAST_START;
+// The match has started, on the London clock: nobody is texted about it from then on (Kevin, 30 Nov
+// 2026). A paid booking stays on the robot's list for a week, so one held up by a lapsed Splitwise
+// sign-in would have texted "Padel booked" the morning after it was played. The Splitwise entry is
+// still made: the money is owed whenever it is read. A start that cannot be read counts as the start
+// of its day, so a text is never risked.
+export const matchStarted = (b, ms) => {
+  const start = /^([01]\d|2[0-3]):[0-5]\d$/.test(b.start || '') ? b.start : '00:00';
+  return `${londonParts(ms).date} ${clock(ms)}` >= `${b.date} ${start}`;
+};
+export const TOO_LATE = 'not sent: the match had started';
 
 // ── A new player's entry (Kevin, 6 Nov 2026) ──
 // Kevin sets a new player up himself: the Padel WhatsApp group and his contacts, the app, and the
@@ -470,7 +497,7 @@ export async function deliveryOf(number, sinceMs, { file = DELIVERY_FILE, now = 
 // One text per person. iMessage first; SMS only when Messages' own record shows the iMessage failed,
 // or osascript failed and Messages holds no such message at all. Anything else that is not a clear
 // "sent" is unsure (ok: null): never sent again, and counted as not confirmed.
-export async function texted(number, text, { send = sendMessage, delivery = deliveryOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
+export async function texted(number, text, { send = sendMessage, delivery = deliveryOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, tooLate = () => false } = {}) {
   const t0 = now() - 2000;
   const first = await send(number, text, 'iMessage');
   if (/-1743|not authori[sz]ed/i.test(first.stderr || '')) return { ok: false, why: 'Messages needs permission on the Mac (Privacy, Automation)' };
@@ -486,6 +513,8 @@ export async function texted(number, text, { send = sendMessage, delivery = deli
   if (!refused) {
     return { ok: null, via: first.code !== 0 ? 'iMessage (Messages did not answer)' : d.stale ? 'iMessage (checked on the next run)' : d.readable ? 'iMessage (not yet delivered)' : 'iMessage (delivery not readable)' };
   }
+  // The wait above is up to 20 seconds, and the match can start inside it: no SMS copy then.
+  if (tooLate()) return { ok: false, late: true, why: TOO_LATE };
   const sms = await send(number, text, 'SMS');
   return sms.code === 0 ? { ok: true, via: 'SMS' } : { ok: false, why: 'Messages refused both iMessage and SMS' };
 }
@@ -607,10 +636,75 @@ export function makeLedger(file = join(LOG_DIR, 'texts.jsonl')) {
   };
 }
 
+// The monthly awards text (Kevin, 28 Nov 2026). Returns problems for the log, never names or numbers.
+const londonDay = (ms) => Number(londonParts(ms).date.slice(8, 10));
+export const awardsDue = (ms) => { const d = londonDay(ms); const c = clock(ms); return d >= AWARDS_FIRST_DAY && d <= AWARDS_LAST_DAY && c >= AWARDS_FROM && c < AWARDS_UNTIL; };
+export async function awardsStep({ fetchImpl, headers, players, textOne, ledger, now, log, delivery = deliveryOf, sendSms = (number, text) => sendMessage(number, text, 'SMS') }) {
+  const day = londonDay(now());
+  if (day < AWARDS_FIRST_DAY || day > AWARDS_LAST_DAY + 1 || !textHours(now())) return [];   // a follow-up may fall on the day after
+  const month = monthBefore(londonParts(now()).date.slice(0, 7));
+  const slot = `awards-${month}`;
+  if (!players || !players.players) return [`awards: no players file at ${PLAYERS_FILE}`];
+  const problems = [];
+  const line = (person, extra) => ledger.add({ at: new Date(now()).toISOString(), slot, person, ...extra });
+  // First, each text an earlier run could not confirm, decided once as the booking texts' are.
+  let bySms = 0;
+  for (const [id, info] of Object.entries(players.players)) {
+    const person = Number(id);
+    const last = ledger.last(slot, person);
+    if (!last || last.ok !== null || !last.text) continue;
+    const number = ((info && info.phones) || [])[0];
+    const d = number && last.sentAt ? await delivery(number, Date.parse(last.sentAt) - 2000) : { known: false, readable: false };
+    if (d.known && d.delivered && !/did not answer/.test(last.via || '')) { line(person, { ok: true, via: 'iMessage (delivered)' }); continue; }
+    if (!(d.known && d.error)) { line(person, { ok: true, via: 'iMessage (not confirmed)' }); continue; }
+    line(person, { state: 'sending', via: 'SMS' });
+    const r = await sendSms(number, last.text);
+    line(person, { ok: r.code === 0, via: 'SMS (the iMessage failed; not confirmed)' });
+    if (r.code === 0) bySms++; else problems.push(`awards for ${month}: Messages refused the SMS too`);
+  }
+  if (bySms) log(`padel-paid: awards for ${month}: ${bySms} sent again by SMS`);
+  // Then the texts not sent yet, only inside the awards days and hours.
+  if (!awardsDue(now())) return [...new Set(problems)];
+  const r = await fetchImpl(AWARDS_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
+  if (!r || r.status !== 200) return [...new Set([...problems, `awards: the Worker answered ${r ? r.status : 'nothing'}`])];
+  const reply = await r.json();
+  if (reply.month !== month) return [...new Set([...problems, `awards: the Worker named ${reply.month}, not ${month}`])];
+  if (!reply.text) return [...new Set(problems)];                   // every board empty: nobody is texted
+  const onList = new Set((reply.people || []).map(Number));
+  let sent = 0;
+  let tried = 0;
+  for (const [id, info] of Object.entries(players.players)) {
+    const person = Number(id);
+    if (info.self || !onList.has(person)) continue;
+    const number = (info.phones || [])[0];
+    if (!number) continue;
+    // Once a month per person: a refused text is reported, never tried again, so a number Messages cannot
+    // reach is never sent a text (or a queued SMS) every 15 minutes for three days. The one exception is
+    // Messages without permission on the Mac, which sends nothing at all: that person waits for a run
+    // after the permission is back (retry on the line).
+    const last = ledger.last(slot, person);
+    if (last && !(last.ok === false && last.retry)) continue;
+    if (tried >= AWARDS_PER_RUN || !awardsDue(now())) break;          // the rest go next run
+    tried++;
+    const sentAt = new Date(now()).toISOString();
+    line(person, { state: 'sending' });
+    const res = await textOne(number, reply.text);
+    // An unsure line keeps the words and the moment it went, for the follow-up above on a later run.
+    const noPermission = res.ok === false && /permission/i.test(res.why || '');
+    line(person, { ok: res.ok, via: res.via || null, ...(res.ok === null ? { text: reply.text, sentAt } : {}), ...(noPermission ? { retry: true } : {}) });
+    if (res.ok === false) {
+      problems.push(`awards for ${month}: ${res.why || 'Messages did not send it'}`);
+      if (noPermission) break;                                         // every other text would fail the same way
+    } else sent++;
+  }
+  if (sent) log(`padel-paid: awards for ${month}: ${sent} sent`);
+  return [...new Set(problems)];
+}
+
 export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now = Date.now, log = (l) => process.stdout.write(`${l}\n`),
   key = readKey(), players = readPlayers(), textOne = texted, ledger = makeLedger(), logDir = LOG_DIR,
   delivery = deliveryOf, sendSms = (number, text) => sendMessage(number, text, 'SMS'), whatsapp = readWhatsapp, save = saveLink,
-  emails = readEmails, emailLedger = makeEmailLedger(), setup = setupRun } = {}) {
+  emails = readEmails, emailLedger = makeEmailLedger(), setup = setupRun, awards = awardsStep } = {}) {
   if (!key) { log(`FAILED: padel-paid: no robot key at ${KEY_FILE}`); return 1; }
   const headers = { 'X-Robot-Key': key, 'Content-Type': 'application/json' };
   const problems = [];
@@ -641,6 +735,12 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
     problems.push(...await setup({ fetchImpl, headers, ab, players, whatsapp, save, now, log }));
   } catch (e) {
     problems.push(`setup check stopped: ${e.code || e.name}`);
+  }
+  // The monthly awards text (28 Nov 2026), before the paid list: a run with no booking still sends it.
+  try {
+    problems.push(...await awards({ fetchImpl, headers, players, textOne, ledger, now, log, delivery, sendSms }));
+  } catch (e) {
+    problems.push(`awards stopped: ${e.code || e.name}`);
   }
   const get = await fetchImpl(PAID_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
   if (!get || get.status !== 200) { log(`FAILED: padel-paid: ${[...problems, `the Worker answered ${get ? get.status : 'nothing'}`].join('; ')}`); return 1; }
@@ -695,7 +795,9 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
     const parked = ['splitwise', 'texts'].find((s) => b[s].state === 'failed' && String(b[s].note || '').includes(SIGNED_OUT_MARK));
     if (parked) {
       if (!textStart(now())) continue;
-      if (!(await swJson(`${SW}/api/v3.0/get_group/${players.splitwise_group.id}`, ab))?.group) {
+      // Texts for a match that has started need no Splitwise: the step below settles them as not sent.
+      const settle = parked === 'texts' && matchStarted(b, now());
+      if (!settle && !(await swJson(`${SW}/api/v3.0/get_group/${players.splitwise_group.id}`, ab))?.group) {
         problems.push(`${b.slot} ${parked}: the robot is still signed out of Splitwise`);
         continue;
       }
@@ -788,7 +890,26 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link 
   return null;
 }
 
+// The texts of a match that has started: none goes, and whoever already has theirs is counted. One
+// whose outcome is not known yet leaves the step open, and the follow-up (next run) decides it.
+async function textsTooLate(b, { players, mark, ledger, now }) {
+  if (!(await mark(b, 'texts', 'claimed'))) return null;
+  // Each one kept back is written down first, so the follow-up knows why without trusting any clock.
+  const last = b.players.filter((p) => !players.players[String(p.id)]?.self).map((p) => {
+    const l = ledger.last(b.slot, p.id);
+    if ((!l || l.ok === false) && l?.via !== TOO_LATE) ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ok: false, via: TOO_LATE });
+    return l;
+  });
+  if (last.some((l) => l && l.ok !== true && l.ok !== false)) return null;
+  const sent = last.filter((l) => l && l.ok === true).length;
+  const unsure = last.filter((l) => l && l.ok === true && /not confirmed/.test(l.via || '')).length;
+  const note = `${sent} of ${last.length} sent${unsure ? ` (${unsure} not confirmed)` : ''}${sent < last.length ? `; ${last.length - sent} ${TOO_LATE}` : ''}`;
+  await mark(b, 'texts', sent === last.length ? 'done' : 'failed', withNew(note, b, players, now()));
+  return null;
+}
+
 async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, link }) {
+  if (matchStarted(b, now())) return textsTooLate(b, { players, mark, ledger, now });
   // A player whose entry has no mobile yet: looked for in the Padel WhatsApp group first.
   const unlinked = link(b, null);
   // The texts quote the entry Splitwise holds, read before anything is claimed: the one the
@@ -815,6 +936,7 @@ async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, 
   let unsure = 0;
   let why = '';
   let late = false;
+  let missed = 0;
   const noMobile = [];
   for (const p of b.players) {
     const info = players.players[String(p.id)];
@@ -822,26 +944,33 @@ async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, 
     due++;
     const last = ledger.last(b.slot, p.id);
     if (last && last.ok !== false) { sent++; if (last.ok !== true) unsure++; continue; }   // never twice to one person
-    if (!textHours(now())) { late = true; continue; }                 // checked before every text
+    if (matchStarted(b, now())) {                                     // this and the hours: before every text
+      ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ok: false, via: TOO_LATE });
+      missed++;
+      continue;
+    }
+    if (!textHours(now())) { late = true; continue; }
     const number = ((info && info.phones) || [])[0];
     if (!number) { noMobile.push({ name: p.name || `player ${p.id}`, why: (unlinked.find((x) => x.id === p.id) || {}).why || 'no entry' }); continue; }
     const text = textFor(b, names, check.owes[idOf(info)]);
     const sentAt = new Date(now()).toISOString();
     ledger.add({ at: sentAt, slot: b.slot, person: p.id, state: 'sending' });
-    const r = await textOne(number, text);
+    const r = await textOne(number, text, { tooLate: () => matchStarted(b, now()) });
     // ok: true, false or null (unsure). An unsure line keeps the words and the moment it went, for
     // the follow-up.
-    ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ok: r.ok, via: r.via || null, ...(r.ok === null ? { text, sentAt } : {}) });
-    if (r.ok !== false) sent++; else why = why || r.why || 'Messages did not send it';
+    ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ok: r.ok, via: r.late ? TOO_LATE : r.via || null, ...(r.ok === null ? { text, sentAt } : {}) });
+    if (r.ok !== false) sent++; else if (r.late) missed++; else why = why || r.why || 'Messages did not send it';
     if (r.ok === null) unsure++;
   }
-  if (unsure && sent === due) return null;                           // stays claimed: the next run confirms them
-  const counts = `${sent} of ${due} sent${unsure ? ` (${unsure} not confirmed)` : ''}${late ? '; the rest wait: Retry after 07:30' : ''}${why ? `: ${why}` : ''}`;
+  if (unsure && sent + missed === due) return null;                  // stays claimed: the next run confirms them
+  const counts = `${sent} of ${due} sent${unsure ? ` (${unsure} not confirmed)` : ''}${late ? '; the rest wait: Retry after 07:30' : ''}${why ? `: ${why}` : ''}${missed ? `; ${missed} ${TOO_LATE}` : ''}`;
   const full = `${counts}${why ? ';' : ':'} no mobile for ${whoNote(noMobile)}. Fix it, then Retry`;
-  const note = !noMobile.length ? counts : full.length <= NOTE_MAX ? full
+  // Once the match has started there is nothing left to fix for a Retry, so none is asked of Kevin.
+  const note = !noMobile.length ? counts : missed ? `${counts}; ${noMobile.length} with no mobile` : full.length <= NOTE_MAX ? full
     : `${counts}${why ? ';' : ':'} no mobile for ${noMobile.map((x) => x.name).join(', ')}: check your contacts and the Padel WhatsApp group, then Retry`.slice(0, NOTE_MAX);
   if (sent === due) { await mark(b, 'texts', 'done', withNew(note, b, players, now())); return null; }
   await mark(b, 'texts', 'failed', withNew(note, b, players, now()));
+  if (missed && sent + missed === due) return null;                   // only the match starting kept them back: not a fault
   return noMobile.length ? `${counts}, ${noMobile.length} with no mobile` : counts;   // the log: counts, no names
 }
 
@@ -853,29 +982,37 @@ async function textsFollowUp(b, { players, mark, ledger, now, delivery, sendSms 
   let due = 0;
   let unsure = 0;
   let bySms = 0;
+  let missed = 0;
   let why = '';
   for (const p of b.players) {
     const info = players.players[String(p.id)];
     if (info && info.self) continue;
     due++;
     const last = ledger.last(b.slot, p.id);
-    if (!last || last.ok === false) continue;
+    // The start kept this one back only if the ledger says so: a run that died, or a refusal, before
+    // the start is a fault and stays one.
+    if (!last || last.ok === false) { if (last?.via === TOO_LATE) missed++; continue; }
     const line = (extra) => ledger.add({ at: new Date(now()).toISOString(), slot: b.slot, person: p.id, ...extra });
     if (last.ok === true) { sent++; if (/not confirmed/.test(last.via || '')) unsure++; if (/^SMS/.test(last.via || '')) bySms++; continue; }   // decided already
     const number = ((info && info.phones) || [])[0];
-    const d = number && last.sentAt ? await delivery(number, Date.parse(last.sentAt) - 2000) : { known: false, readable: false };
+    // Messages' record is kept 48 hours: past that, a later text to the same person would pass for this one.
+    const onRecord = last.sentAt && now() - Date.parse(last.sentAt) < DELIVERY_KEPT_MS;
+    const d = number && onRecord ? await delivery(number, Date.parse(last.sentAt) - 2000) : { known: false, readable: false };
     // A send Messages never answered may not be in its record at all: a later text to the same person
     // (another booking) would then pass for it, so that one is never confirmed.
     if (d.known && d.delivered && !/did not answer/.test(last.via || '')) { line({ ok: true, via: 'iMessage (delivered)' }); sent++; continue; }
+    // Known to have failed, and too late for its SMS copy: never counted as sent.
+    if (d.known && d.error && matchStarted(b, now())) { line({ ok: false, via: TOO_LATE }); missed++; continue; }
     if (!(d.known && d.error) || !last.text || !textHours(now())) { line({ ok: true, via: 'iMessage (not confirmed)' }); sent++; unsure++; continue; }
     line({ state: 'sending', via: 'SMS' });
     const r = await sendSms(number, last.text);
     line({ ok: r.code === 0, via: 'SMS (the iMessage failed; not confirmed)' });   // Messages only queues it
     if (r.code === 0) { sent++; bySms++; unsure++; } else why = why || 'Messages refused the SMS too';
   }
-  const note = `${sent} of ${due} sent${bySms ? `, ${bySms} by SMS` : ''}${unsure ? ` (${unsure} not confirmed)` : ''}${why ? `: ${why}` : ''}`;
+  const note = `${sent} of ${due} sent${bySms ? `, ${bySms} by SMS` : ''}${unsure ? ` (${unsure} not confirmed)` : ''}${why ? `: ${why}` : ''}${missed ? `; ${missed} ${TOO_LATE}` : ''}`;
   if (sent === due) { await mark(b, 'texts', 'done', withNew(note, b, players, now())); return null; }
   await mark(b, 'texts', 'failed', withNew(note, b, players, now()));
+  if (missed && sent + missed === due) return null;                   // only the match starting kept them back: not a fault
   return note;
 }
 

@@ -17,7 +17,14 @@ never in the repo). Token: RS256 JWT signed with openssl (no google libraries ne
 import base64, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 KEY_FILE = os.path.expanduser("~/.config/od/gdrive_service_account.json")
-IDS_FILE = os.path.expanduser("~/knowledge-os/logs/content-engine/drive_ids.json")   # folder ids, cached outside the public repo
+# Folder ids, cached outside the public repo. CONTENT_ENGINE_DIR moves it, the same env var and the
+# same default as watch.py's CE_DIR, which is where that variable is defined and documented
+# (finding 20261203-phase-3-1559, round 2). Read here rather than imported: watch.py imports
+# drive_api inside a function, and importing watch at this module's top to read one constant would
+# turn a lazy dependency into a cycle. tests/content-engine-approval-state-path.test.js asserts the
+# two never drift, so a change to one that is not made here fails the gate.
+IDS_FILE = os.path.join(os.environ.get("CONTENT_ENGINE_DIR")
+                        or os.path.expanduser("~/knowledge-os/logs/content-engine"), "drive_ids.json")
 SHARED_DRIVE = "Marketing"
 RAW_PATH = ["Runpreneur", "Runpreneur - Raw Video"]
 EDITED_PATH = ["Runpreneur", "Runpreneur Edited Video"]

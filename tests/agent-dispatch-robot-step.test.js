@@ -23,6 +23,8 @@ import importlib.util, json, os, io, contextlib
 spec = importlib.util.spec_from_file_location('d', ${JSON.stringify(DISPATCH)})
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+# The fixture holder is an AI agent: since fix 4 (2 Dec 2026) a wake never touches a task a person holds.
+m.ALL_AGENTS.setdefault("recAgentAaaaaaaaa", dict(next(v for v in m.ALL_AGENTS.values() if v.get("agent") == "worker-builder")))
 AF = m.AF
 TASKS, WRITES, LEDGER = {}, [], []
 def rec(i, notes="", status="Today", outcome="", output="Draft: the schedule is saved.", feedback="", sent=True, approver=None, due=""):

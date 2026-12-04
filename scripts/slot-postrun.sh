@@ -164,15 +164,19 @@ for n in names:
             with open(os.path.join(reqs, n)) as fh: loaded = json.load(fh)
             if not isinstance(loaded, dict): raise ValueError("not a JSON object")
             req = loaded
-            who, days, limit = str(req["who"]).strip(), str(int(req.get("days") or 60)), str(int(req.get("limit") or 40))
-            r = subprocess.run([sys.executable, sweep, "lookup", "--who", who, "--days", days, "--limit", limit],
-                               capture_output=True, text=True, timeout=60, env=env)
+            # No cap unless the request named one (finding 20261119-agent-dispatch-1367): this step used to force
+            # --limit 40 on every request, which cut a 90-day window back to the newest 40 messages.
+            who, days = str(req["who"]).strip(), str(int(req.get("days") or 60))
+            argv = [sys.executable, sweep, "lookup", "--who", who, "--days", days]
+            if req.get("limit"): argv += ["--limit", str(int(req["limit"]))]
+            if req.get("before"): argv += ["--before", str(req["before"])]
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
             try: out = json.loads(r.stdout)
             except ValueError: out = {"error": "the lookup outside claude printed no JSON (rc=%s)" % r.returncode, "stderr": r.stderr[-500:]}
         except Exception as ex:                               # noqa: BLE001
             out = {"error": "the request could not be read outside claude: %s" % ex}
         if not isinstance(out, dict): out = {"error": "the lookup outside claude printed JSON that is not an object"}
-        out.update({k: req.get(k) for k in ("task", "who", "days", "limit", "asked", "attempts")})
+        out.update({k: req.get(k) for k in ("task", "who", "days", "limit", "before", "asked", "attempts")})
         out["answered"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         os.makedirs(results, mode=0o700, exist_ok=True)
         with open(os.path.join(results, n + ".tmp"), "w") as fh: json.dump(out, fh, indent=1)
@@ -182,6 +186,34 @@ for n in names:
     except Exception as ex:                                   # noqa: BLE001
         print("whatsapp lookups: request %s not filed (%s); it stays for the next slot" % (n, ex), file=sys.stderr)
 if names: print("whatsapp lookups: %d of %d queued request(s) read outside claude" % (filed, len(names)), file=sys.stderr)
+# AN ANSWER WAKES ITS TASK (finding 20261122-agent-dispatch-1417). On 22 Nov 2026 a lookup was answered here at
+# 13:40, but its task sat behind a TOOL wall that only a closed finding wakes, and the answer was deleted unread
+# 72 hours later. Each filed answer not yet given to its agent now asks whatsapp-sweep.py lookup-wake to clear
+# that task's lookup wall: only a TOOL wall whose subject is exactly whatsapp-lookup, on an AI-held task that
+# queued this request, never any other wall. A wake that should be retried (exit 1) is tried next slot, at most
+# five a run, and never fails the slot.
+woken = 0
+for n in sorted(os.listdir(results) if os.path.isdir(results) else [])[:50]:
+    if woken >= 5 or not n.endswith(".json"): continue
+    p = os.path.join(results, n)
+    try:
+        with open(p) as fh: ans = json.load(fh)
+        if not isinstance(ans, dict) or ans.get("served") or ans.get("woken") or not ans.get("task"): continue
+        w = subprocess.run([sys.executable, sweep, "lookup-wake", "--task", str(ans["task"]), "--result", n,
+                            "--results-dir", results],
+                           capture_output=True, text=True, timeout=120, env=env)
+        if w.returncode != 0:
+            print("whatsapp lookups: the wake for %s failed (rc=%s): %s" % (ans["task"], w.returncode, (w.stderr or w.stdout)[-300:]), file=sys.stderr)
+            continue
+        ans["woken"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")   # settled: woken or refused for good
+        try: ans["wake"] = json.loads((w.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError): ans["wake"] = {"raw": (w.stdout or "")[-300:]}
+        with open(p + ".tmp", "w") as fh: json.dump(ans, fh, indent=1)
+        os.replace(p + ".tmp", p)
+        woken += 1
+    except Exception as ex:                                   # noqa: BLE001
+        print("whatsapp lookups: answer %s not checked for a wake (%s)" % (n, ex), file=sys.stderr)
+if woken: print("whatsapp lookups: %d answer(s) handed back to their task" % woken, file=sys.stderr)
 WA_LOOKUPS
 fi
 

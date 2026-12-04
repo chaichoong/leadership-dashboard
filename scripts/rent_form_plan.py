@@ -179,12 +179,15 @@ def build(tenancy, tenant, prop, landlord, roy=None, place="", arrears=None):
     y, m, d = dob.split("-")
     if until:
         # By id AND by its own words: if the DWP ever reorders the options, the robot stops rather than
-        # ticking whatever now sits at that id. The words stop short of "payment", which the robot's guard
-        # refuses in any selector; its named-answer check then requires the whole label, exactly.
+        # ticking whatever now sits at that id. The id is the selector, proven on the live form on 3 and
+        # 18 Nov 2026: the label text selectors these steps used before timed out there every time, so
+        # every window stalled at step 3 (findings 20261103-agent-dispatch-1176, 20261118-agent-dispatch-1360).
+        # The words are "labelIs": agent-browser.js reads the radio's own label and refuses the tick unless
+        # it is exactly these words. The robot's named-answer guard then reads the same label again.
         opening = [
-            {"do": "check", "selector": 'label[for="f-typeOfPayment"]:text-matches("^Direct rent")'},
+            {"do": "check", "selector": _id("f-typeOfPayment"), "labelIs": "Direct rent payment"},
             {"do": "click", "selector": CONTINUE},
-            {"do": "check", "selector": 'label[for="f-twoMonthsArrears-2"]:text-is("No")'},
+            {"do": "check", "selector": _id("f-twoMonthsArrears-2"), "labelIs": "No"},
             {"do": "click", "selector": CONTINUE},
             {"do": "kevin", "say": "Choose the reason this tenant needs the rent paid direct. It is your own statement to "
                                    "the DWP. Then press Continue until the page asking for the rent opens.",

@@ -25,6 +25,11 @@ MIN_CUES_PER_MINUTE = 4
 # 54% and 81% of the way in, except 2081: cut from an aside at 14%, it reached Kevin's card ("you've clipped the wrong
 # section"). A clip starting before this share of the episode is refused until someone has looked (accept-early).
 LFMD_EARLIEST_START = 0.40
+# The words the card shows for a Learnings clip placed at Kevin's note time with no Learnings line heard there
+# (lfmd_position). approval.build_card looks for them to put a CHECK line at the top of the card.
+NOTE_TIME_UNCONFIRMED = "placed by the time on your note, captions did not hear the Learnings line anywhere in the episode"
+# Said after it when the clip has no sign-off to end on, so its end is the length rule's, not his (review of PR 1076, S1)
+NOTE_END_UNCONFIRMED = "no sign-off was heard after it, so its end at %s is not confirmed either"
 
 
 UNREADABLE_TRIES, UNREADABLE_WAIT = 5, 15
@@ -359,8 +364,21 @@ def lfmd_position(ep, podcast_seconds, day):
     except (TypeError, ValueError): from_note = False          # a record that cannot be read is no evidence: the share rule judges
     if from_note and render.LEARN_NEAR_RE.search(heard):
         return True, True, where + ', starting on "%s", heard at the time on your note (%s of the full episode)' % (" ".join(heard.split())[:60], said)
+    # A clip render.py cut at the time on his send-back note because the captions heard no Learnings line anywhere in the
+    # episode (2 Dec 2026, fix 4; render.place_at_note_time). NOT exempt from the share rule: the rule measures where the
+    # clip starts in the episode, and a wrong time on his note (2121's came from another episode) is exactly a wrong
+    # place. It only carries the mark, so the proof line, and the CHECK line approval.build_card puts on top, say so.
+    if from_note and note.get("unconfirmed") is True and not note.get("heard"):
+        where += ", %s (%s of the full episode)" % (NOTE_TIME_UNCONFIRMED, said)
+        if note.get("end_confirmed") is False:
+            try: where += ", and " + NOTE_END_UNCONFIRMED % mmss(end + float(note["full"]) - float(note["master"]))
+            except (KeyError, TypeError, ValueError): where += ", and no sign-off was heard after it, so its end is not confirmed either"
     if share >= LFMD_EARLIEST_START: return True, True, where
     if isinstance(by_hand, (list, tuple)) and list(by_hand) == list(window): return True, True, where + ", accepted by hand as the diary section"
+    if NOTE_TIME_UNCONFIRMED in where:
+        return False, True, ("%s, and it starts before %d%% of the %s, where the diary section is rarely found, so the time on the "
+                             "note may belong to another part or another episode (2121, 19 Oct 2026). If the clip is right: qa.py "
+                             "accept-early --day %d") % (where, int(LFMD_EARLIEST_START * 100), noun, day)
     return False, True, ("%s, and no spoken phrase was matched for it (lfmd_phrase is empty, so this clip was cut before "
                          "19 Oct 2026 or its window was placed by hand). The diary section closes the episode, so this is "
                          "probably the wrong part (2081, 1 Oct 2026). Rebuild it: render.py redo --day %d --only lfmd. "
