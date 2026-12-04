@@ -244,16 +244,62 @@ describe('payment-run.py paid-off-list: a payment already made goes on the list 
   const SPLIT_ARGV = (amt, txid = TXSPLIT1) => ['--transaction', txid, '--amount', amt, '--date', '2021-03-18',
     '--task', TASK, '--payee', 'Oakline Ltd'];
 
-  it('a split payment is recorded at its own part only, never the whole, and never its second part', () => {
+  it('a split payment is recorded at its own part, and its second part is never a payment of its own', () => {
     const r = paid({
       part: { db: DB({ tx: [SPLIT1, SPLIT2] }), argv: SPLIT_ARGV('45.60') },
-      whole: { db: DB({ tx: [SPLIT1, SPLIT2] }), argv: SPLIT_ARGV('91.20') },
       secondPart: { db: DB({ tx: [SPLIT1, SPLIT2] }), argv: SPLIT_ARGV('45.60', TXSPLIT2) },
+      // An amount that is neither the part nor the whole is still refused, with the whole named.
+      odd: { db: DB({ tx: [SPLIT1, SPLIT2] }), argv: SPLIT_ARGV('60.00') },
     });
     expect(r.part.out.dryRun).toBe(true);
-    expect(r.whole.code).toBe(2);
-    expect(refused(r.whole)).toMatch(/pays £45\.60 \(its own split part; the whole bank payment is £91\.20/);
+    expect(r.secondPart.code).toBe(2);
     expect(refused(r.secondPart)).toMatch(/second part of a split/);
+    expect(r.odd.code).toBe(2);
+    expect(refused(r.odd)).toMatch(/pays £45\.60 \(its own split part; the whole bank payment is £91\.20/);
+  });
+
+  // ── ONE ROW MAY CLAIM A WHOLE SPLIT PAYMENT (finding 20261128-agent-dispatch-1485) ──
+  // Until 4 Dec 2026 the whole amount was refused outright, because the whole against part 1 left
+  // part 2 free for settle to close a second bill, so more could be recorded than left the account.
+  // That left an invoice whose single bank payment had been split into two halves with no door at
+  // all, and three approved rows sat on a TOOL wall. A row for the WHOLE payment claims EVERY part
+  // in one write, so no part is left free, and that is the only way past the part rule.
+  it('the whole split payment goes on one row, with every part of it linked', () => {
+    const { whole } = paid({ whole: { db: DB({ tx: [SPLIT1, SPLIT2] }), argv: SPLIT_ARGV('91.20', TXSPLIT1).concat(['--apply']) } });
+    expect(whole.code).toBe(0);
+    expect(whole.out.splitParts).toEqual([TXSPLIT1, TXSPLIT2]);
+    expect(whole.writes).toHaveLength(1);
+    expect(whole.writes[0].method).toBe('POST');
+    expect(whole.writes[0].records[0].fields['Matched Transaction']).toEqual([TXSPLIT1, TXSPLIT2]);
+    expect(whole.writes[0].records[0].fields.Amount).toBe(91.2);
+  });
+
+  it('the whole is refused when the parts cannot be shown to add up to it', () => {
+    // A third part exists, so part 1 plus part 2 is not the whole payment.
+    const THREE1 = tx(TXSPLIT1, 'Oakline Ltd 3 Ash Road (Split 1 of 3)', -91.2, '2021-03-18', { 'Split Override Amount': -45.6 });
+    const THREE2 = tx(TXSPLIT2, 'Oakline Ltd 3 Ash Road (Split 2 of 3)', -91.2, '2021-03-18', { 'Split Override Amount': -20 });
+    const r = paid({
+      shortfall: { db: DB({ tx: [THREE1, THREE2] }), argv: ['--transaction', TXSPLIT1, '--amount', '91.20',
+        '--date', '2021-03-18', '--task', TASK, '--payee', 'Oakline Ltd', '--apply'] },
+      // A sibling whose own amount cannot be read: the parts cannot be shown to add up, so the
+      // ordinary part rule stands and nothing is written.
+      unreadable: { db: DB({ tx: [SPLIT1, tx(TXSPLIT2, 'Oakline Ltd 9 Elm Road (Split 2 of 2)', null, '2021-03-18')] }),
+        argv: SPLIT_ARGV('91.20', TXSPLIT1).concat(['--apply']) },
+    });
+    expect(r.shortfall.code).toBe(2);
+    expect(refused(r.shortfall)).toMatch(/its own split part; the whole bank payment is £91\.20/);
+    expect(r.unreadable.code).toBe(2);
+    expect([...r.shortfall.writes, ...r.unreadable.writes]).toEqual([]);
+  });
+
+  it('the whole is still refused when another row already holds one of its parts', () => {
+    const heldPart2 = row(ROW_CLAIM, { Status: 'Paid', Payee: 'Oakline Ltd', Amount: 45.6, 'Paid Date': '2021-03-18',
+      Description: '9 Elm Road', 'Matched Transaction': [TXSPLIT2] });
+    const { held } = paid({ held: { db: DB({ tx: [SPLIT1, SPLIT2], rows: [OTHER, heldPart2] }),
+      argv: SPLIT_ARGV('91.20', TXSPLIT1).concat(['--apply']) } });
+    expect(held.code).toBe(2);
+    expect(refused(held)).toMatch(new RegExp(`already held by row ${ROW_CLAIM}`));
+    expect(held.writes).toEqual([]);
   });
 
   it('refuses a split part when another row already holds any part of that split payment', () => {

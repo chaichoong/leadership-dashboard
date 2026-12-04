@@ -2273,6 +2273,33 @@ def one_record(table, rec_id, what, fields=None):
     return rows[0] if rows else None
 
 
+def whole_split_claim(tx, amount, split_parts):
+    """The ids of EVERY part of one bank payment when `amount` is that whole payment, else [].
+
+    A WHOLE SPLIT PAYMENT, ONE BILL (finding 20261128-agent-dispatch-1485, 28 Nov 2026). A split is
+    normally recorded at its part, because each part pays its own bill (review of PR #982). That
+    left three approved rows with no door at all: an invoice paid by ONE bank payment that
+    bookkeeping had split into two halves was refused at the part check, and two whole bank
+    payments could not be added as one row each. So one row may claim every part of one payment,
+    and only then: the amount asked for is the WHOLE bank payment, the payment really was split,
+    and the parts ADD UP to the whole. A part whose own amount cannot be read is no claim: the
+    parts cannot be shown to add up, so the ordinary part rule stands."""
+    f = tx.get("fields", {})
+    gbp = f.get("**GBP")
+    part = tx_amount(tx)
+    if gbp is None or part is None or not split_parts:
+        return []
+    whole = round(abs(float(gbp)), 2)
+    if part == whole or round(amount, 2) != whole:
+        return []
+    amounts = [tx_amount(t) for t in split_parts]
+    if any(a is None for a in amounts):
+        return []
+    if round(part + sum(amounts), 2) != whole:
+        return []
+    return [tx["id"]] + [t["id"] for t in split_parts]
+
+
 def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(), other_name=None):
     """'' when bank line `tx` may be recorded as paying row `row_id` (or a new
     row for `payee`), else the plain reason it may not. Pure, so the dry run and
@@ -2295,8 +2322,10 @@ def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(),
     whole, part = round(abs(float(gbp)), 2), tx_amount(tx)
     # A split payment is recorded at its own part only: the whole amount against
     # "Split 1 of 2" left "Split 2 of 2" free for settle to close a second bill, so
-    # more was recorded than left the account (review of PR #982).
-    if round(amount, 2) != part:
+    # more was recorded than left the account (review of PR #982). The one exception is a row for
+    # the WHOLE payment, which claims every part at once and so cannot leave a part free
+    # (whole_split_claim; finding 20261128-agent-dispatch-1485).
+    if round(amount, 2) != part and not whole_split_claim(tx, amount, split_parts):
         split = ("" if part == whole else " (its own split part; the whole bank payment is £%.2f, and a "
                  "split payment is recorded at its part, because each part pays its own bill)" % whole)
         return ("transaction %s pays £%.2f%s, not £%.2f" % (tx["id"], part, split, amount))
@@ -2520,10 +2549,16 @@ def run_paid(args):
         return dict(out, row=row["id"], unchanged=True,
                     note="row %s already records this payment; nothing written" % row["id"])
     other_name = " ".join(str(args.bank_line_names_other or "").split())
+    siblings = split_siblings(tx)
     problem = paid_problem(tx, rows, amount, day, row_id=args.row, payee=payee,
-                           split_parts=split_siblings(tx), other_name=other_name)
+                           split_parts=siblings, other_name=other_name)
     if problem:
         raise Refused(problem)
+    # A row for the WHOLE split payment claims EVERY part, so no part is left for another bill to
+    # be settled against (finding 20261128-agent-dispatch-1485). Ordinarily this is the one part.
+    claim = whole_split_claim(tx, amount, siblings) or [tx["id"]]
+    if len(claim) > 1:
+        out["splitParts"] = claim
     note = "%s: %s (%s).%s Recorded for task %s.%s%s" % (
         OFF_LIST_NOTE, tx_line(tx), tx["id"], "" if row is not None else " %s." % OFF_LIST_NEW, args.task,
         (" The bank line names someone else: %s" % other_name) if row is not None and other_name else "",
@@ -2531,13 +2566,13 @@ def run_paid(args):
     if row is not None:
         # Appended, never replaced: a link already on the row stays.
         linked = list(row["fields"].get("Matched Transaction") or [])
-        fields = {"Status": "Paid", "Matched Transaction": linked + [t for t in [tx["id"]] if t not in linked],
+        fields = {"Status": "Paid", "Matched Transaction": linked + [t for t in claim if t not in linked],
                   "Notes": append_note(row, note)}
         if not row["fields"].get("Paid Date"):
             fields["Paid Date"] = day
     else:
         fields = {"Payee": payee, "Amount": amount, "Email Date": day, "Paid Date": day,
-                  "Status": "Paid", "Matched Transaction": [tx["id"]], "Notes": append_note({}, note),
+                  "Status": "Paid", "Matched Transaction": list(claim), "Notes": append_note({}, note),
                   "Description": (" ".join(str(args.description).split()) if args.description
                                   else "Paid off the list: %s" % str(tx["fields"].get("*Name") or "")
                                   .strip()[:80])}
@@ -2561,10 +2596,10 @@ def run_paid(args):
         fail("the write returned no record id (%s): the row may not exist" % str(written)[:160])
     back = one_record(T_INVOICES, rid, "the row just written")
     bf = (back or {}).get("fields", {})
-    if (status_of(back or {}) != "Paid" or tx["id"] not in (bf.get("Matched Transaction") or [])
-            or not bf.get("Paid Date")):
+    missing = [t for t in claim if t not in (bf.get("Matched Transaction") or [])]
+    if status_of(back or {}) != "Paid" or missing or not bf.get("Paid Date"):
         fail("row %s does not read Paid, linked to %s and dated after the write: it did not land"
-             % (rid, tx["id"]))
+             % (rid, ", ".join(missing) or ", ".join(claim)))
     return dict(out, row=rid, written=True)
 
 

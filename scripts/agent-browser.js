@@ -1883,6 +1883,66 @@ async function isoForDateBox(page, selector, value) {
 // aria-label (or whole text) is the value is clicked. null for anything else, a combobox without
 // aria-haspopup="listbox" included: the plain fill goes on as before. Decided from the element runSteps has
 // already found (assertNotCredential needs it there), with no wait of its own (review R4).
+// ── A CODE EDITOR TAKES ITS TEXT WHOLE, NEVER KEY BY KEY ──────────────────────────────────────
+// Airtable's script editor is Monaco (finding 20261118-agent-dispatch-1361, task rec4TQfuDmjJxGVX2,
+// 18 Nov 2026). Typed character by character, Monaco's auto-indent cascaded down every line and
+// Airtable autosaved that version: 178 of 179 lines matched the repo file only once indentation was
+// ignored, and one line could not be shown to match at all. "Near-identical" is not identical for a
+// script that runs, so a typed fill into an editor is now refused in favour of a VERBATIM insert
+// through Monaco's own model (setValue: no keystrokes, so no auto-indent and no autocomplete), and
+// the text is read straight back off the model. A read-back that differs fails the step and names
+// the first line that differs, rather than leaving a wrong script saved.
+// Returns the handle to use, or null for anything that is not a Monaco editor, in which case the
+// plain fill goes on exactly as before and fails on its own terms.
+async function monacoAt(page, selector) {
+  try {
+    const loc = page.locator(selector).first();
+    if (!(await loc.count())) return null;
+    return await loc.evaluate(el => {
+      const host = el.closest('.monaco-editor') || el.querySelector('.monaco-editor');
+      if (!host) return null;
+      return (window.monaco && window.monaco.editor) ? 'api' : 'no-api';
+    }, null, { timeout: 2000 });
+  } catch { return null; }
+}
+// The first line of `want` that `got` does not have, for an error a person can act on.
+function firstDiffLine(want, got) {
+  const a = String(want).split('\n'), b = String(got).split('\n');
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return { line: i + 1, want: String(a[i] === undefined ? '(nothing)' : a[i]).slice(0, 120),
+      got: String(b[i] === undefined ? '(nothing)' : b[i]).slice(0, 120) };
+  }
+  return null;
+}
+async function fillMonaco(page, selector, value) {
+  const r = await page.locator(selector).first().evaluate((el, text) => {
+    const host = el.closest('.monaco-editor') || el.querySelector('.monaco-editor');
+    const m = window.monaco;
+    if (!host) return { error: 'the box is not a code editor after all' };
+    if (!m || !m.editor) return { error: 'the page has no Monaco API, so the text cannot be set whole' };
+    const editors = typeof m.editor.getEditors === 'function' ? (m.editor.getEditors() || []) : [];
+    const mine = editors.filter(e => {
+      const n = typeof e.getDomNode === 'function' ? e.getDomNode() : null;
+      return n && (n === host || host.contains(n) || n.contains(host));
+    });
+    let ed = mine.length === 1 ? mine[0] : (mine.length === 0 && editors.length === 1 ? editors[0] : null);
+    if (!ed && mine.length > 1) return { error: `${mine.length} editors claim this box, so the robot will not guess which` };
+    let model = ed && typeof ed.getModel === 'function' ? ed.getModel() : null;
+    if (!model) {
+      const models = typeof m.editor.getModels === 'function' ? (m.editor.getModels() || []) : [];
+      if (models.length === 1) model = models[0];
+      else return { error: `the editor model for this box could not be found (${models.length} models on the page)` };
+    }
+    try { model.setValue(text); } catch (e) { return { error: `the editor refused the text: ${String(e && e.message || e).slice(0, 120)}` }; }
+    return { got: String(model.getValue()) };
+  }, String(value), { timeout: 20000 });
+  if (r.error) throw new Error(`fill: ${selector} is a code editor and ${r.error}`);
+  if (r.got !== String(value)) {
+    const d = firstDiffLine(value, r.got);
+    throw new Error(`fill: the code editor ${selector} did not read back what was put in it`
+      + (d ? `: line ${d.line} should be "${d.want}" and reads "${d.got}"` : ` (${String(value).length} characters in, ${r.got.length} back)`));
+  }
+}
 async function comboboxKind(page, selector) {
   // Anything that stops the box being read (a page with no locator, a selector it cannot parse, a box gone in
   // the meantime) means "not a combobox": the plain fill goes on exactly as before and fails on its own terms.
@@ -2184,6 +2244,8 @@ async function runSteps(page, steps, allowSubmit, confirm) {
           // one is turned round, always set whole (typed key by key it read back as 61115-02-20), and read back.
           // Only what is typed changes; the fact check read the cited line's own words.
           const v = String(fillTokens(s.value));
+          // A code editor (Airtable's Monaco script box) takes its text whole off the model, never typed.
+          { const mo = await monacoAt(page, s.selector); if (mo) { await fillMonaco(page, s.selector, v); break; } }
           // A combobox with a list (forms round 2) takes its value by the one option of that text in its own list.
           { const kind = await comboboxKind(page, s.selector); if (kind) { await fillCombobox(page, s.selector, v, kind); break; } }
           const iso = await isoForDateBox(page, s.selector, v);
@@ -3265,6 +3327,7 @@ async function clickMappedNo(page, q) {
 
 const CARRY_ON_MAX_PAGES = 25;
 const CARRY_ON_ROUNDS = 3;            // rounds on one page: an answer can reveal follow-up questions
+const EMPTY_BOX_MAX = 8;              // boxes named on a hand-over: enough to act on, short enough to read
 const CARRY_ON_KEVIN_MS = 20 * 60 * 1000;
 // The buttons that end the robot's part when the page shows a price: the quote is ready to buy.
 const BUY_RE = /\b(buy|purchase|pay|payment|check ?out|place (?:my |your )?order|proceed to (?:payment|checkout)|complete (?:my |your )?(?:purchase|order|payment))\b/i;
@@ -3844,6 +3907,29 @@ async function carryOnPages(page, plan, opts, done) {
   // last move (runHandover's pageFills).
   let pageFills = new Set(opts.pageFills || []);
   const robotTargets = () => new Set(pageFills);
+  // ── Boxes the robot could have answered and left empty (finding 20261116-agent-dispatch-1329) ──
+  // Seen on RightSure's Your Details page, 15 Nov 2026: one dry run filled Address Line 1 to 3 and Town
+  // from the stored correspondence address, the next left all four empty and listed nothing, so Kevin met
+  // them blank with no word of it. READ-ONLY: readAnswers clicks, focuses and types nothing, so this is
+  // never a guess and never an action. A declaration item is never named here — its whole page is his
+  // anyway, and naming it would read as the robot asking him to fill one in.
+  const stillEmpty = async (snapNow) => {
+    const items = snapNow && Array.isArray(snapNow.items) ? snapNow.items : [];
+    if (!items.length) return [];
+    let read;
+    try { read = await readAnswers(page, { items }); } catch (e) { return []; }   // unreadable: say nothing, never guess
+    const byIndex = new Map((read || []).map(a => [a.index, a]));
+    const out = [];
+    items.forEach((i, k) => {
+      const a = byIndex.get(i.index === undefined ? k : i.index);
+      if (!a || a.kind === 'checkbox') return;        // a tick box always reads Yes or No, so it is never empty
+      if (nonEmpty(a.answer)) return;
+      if (!nonEmpty(i.question) || declarationWords(itemWords(i))) return;
+      out.push(i.question.trim());
+    });
+    return [...new Set(out)].slice(0, EMPTY_BOX_MAX);
+  };
+  const emptyLine = qs => `boxes still empty: ${qs.join(' | ')}`;
   const his = async (p, questions, snapBefore, banner, notes, capture) => {
     // His turn, mid-form: he answers these and presses Next himself; the robot then carries on. A mapped
     // page brings its own BANNER, built so its first line can never be cut off, and its NOTES (lines that
@@ -3852,10 +3938,16 @@ async function carryOnPages(page, plan, opts, done) {
     // is RECORDED for the agent (never answered from): { listed } the snapshot positions of the questions the
     // robot handed him, { skip } a mapped page's declaration questions. Any failure in it is noted on the
     // ledger line and never stops or delays his window.
+    // Every hand-over, dry run and live window alike, says which answerable boxes the robot left empty,
+    // as a NOTE and never as a question: he is never handed a page with blanks nobody mentioned.
+    const empties = await stillEmpty(snapBefore);
+    const emptyNote = empties.length ? emptyLine(empties) : '';
+    const list = emptyNote ? questions.concat([emptyNote]) : questions;
+    const notes_ = emptyNote ? new Set([...(notes || []), emptyNote]) : notes;
     if (opts.skipKevin) {
-      const stuck = { step: `page ${p}`, do: 'carry-on', error: 'questions only Kevin can answer: ' + questions.join(' | ').slice(0, 400),
-        unknown: notes ? questions.filter(x => !notes.has(x)) : questions };
-      if (notes) stuck.notes = questions.filter(x => notes.has(x));
+      const stuck = { step: `page ${p}`, do: 'carry-on', error: 'questions only Kevin can answer: ' + list.join(' | ').slice(0, 400),
+        unknown: notes_ ? list.filter(x => !notes_.has(x)) : list };
+      if (notes_) stuck.notes = list.filter(x => notes_.has(x));
       return { done, stuck };
     }
     const log = opts.captureLog;
@@ -3864,10 +3956,11 @@ async function carryOnPages(page, plan, opts, done) {
     if (capture && log) {
       try { cap = await captureStart(page, snapBefore, { skip: capture.skip, listed: capture.listed, robot: robotTargets() }); } catch (e) { noted(e); }
     }
-    await turnBanner(page, banner || `Your turn: ${questions.slice(0, 3).join(' | ').slice(0, 300)}. Answer ${questions.length === 1 ? 'it' : 'them'} and press Next: the robot carries on.`);
+    const bar = banner || `Your turn: ${questions.slice(0, 3).join(' | ').slice(0, 300)}. Answer ${questions.length === 1 ? 'it' : 'them'} and press Next: the robot carries on.`;
+    await turnBanner(page, emptyNote ? `${bar} ${emptyNote}.` : bar);
     const poll = cap ? () => capturePoll(page, cap).catch(noted) : null;
     const moved = await waitForPageMove(page, snapBefore, opts.kevinMs || CARRY_ON_KEVIN_MS, opts.onTick, poll);
-    if (!moved) return { done, stuck: { step: `page ${p}`, do: 'kevin', error: 'not done in time: ' + questions.join(' | ').slice(0, 300) } };
+    if (!moved) return { done, stuck: { step: `page ${p}`, do: 'kevin', error: 'not done in time: ' + list.join(' | ').slice(0, 300) } };
     if (cap) {
       try {
         let u = null;
@@ -3875,7 +3968,7 @@ async function carryOnPages(page, plan, opts, done) {
         if (u) for (const c of captureEnd(cap)) log.pending.push(Object.assign(c, { site: u.hostname.toLowerCase(), path: u.pathname, carryOn: p }));
       } catch (e) { noted(e); }
     }
-    done.push({ do: 'kevin', executed: true, say: questions.join(' | ').slice(0, 300), carryOn: p });
+    done.push({ do: 'kevin', executed: true, say: list.join(' | ').slice(0, 300), carryOn: p });
     await turnBanner(page, FILLING);
     lastSig = '';
     return null;
@@ -4123,6 +4216,33 @@ async function carryOnPages(page, plan, opts, done) {
       snap = after;
       if (out.next && !fresh) { next = out.next; break; }
       if (!out.steps.length && !fresh) break;
+    }
+    // ONE more round naming ONLY the answerable boxes still empty (finding 20261116-agent-dispatch-1329).
+    // The planner sometimes neither answers a box nor lists it as unknown, so nothing on this page says it
+    // was left blank. Showing it the empty boxes on their own is the cheapest way to find out whether it
+    // can answer them; whatever stays empty is named on the hand-over above. The extra round is a bonus,
+    // so any failure in it is swallowed: it never costs him his window and never presses Next.
+    if (!handed) {
+      const empties = await stillEmpty(snap);
+      if (empties.length) {
+        const only = new Set(empties.map(normWords));
+        const view = Object.assign({}, snap, { items: snap.items.filter(i => only.has(normWords(i.question))) });
+        let out = null;
+        try {
+          const raw = await plan_({ today: fillTokens('{{today}}'), task: plan.label || plan.site || '', facts, page: view });
+          out = checkPlannerSteps(Object.assign({}, raw, { next: null }), view, facts);
+        } catch (e) { out = null; }
+        for (const s of (out && !['price', 'blocked'].includes(out.done) ? out.steps : [])) {
+          try {
+            await assertNotFinalAction(page, s, { answers: plan.answers });
+            const r = await runSteps(page, [s], false, null);
+            done.push(...r.done.map(d => Object.assign(d, { carryOn: p, emptyRound: true })));
+            if (['fill', 'select', 'click', 'check'].includes(s.do)) pageFills.add(s.selector);
+            await page.waitForTimeout(400);
+          } catch (e) { /* it stays empty and is named on the hand-over */ }
+        }
+        if (out && out.steps.length) snap = await snapOr(snap);
+      }
     }
     if (handed) continue;
     if (!next) return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: 'the planner found no way on from this page' } };
@@ -5640,4 +5760,5 @@ module.exports = { sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hos
                    adobeSignRefusal, SIGN_WORDS_RE, isAdobeSigningPage, signBinding, runSignFlow, SIGN_DOORS,
                    agreementIdFromUrl, agreementPageUrl, AGREEMENT_ID_RE, SIGN_LIST_URL, signedStatus,
                    runSign, runSignCheck, verifyApprovedCopy, hideSignToken,
-                   bareQuestion, resolvePlanFacts, typedFacts, readAnswers, captureStart, capturePoll, captureEnd, captureRefusal, waitForPageMove };
+                   bareQuestion, resolvePlanFacts, typedFacts, readAnswers, captureStart, capturePoll, captureEnd, captureRefusal, waitForPageMove,
+                   monacoAt, fillMonaco, firstDiffLine };
