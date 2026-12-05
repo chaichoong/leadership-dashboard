@@ -3489,6 +3489,7 @@ const PLANNER_RULES = [
   'Never touch: a password, card or bank details, a signature, a final "I declare / I confirm the information is true" box, or any Buy, Pay, Purchase, Submit, Confirm, Accept or Agree button.',
   'Contact or marketing preferences: email only, never phone, SMS, text, post or WhatsApp. Payment: monthly instalments.',
   'When every needed question on this page is answered, set "next" to the target of the button that moves on (Next, Continue, Get a quote, Find address when an address lookup is needed). Otherwise null.',
+  'When the input carries "only", this is a SECOND look at the same page: answer ONLY the questions it names (the robot read them back and they are still empty), put any you cannot answer from FACTS in "unknown", and set "next" to null.',
   'Set "done" to "price" when this page shows the quote price to buy, "blocked" (with "reason") when the site says it cannot quote, else "no".',
 ].join('\n');
 
@@ -3852,6 +3853,16 @@ async function carryOnPages(page, plan, opts, done) {
     // is RECORDED for the agent (never answered from): { listed } the snapshot positions of the questions the
     // robot handed him, { skip } a mapped page's declaration questions. Any failure in it is noted on the
     // ledger line and never stops or delays his window.
+    // EVERY hand-over says what is still empty, so he is never left to find it himself (finding
+    // 20261116-agent-dispatch-1329). It is a NOTE, not a question: never a declaration item, never a
+    // click and never a guess. A mapped page's declaration questions are skipped as the capture skips them.
+    const asked = questions;
+    const stillEmpty = await emptyAnswerableBoxes(page, snapBefore, capture && capture.skip);
+    const emptyNote = stillEmpty.length ? EMPTY_BOX_NOTE + stillEmpty.join(' | ').slice(0, 300) : '';
+    if (emptyNote) {
+      questions = questions.concat([emptyNote]);
+      notes = new Set([...(notes || []), emptyNote]);
+    }
     if (opts.skipKevin) {
       const stuck = { step: `page ${p}`, do: 'carry-on', error: 'questions only Kevin can answer: ' + questions.join(' | ').slice(0, 400),
         unknown: notes ? questions.filter(x => !notes.has(x)) : questions };
@@ -3864,7 +3875,8 @@ async function carryOnPages(page, plan, opts, done) {
     if (capture && log) {
       try { cap = await captureStart(page, snapBefore, { skip: capture.skip, listed: capture.listed, robot: robotTargets() }); } catch (e) { noted(e); }
     }
-    await turnBanner(page, banner || `Your turn: ${questions.slice(0, 3).join(' | ').slice(0, 300)}. Answer ${questions.length === 1 ? 'it' : 'them'} and press Next: the robot carries on.`);
+    const bar = banner || `Your turn: ${asked.slice(0, 3).join(' | ').slice(0, 300)}. Answer ${asked.length === 1 ? 'it' : 'them'} and press Next: the robot carries on.`;
+    await turnBanner(page, emptyNote ? `${bar} ${emptyNote}.` : bar);
     const poll = cap ? () => capturePoll(page, cap).catch(noted) : null;
     const moved = await waitForPageMove(page, snapBefore, opts.kevinMs || CARRY_ON_KEVIN_MS, opts.onTick, poll);
     if (!moved) return { done, stuck: { step: `page ${p}`, do: 'kevin', error: 'not done in time: ' + questions.join(' | ').slice(0, 300) } };
@@ -4124,6 +4136,38 @@ async function carryOnPages(page, plan, opts, done) {
       if (out.next && !fresh) { next = out.next; break; }
       if (!out.steps.length && !fresh) break;
     }
+    // ONE more round, naming only the answerable boxes still empty (finding 20261116-agent-dispatch-1329).
+    // The planner sometimes neither answers a box nor lists it as unknown, and an empty box was then found
+    // by Kevin, not by the robot. Only its answers to the boxes NAMED are run: never a button, never Next.
+    // Anything still empty afterwards goes on the hand-over note, never guessed.
+    if (!handed) {
+      const empty = await emptyAnswerableBoxes(page, snap);
+      if (empty.length) {
+        const named = new Set(empty.map(normWords));
+        let more = null;
+        try {
+          more = checkPlannerSteps(await plan_({ today: fillTokens('{{today}}'), task: plan.label || plan.site || '', facts, page: snap, only: empty }), snap, facts);
+        } catch (e) {
+          more = null;      // the extra round never ends the run: the hand-over note still names what is empty
+        }
+        for (const s of (more ? more.steps : [])) {
+          if (!named.has(normWords(s.question || ''))) continue;
+          try {
+            await assertNotFinalAction(page, s, { answers: plan.answers });
+            const r = await runSteps(page, [s], false, null);
+            done.push(...r.done.map(d => Object.assign(d, { carryOn: p, emptyBox: true })));
+            if (['fill', 'select', 'click', 'check'].includes(s.do)) pageFills.add(s.selector);
+            await page.waitForTimeout(400);    // an answer can redraw the form
+          } catch (e) { /* refused: the box stays empty and the hand-over note names it */ }
+        }
+        if (more && more.steps.length) {
+          snap = await snapshotForm(page);
+          const d3 = await declarationPage(p, snap);
+          if (d3 === null) continue;
+          if (d3) return d3;
+        }
+      }
+    }
     if (handed) continue;
     if (!next) return { done, stuck: { step: `page ${p}`, do: 'carry-on', error: 'the planner found no way on from this page' } };
     // The one button that moves on, worded as moving on; anything else ("Agree and continue", "Sign in",
@@ -4219,6 +4263,31 @@ async function readAnswers(page, snap) {
   }, { items, secretSrc: SECRET_NAME_RE.source });
   const out = r.answers;
   out.page = { url: r.url, headings: r.headings };
+  return out;
+}
+
+// ── The answerable boxes a page still shows empty (finding 20261116-agent-dispatch-1329) ─────────
+// On 15 Nov 2026 one RightSure dry run filled Address Line 1 to 3 and Town from the stored
+// correspondence address and the next left all four empty and said nothing, so Kevin would have
+// found them empty himself before pressing Next. The planner sometimes neither answers a box nor
+// lists it as unknown, so the robot reads the page BACK and names what is still empty: one more
+// planner round for those alone, and a note on every hand-over.
+// A declaration item is NEVER named here (a wrong declaration voids a policy, so the page is his
+// whole), and a tick box always reads Yes or No, so it can never be empty. Nothing is clicked or
+// guessed on the strength of this read: it only says what is empty.
+const EMPTY_BOX_NOTE = 'boxes still empty: ';
+async function emptyAnswerableBoxes(page, snap, skip) {
+  let answers;
+  try { answers = await readAnswers(page, snap); } catch (e) { return []; }   // a page that cannot be read says nothing
+  const out = [];
+  for (const a of (answers || [])) {
+    const q = String(a.question || '').trim();
+    if (!q || a.kind === 'checkbox') continue;
+    if (String(a.answer === undefined || a.answer === null ? '' : a.answer).trim()) continue;
+    if (declarationWords([q].concat((a.options || []).map(o => String(o))).join(' | '))) continue;
+    if (skip && skip.has(normWords(q))) continue;
+    if (!out.includes(q)) out.push(q);
+  }
   return out;
 }
 

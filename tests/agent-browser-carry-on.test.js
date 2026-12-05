@@ -231,7 +231,7 @@ const PLANNER = `
 const fs = require('fs');
 module.exports = async (input) => {
   const p = input.page;
-  if (process.env.PLANNER_LOG) fs.appendFileSync(process.env.PLANNER_LOG, JSON.stringify({ url: p.url, items: p.items.map(i => i.question) }) + '\\n');
+  if (process.env.PLANNER_LOG) fs.appendFileSync(process.env.PLANNER_LOG, JSON.stringify({ url: p.url, items: p.items.map(i => i.question), only: input.only || null }) + '\\n');
   const fact = re => input.facts.find(f => re.test(f)) || '';
   const val = f => f.split(': ').slice(1).join(': ');
   const btn = re => p.buttons.find(x => re.test(x.text));
@@ -241,8 +241,14 @@ module.exports = async (input) => {
     return { steps: [], next: null, unknown: [], done: 'price' };
   }
   const steps = [], unknown = [];
+  // "only": the robot read the page back and these boxes are still empty, so this round answers them alone.
+  const only = Array.isArray(input.only) ? input.only : null;
   for (const it of p.items) {
     const q = it.question;
+    if (only && !only.includes(q)) continue;
+    // PLANNER_TRY=skip-box: the fault finding 20261116-agent-dispatch-1329 names, on the first look only:
+    // a box neither answered nor listed as unknown.
+    if (!only && tryIt === 'skip-box' && /^Postcode/.test(q)) continue;
     if (/First name/.test(q) && !it.value) { const f = fact(/^First name/); steps.push({ do: 'fill', target: it.target, value: tryIt === 'invent' ? 'Invented' : val(f), question: q, source: f }); }
     else if (/^Postcode/.test(q) && !it.value) { const f = fact(/^Postcode/); steps.push({ do: 'fill', target: it.target, value: val(f), question: q, source: f }); }
     else if (/^Email/.test(q) && !it.value) { const f = fact(/^Email/); steps.push({ do: 'fill', target: it.target, value: val(f), question: q, source: f }); }
@@ -253,6 +259,7 @@ module.exports = async (input) => {
     else if (it.kind === 'radio' && /let the property/.test(q) && !it.options.some(o => o.checked)) { const f = fact(/^Let to tenants/); steps.push({ do: 'click', target: it.options.find(o => o.label === 'Yes').target, question: q, source: f }); }
     else if (it.kind === 'radio' && /any of the following/.test(q) && !it.options.some(o => o.checked)) { const f = fact(/^Anyone else/); steps.push({ do: 'click', target: it.options.find(o => o.label === 'No').target, question: q, source: f }); }
   }
+  if (only) return { steps, next: null, unknown, done: 'no' };
   if (tryIt === 'button') { const nb = btn(/^No$/); if (nb) steps.push({ do: 'click', target: nb.target, question: 'Ever made a claim?', source: fact(/^Claims ever/) }); }
   const next = tryIt === 'next-no' ? btn(/^No$/) : btn(/^(Next|Agree and continue|Sign in)$/);
   return { steps, next: unknown.length ? null : (next ? next.target : null), unknown, done: 'no' };
@@ -337,6 +344,39 @@ describe('the Your turn window carries on, page by page, to the price', () => {
     expect(last.stuck.unknown).toContain('Number of storeys');
     expect(hits.some(u => u.startsWith('/p3'))).toBe(false);
   }, 120000);
+
+  // ── A box the planner neither answered nor listed (finding 20261116-agent-dispatch-1329) ──────
+  // 15 Nov 2026, the real RightSure Your Details page: one dry run filled Address Line 1 to 3 and
+  // Town from the stored address, the next left all four empty and said nothing, so Kevin would have
+  // found them empty before pressing Next. The robot now reads the page back.
+  describe('a box left empty with nothing said', () => {
+    it('gets ONE more planner round naming only it, and the answer is typed before Next', async () => {
+      const x = home('Approved as-is', { PLANNER_TRY: 'skip-box' });
+      writeFileSync(join(x.plans, TASK + '.json'), JSON.stringify(PLAN()));
+      hits.length = 0;
+      const r = await run(x.env, ['handover', '--task', TASK]);
+      expect(r.code, r.err + r.out).toBe(0);
+      // Page 1 moved on with the postcode the first round skipped, so the second round answered it.
+      expect(hits.some(u => u.startsWith('/p2?first=Testa&pc=ZZ99+9ZZ&built=1850+to+1919'))).toBe(true);
+      const handover = ledgerOf(x).find(l => l.cmd === 'handover');
+      expect(handover.steps.filter(s => s.emptyBox).map(s => s.do)).toEqual(['fill']);
+      // The second round is named in the planner's own log, and it names that box ALONE.
+      const rounds = readFileSync(join(x.h, 'planner.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(rounds.some(q => Array.isArray(q.only) && q.only.join('|') === 'Postcode')).toBe(true);
+    }, 120000);
+
+    it('every hand-over says what is still empty, and never names a declaration question', async () => {
+      hits.length = 0;
+      const { r, last } = await dryRun('/p2');
+      expect(r.code).toBe(3);
+      const notes = (last.stuck.notes || []).join(' | ');
+      expect(notes).toMatch(/boxes still empty: .*Number of storeys/);
+      // The two declaration radios on this page are empty too and are NEVER named: the page is his whole.
+      expect(notes).not.toMatch(/claims|convicted/i);
+      // A note is not a question: the questions he is asked are unchanged.
+      expect(last.stuck.unknown.some(q => /boxes still empty/.test(q))).toBe(false);
+    }, 120000);
+  });
 
   it('a value the planner made up is never typed', async () => {
     expect((await dryRun('/p1', { PLANNER_TRY: 'invent' })).last.stuck.unknown).toEqual(['First name']);
