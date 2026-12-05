@@ -2,7 +2,7 @@
 // one Splitwise entry in the Padel group, then one text to each player. These drive the script's own
 // runOnce() with the Worker, Splitwise (through agent-browser) and Messages replaced by fakes that
 // behave like them. Every person here is invented; the phone numbers are Ofcom's drama range.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, writeFileSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,10 @@ import {
   awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN,
 } from '../scripts/padel-paid.mjs';
 import { SIGNED_OUT_MARK } from '../workers/padel/padel.js';
+// Real node and Chromium subprocesses launch in this file. 90s, not the suite's 30s (finding
+// 20261204-build-slot-1583): under the merge gate's parallel load the gate read this file as failed
+// with 0 failed tests, which is a timeout, not an assertion. Every case passes alone.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const require_ = createRequire(import.meta.url);
 const tmp = () => mkdtempSync(join(tmpdir(), 'padel-paid-'));
@@ -1595,7 +1599,7 @@ describe("agent-browser's padel approval (commit --padel-slot)", () => {
     const runIt = (p, extra) => {
       const f = join(dir, `plan-${Math.random()}.json`);
       writeFileSync(f, JSON.stringify(p));
-      try { execFileSync(process.execPath, ['scripts/agent-browser.js', 'commit', '--plan', f, '--shot', join(dir, 'x.png'), ...extra], { stdio: 'pipe', timeout: 30000 }); return 'ran'; }
+      try { execFileSync(process.execPath, ['scripts/agent-browser.js', 'commit', '--plan', f, '--shot', join(dir, 'x.png'), ...extra], { stdio: 'pipe', timeout: 90000 }); return 'ran'; }
       catch (e) { return String(e.stderr); }
     };
     const both = ['--task', 'recAAAAAAAAAAAAAA', '--padel-slot', '2026-11-03|19'];

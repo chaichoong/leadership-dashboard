@@ -9,7 +9,12 @@
 // card is refused, and the publisher posts nothing, when a record holds files the render ledger owns for another
 // episode. Also the apostrophe gap in the Learnings finder's loose route (2138). Invented data only: no network,
 // no Airtable, no Drive.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+// Each case spawns python and imports render, watch, qa, approval and publish. 90s, not the suite's
+// 30s (finding 20261204-build-slot-1583): under the merge gate's parallel load those imports alone
+// went past 30s and the gate read it as a failed FILE with 0 failed tests, which is a timeout, not
+// an assertion. Every case passes alone.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
@@ -146,9 +151,11 @@ res = [render.lfmd_window(segs("and ultimately learning from my wife today is"))
 
 describe('the scripts still pass their own selftests', () => {
   for (const s of ['render.py', 'qa.py', 'watch.py', 'approval.py']) {
+    // qa.py's own selftest takes about 95 seconds alone (measured 5 Dec 2026), so the file's 90s was
+    // still a timeout rather than an assertion. 300s for each selftest: a real failure answers in one.
     it(s, () => {
-      const out = execFileSync('python3', [s, 'selftest'], { encoding: 'utf8', cwd: CE }).trim().split('\n');
+      const out = execFileSync('python3', [s, 'selftest'], { encoding: 'utf8', cwd: CE, timeout: 280_000 }).trim().split('\n');
       expect(JSON.parse(out[out.length - 1]).failed).toEqual([]);
-    });
+    }, 300_000);
   }
 });

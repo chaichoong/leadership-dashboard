@@ -146,6 +146,32 @@ const NEW_WEEKLY = ['new', '--name', 'Example weekly pay - sample', '--expected'
   '--due-day', 'Friday', '--first-payment', '2026-11-20', '--no-end-date', '--business', BIZ, '--category', CAT,
   '--sub-category', SUB, '--task', TASK, '--why', 'Kevin approved the weekly pay line, due every Friday'];
 
+// A frequency written the ordinary English way (finding 20261204-agent-dispatch-1576). On 4 Dec 2026 the
+// card Kevin approved read "| 18.00 | Annual |", "Annual" was not one of the seven Airtable names, and the
+// door could not read its OWN approved line, so nothing could say what the task still owed.
+describe('a frequency spelled the ordinary way', () => {
+  it('reads Annual, yearly and four weekly as the Airtable names, and still refuses an ambiguous one', () => {
+    const r = py(`print(json.dumps({w: m.read_frequency(w) for w in
+      ["Annual", "annually", "yearly", "per annum", "a month", "quarter", "every 4 weeks", "4-Weekly", "biweekly", "now and then", ""]}))`);
+    expect(r).toMatchObject({ Annual: 'Annually', annually: 'Annually', yearly: 'Annually', 'per annum': 'Annually',
+      'a month': 'Monthly', quarter: 'Quarterly', 'every 4 weeks': '4-Weekly', '4-Weekly': '4-Weekly' });
+    // "biweekly" means a fortnight to some people and twice a week to others: never guessed.
+    expect(r.biweekly).toBe(null);
+    expect(r['now and then']).toBe(null);
+    expect(r['']).toBe(null);
+  });
+
+  it("the 4 Dec GoDaddy line, written 'Annual', is read as a whole cost line", () => {
+    const line = 'RECORD NEW COST: Example domain renewal - sample | 16.50 | Annual | due 30 | first 2026-11-30 | ends 2026-11-30';
+    const parsed = py(`
+m_line = [x for x in m.NEW_RE.finditer(${JSON.stringify(line)})]
+print(json.dumps({"matched": len(m_line),
+                  "spec": m.parse_new_line(m_line[0].group("body")) if m_line else None}, default=str))`);
+    expect(parsed.matched).toBe(1);
+    expect(parsed.spec).toMatchObject({ frequency: 'Annually', dueDay: 30, first: '2026-11-30', end: '2026-11-30' });
+  });
+});
+
 describe('a weekly cost due on a weekday', () => {
   it('a card line saying `due Friday`, in backticks or not, is read as the first payment\'s day of the month', () => {
     for (const line of [WEEKLY_LINE, WEEKLY_TICKED]) {

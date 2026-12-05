@@ -1883,6 +1883,43 @@ async function isoForDateBox(page, selector, value) {
 // aria-label (or whole text) is the value is clicked. null for anything else, a combobox without
 // aria-haspopup="listbox" included: the plain fill goes on as before. Decided from the element runSteps has
 // already found (assertNotCredential needs it there), with no wait of its own (review R4).
+// ── A code editor is not a text box (finding 20261118-agent-dispatch-1361) ──────────────────────
+// 18 Nov 2026, Airtable's script editor: `fill` goes through Monaco's hidden textarea key by key, so
+// its auto-indent cascaded every line and Airtable autosaved that version. A read-back by regex found
+// 178 of 179 non-blank lines matching the repo file modulo indentation and ONE that did not, and the
+// tool could not say why. A script that is near-identical is not the script. So a Monaco box is set on
+// its MODEL, verbatim, and read straight back: the whole value, character for character, or the step
+// fails. Nothing is inferred about which lines differ, because that read was what misled the last run.
+async function isMonacoBox(scope, selector) {
+  try {
+    return await scope.evaluate(sel => {
+      const el = document.querySelector(sel);
+      if (!el || !el.closest || !el.closest('.monaco-editor')) return false;
+      return !!(window.monaco && window.monaco.editor);
+    }, selector);
+  } catch (e) { return false; }     // a scope that cannot be read is no editor: the ordinary fill says so
+}
+async function fillMonaco(scope, selector, v) {
+  const got = await scope.evaluate(({ sel, text }) => {
+    const el = document.querySelector(sel);
+    const host = el && el.closest ? el.closest('.monaco-editor') : null;
+    const eds = (window.monaco.editor.getEditors ? window.monaco.editor.getEditors() : []) || [];
+    const owns = e => { const n = e && e.getDomNode && e.getDomNode(); return !!(n && host && (n === host || n.contains(host) || host.contains(n))); };
+    let ed = eds.find(owns);
+    if (!ed && eds.length === 1) ed = eds[0];
+    let model = ed && ed.getModel ? ed.getModel() : null;
+    if (!model) {
+      const ms = (window.monaco.editor.getModels ? window.monaco.editor.getModels() : []) || [];
+      if (ms.length === 1) model = ms[0];
+    }
+    if (!model) return { error: 'the editor behind it could not be found' };
+    try { model.setValue(text); } catch (e) { return { error: `setting its text was refused: ${String(e && e.message || e).slice(0, 120)}` }; }
+    return { value: String(model.getValue()) };
+  }, { sel: selector, text: v });
+  if (!got || got.error) throw new Error(`refused: ${selector} is a code editor and ${(got && got.error) || 'it could not be read'}, so nothing was typed`);
+  if (got.value !== v) throw new Error(`the code editor ${selector} does not hold what was given: it reads back ${got.value.length} characters against ${v.length} given. Nothing is assumed about which lines differ.`);
+}
+
 async function comboboxKind(page, selector) {
   // Anything that stops the box being read (a page with no locator, a selector it cannot parse, a box gone in
   // the meantime) means "not a combobox": the plain fill goes on exactly as before and fails on its own terms.
@@ -2090,12 +2127,17 @@ async function runFrameStep(page, s, opts = {}) {
       const v = String(fillTokens(s.value));
       await assertNotCredential(scope, s.selector, v);
       if (await comboboxKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a dropdown typed into, which the robot does not fill inside a frame`);
+      if (await isMonacoBox(frame, s.selector)) {
+        assertFrameAllowed(s, frame, strayed);
+        await fillMonaco(frame, s.selector, v);
+      } else {
       const iso = await isoForDateBox(scope, s.selector, v);
       assertFrameAllowed(s, frame, strayed);
       if (s.typed && !iso) { await handle.fill('', { timeout }); await handle.type(v, { delay: 40, timeout }); } else await handle.fill(iso || v, { timeout });
       if (iso) {
         const got = await handle.inputValue();
         if (got !== iso) throw new Error(`the date box ${s.selector} did not hold ${iso} after it was filled (it holds "${String(got).slice(0, 40)}")`);
+      }
       }
     } else if (s.do === 'select') {
       const opts2 = await handle.evaluate(el => el.tagName === 'SELECT'
@@ -2185,6 +2227,8 @@ async function runSteps(page, steps, allowSubmit, confirm) {
           // Only what is typed changes; the fact check read the cited line's own words.
           const v = String(fillTokens(s.value));
           // A combobox with a list (forms round 2) takes its value by the one option of that text in its own list.
+          // A code editor (Monaco) is set on its model, verbatim, and read back: never typed key by key.
+          if (await isMonacoBox(page, s.selector)) { await fillMonaco(page, s.selector, v); break; }
           { const kind = await comboboxKind(page, s.selector); if (kind) { await fillCombobox(page, s.selector, v, kind); break; } }
           const iso = await isoForDateBox(page, s.selector, v);
           if (iso) {
@@ -2898,10 +2942,16 @@ async function runHandover(page, plan, opts = {}) {
           if (!hostAllowed(s.goto)) throw new Error(retiredRefusal(s.goto) || `${s.goto} is not on the allowlist`);
           await page.goto(s.goto, { waitUntil: 'domcontentloaded', timeout: 45000 });
         }
-        await turnBanner(page, 'Your turn: ' + s.say + ' The robot carries on when you have.');
+        // EVERY hand-over says what is still empty (finding 20261116-agent-dispatch-1329), so a scripted
+        // step of his carries the same note as a carry-on hand-over. A declaration item is never named.
+        let stillEmpty = [];
+        try { stillEmpty = await emptyAnswerableBoxes(page, await snapshotForm(page)); }
+        catch (e) { stillEmpty = []; }        // a page that cannot be read says nothing
+        const emptyNote = stillEmpty.length ? ` ${EMPTY_BOX_NOTE}${stillEmpty.join(' | ').slice(0, 300)}.` : '';
+        await turnBanner(page, 'Your turn: ' + s.say + ' The robot carries on when you have.' + emptyNote);
         const ok = await waitForKevin(page, s, opts.kevinMs || Math.min(Number(s.minutes) || 10, 20) * 60 * 1000, opts.onTick);
         if (!ok) throw new Error('not done in time: ' + s.say);
-        done.push({ do: 'kevin', executed: true, say: s.say });
+        done.push(Object.assign({ do: 'kevin', executed: true, say: s.say }, stillEmpty.length ? { stillEmpty } : {}));
         pageFills = new Set();
         await turnBanner(page, FILLING);
         continue;
@@ -5709,4 +5759,5 @@ module.exports = { sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hos
                    adobeSignRefusal, SIGN_WORDS_RE, isAdobeSigningPage, signBinding, runSignFlow, SIGN_DOORS,
                    agreementIdFromUrl, agreementPageUrl, AGREEMENT_ID_RE, SIGN_LIST_URL, signedStatus,
                    runSign, runSignCheck, verifyApprovedCopy, hideSignToken,
-                   bareQuestion, resolvePlanFacts, typedFacts, readAnswers, captureStart, capturePoll, captureEnd, captureRefusal, waitForPageMove };
+                   bareQuestion, resolvePlanFacts, typedFacts, readAnswers, captureStart, capturePoll, captureEnd, captureRefusal, waitForPageMove,
+                   isMonacoBox, fillMonaco, emptyAnswerableBoxes, EMPTY_BOX_NOTE };

@@ -129,6 +129,31 @@ COST_DUE_DATE = "fldmAaI8NSpBUjYQi"          # Due Date: the first payment (the 
 # The live select options, read from the Airtable schema on 14 Oct 2026. No typecast, so a value outside these is
 # refused by Airtable rather than added as a new option.
 FREQUENCIES = ("Daily", "Weekly", "Monthly", "4-Weekly", "Fortnightly", "Quarterly", "Annually")
+# A frequency written the ordinary English way. On 4 Dec 2026 the card Kevin approved for the GoDaddy
+# domain read "| 18.00 | Annual |", so this door could not read its OWN approved line and nothing could
+# say what the task still owed (finding 20261204-agent-dispatch-1576). These are other SPELLINGS of the
+# same period, never a guess between two: "biweekly" means a fortnight to some people and twice a week
+# to others, so it is not here and a line that says it is still unreadable.
+FREQUENCY_SPELLINGS = {
+    "annual": "Annually", "yearly": "Annually", "year": "Annually", "per year": "Annually", "a year": "Annually",
+    "per annum": "Annually", "pa": "Annually",
+    "month": "Monthly", "per month": "Monthly", "a month": "Monthly", "pm": "Monthly",
+    "quarter": "Quarterly", "per quarter": "Quarterly", "a quarter": "Quarterly", "every 3 months": "Quarterly",
+    "week": "Weekly", "per week": "Weekly", "a week": "Weekly",
+    "day": "Daily", "per day": "Daily", "a day": "Daily",
+    "fortnight": "Fortnightly", "every two weeks": "Fortnightly", "every 2 weeks": "Fortnightly",
+    "4 weekly": "4-Weekly", "four-weekly": "4-Weekly", "four weekly": "4-Weekly", "every 4 weeks": "4-Weekly",
+    "every four weeks": "4-Weekly",
+}
+
+
+def read_frequency(text):
+    """The Airtable frequency a written one means, or None. The exact names first, then the spellings above."""
+    t = squash(str(text if text is not None else "")).strip("`*_ ")
+    exact = next((f for f in FREQUENCIES if f.casefold() == t.casefold()), None)
+    if exact:
+        return exact
+    return FREQUENCY_SPELLINGS.get(t.casefold())
 # EXPECTED COST IS A MONTHLY FIGURE (2 Dec 2026, finding 20261201-agent-dispatch-1517). Every cost holds a
 # MONTHLY-equivalent Expected Cost whatever its frequency; the cash flow forecast turns it back into the real
 # payment. A RECORD NEW COST line carries the amount PER PAYMENT, as Kevin reads it ("150 | weekly" is 150 a week).
@@ -473,7 +498,7 @@ def parse_new_line(body):
     parts = [squash(p).strip("`*_ ") for p in body.split("|")]
     if len(parts) != 6 or not parts[0]:
         return None
-    freq = next((f for f in FREQUENCIES if f.casefold() == parts[2].casefold()), None)
+    freq = read_frequency(parts[2])
     due = re.fullmatch(r"due[ \t]+(.+)", parts[3], re.I)
     first = re.fullmatch(r"first[ \t]+(\S+)", parts[4], re.I)
     if parts[5].casefold() == "no end date":
@@ -564,7 +589,7 @@ def owed_new_costs(task_id, output, notes, live_costs, ledger_rows):
         body = squash(m.group("body"))
         parts = body.split("|")
         key, price = name_key(parts[0]), amount(parts[1]) if len(parts) > 1 else None
-        freq = next((f for f in FREQUENCIES if len(parts) > 2 and f.casefold() == squash(parts[2]).strip("`*_ ").casefold()), None)
+        freq = read_frequency(parts[2]) if len(parts) > 2 else None
         # The row holds the MONTHLY figure (monthly_equivalent), and for a cost that is not Monthly ONLY that
         # figure answers the line (2 Dec 2026, finding 20261201-agent-dispatch-1517). A Weekly 150 row is not
         # this line written: the forecast reads it as 34.62 a week. Such a row is reported with both figures,
