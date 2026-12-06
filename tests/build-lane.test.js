@@ -688,13 +688,64 @@ with open(os.environ["JOB_QUEUE_EVENTS"], "a") as fh:
     fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": "end: PR #1 merged"}) + "\\n")
 ended = run(bl.cmd_next, json=False, apply=True)["out"]
 os.remove(os.environ["JOB_QUEUE_EVENTS"])
-bl.findings.append({"op": "claim", "id": "b-A", "ts": ${JSON.stringify(now)}, "by": "queue-fixer"})
+bl.findings.append({"op": "claim", "id": "b-A", "ts": ${JSON.stringify(now)}, "by": "build-slot"})
 claimed = run(bl.cmd_next, json=False, apply=True)["out"]
 print(json.dumps({"started": started_only, "ended": ended, "claimed": claimed}))`, pair);
     // The slot's own start mark (step 0 leaves it before asking) is not a reason to stop.
     expect(r.started).toMatch(/^TAKE: b-A/);
-    expect(r.ended).toMatch(/^ALREADY BUILT TODAY: the build slot already left its end mark today\. Take nothing/);
-    expect(r.claimed).toMatch(/^ALREADY BUILT TODAY: a build was already taken today \(b-A, claimed by queue-fixer\)/);
+    expect(r.ended).toMatch(/^ALREADY BUILT TODAY: the build-slot slot already left its end mark today\. Take nothing/);
+    expect(r.claimed).toMatch(/^ALREADY BUILT TODAY: this slot already took a build today \(b-A, claimed by build-slot\)/);
+  });
+
+  // TWO SLOTS A DAY (Kevin, 4 Dec 2026, throughput fix 3; live 6 Dec once the merge gate re-ran failed
+  // unit tests). 10:50 build-slot and 15:30 build-slot-afternoon: one build each, never two at once.
+  it('two slots a day: the afternoon takes the next build after the morning\'s, one each, never two at once', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const r = lane(`
+import os
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+bl.pr_state = lambda n: {"state": "OPEN"}
+pm = "build-slot-afternoon"
+# the morning claimed b-A and its build is still running: the afternoon must not start a second
+bl.findings.append({"op": "claim", "id": "b-A", "ts": ${JSON.stringify(now)}, "by": "build-slot"})
+busy = run(bl.cmd_next, json=False, apply=True, slot=pm)["out"]
+# the morning's build is in a PR now, and the morning left its end mark
+bl.findings.append({"op": "close", "id": "b-A", "ts": ${JSON.stringify(now)}, "outcome": "pending", "pr": "1015"})
+open(os.environ["JOB_QUEUE_EVENTS"], "w").write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": "end: PR #1015 merged"}) + "\\n")
+afternoon = run(bl.cmd_next, json=False, apply=True, slot=pm)["out"]
+morning_again = run(bl.cmd_next, json=False, apply=True)["out"]
+bl.findings.append({"op": "claim", "id": "b-B", "ts": ${JSON.stringify(now)}, "by": pm})
+afternoon_again = run(bl.cmd_next, json=False, apply=True, slot=pm)["out"]
+print(json.dumps({"busy": busy, "afternoon": afternoon, "morningAgain": morning_again, "afternoonAgain": afternoon_again}))`, pair);
+    expect(r.busy).not.toMatch(/ALREADY BUILT TODAY/);
+    expect(r.busy).toMatch(/IN PROGRESS: b-A/);
+    expect(r.busy).not.toMatch(/^TAKE:/m);
+    expect(r.afternoon).not.toMatch(/ALREADY BUILT TODAY/);
+    expect(r.afternoon).toMatch(/^TAKE: b-B/m);
+    expect(r.morningAgain).toMatch(/^ALREADY BUILT TODAY: this slot already took a build today \(b-A, claimed by build-slot\)/);
+    expect(r.afternoonAgain).toMatch(/^ALREADY BUILT TODAY: this slot already took a build today \(b-B, claimed by build-slot-afternoon\)/);
+  });
+
+  it('two builds already taken today, whoever claimed them, stop both slots', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const r = lane(`
+task("recBuildAaaaaaaaa")
+task("recBuildBaaaaaaaa")
+bl.branch_on_origin = lambda b: False
+bl.landed_commits = lambda f, t, since="": []
+bl.findings.append({"op": "claim", "id": "b-A", "ts": ${JSON.stringify(now)}, "by": "queue-fixer"})
+one = run(bl.cmd_next, json=False, apply=True, slot="build-slot-afternoon")["out"]
+bl.findings.append({"op": "claim", "id": "b-B", "ts": ${JSON.stringify(now)}, "by": "a-session"})
+two_m = run(bl.cmd_next, json=False, apply=True)["out"]
+two_a = run(bl.cmd_next, json=False, apply=True, slot="build-slot-afternoon")["out"]
+print(json.dumps({"one": one, "twoM": two_m, "twoA": two_a}))`, pair);
+    expect(r.one).not.toMatch(/ALREADY BUILT TODAY/);        // one foreign claim: still in progress, not a stop
+    for (const out of [r.twoM, r.twoA]) {
+      expect(out).toMatch(/^ALREADY BUILT TODAY: 2 builds were already taken today \(b-A, claimed by queue-fixer, b-B, claimed by a-session\); 2 a day/);
+    }
   });
 });
 
@@ -910,12 +961,18 @@ unread = run(bl.cmd_report, hours=26)["out"]
 with open(os.environ["JOB_QUEUE_EVENTS"], "w") as fh:
     fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": ""}) + "\\n")
 half = run(bl.cmd_report, hours=26)["out"]
-print(json.dumps({"none": none, "half": half, "unread": unread}))`, q);
+# two slots a day: the afternoon's marks count too, and one run without an end mark is still named
+with open(os.environ["JOB_QUEUE_EVENTS"], "a") as fh:
+    fh.write(json.dumps({"job": "build-slot", "state": "mark", "ts": ${JSON.stringify(now)}, "note": "end: PR #1 merged"}) + "\\n")
+    fh.write(json.dumps({"job": "build-slot-afternoon", "state": "mark", "ts": ${JSON.stringify(now)}, "note": ""}) + "\\n")
+two = run(bl.cmd_report, hours=26)["out"]
+print(json.dumps({"none": none, "half": half, "unread": unread, "two": two}))`, q);
     expect(r.none).toMatch(/^BUILD SLOT: did not run in the last 26 hours\./);
     expect(r.none).toMatch(/took f-A \(task recBuildAaaaaaaaa\)/);
     expect(r.none).toMatch(/built f-A \(task recBuildAaaaaaaaa\): PR #1100, waiting to merge/);
     expect(r.unread).toMatch(/^BUILD SLOT: NOT CHECKED whether it ran/);
-    expect(r.half).toMatch(/^BUILD SLOT: ran 1 time\(s\) in the last 26 hours, and left no end mark \(stopped part way\)\./);
+    expect(r.half).toMatch(/^BUILD SLOT: ran 1 time\(s\) in the last 26 hours, and 1 run\(s\) left no end mark \(stopped part way\)\./);
+    expect(r.two).toMatch(/^BUILD SLOT: ran 2 time\(s\) in the last 26 hours, and 1 run\(s\) left no end mark \(stopped part way\)\./);
   });
 
   it('a run leaves a start and an end mark and counts once; an end note in any of job-queue\'s words is an end', () => {

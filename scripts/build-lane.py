@@ -69,6 +69,11 @@ CLOSED_STATUSES = ("Completed", "Cancelled")
 # The build slot runs as its own scheduled job since 2 Dec 2026 (fix 4: as daily-ops phase 6 it sat at
 # the tail of a long run and never started on 5 of 12 mornings).
 SLOT_JOB = "build-slot"
+# Two build slots a day since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3; live once the merge gate
+# re-ran failed unit tests, PR #1088): 10:50 and 15:30. Each takes at most ONE build, never two at once.
+AFTERNOON_SLOT_JOB = "build-slot-afternoon"
+SLOT_JOBS = (SLOT_JOB, AFTERNOON_SLOT_JOB)
+BUILDS_PER_DAY = 2
 SLOT_BY = "build-slot"
 FINDING_ID_RE = re.compile(r"\b\d{8}-[a-z0-9][a-z0-9-]*-\d+\b")
 TASK_ID_RE = re.compile(r"\brec[A-Za-z0-9]{14}\b")
@@ -692,11 +697,12 @@ def reopen_command(w):
             f"PR #{w['pr']} was closed on GitHub without merging: the build goes back in the queue"]
 
 
-def already_built_today(now=None):
-    """'' or why the slot must take nothing more today. The slot's own step 0 leaves its start mark
-    BEFORE it asks `next`, so a start mark alone cannot be the test; a build the lane took today (a
-    claim on a lane finding, whoever made it: the old daily-ops phase 6 on the switch-over day too) or
-    an end mark the slot left today is. None of either: ''. Unreadable queue log: say so, never block."""
+def already_built_today(now=None, slot=SLOT_JOB):
+    """'' or why THIS slot must take nothing more today. The slot's own step 0 leaves its start mark
+    BEFORE it asks `next`, so a start mark alone cannot be the test. Two slots a day since 6 Dec 2026:
+    a slot stops when it claimed a lane build today itself, when it left its own end mark today, or when
+    the lane already took BUILDS_PER_DAY builds today, whoever claimed them. Unreadable queue log: say
+    so, never block."""
     from zoneinfo import ZoneInfo
     london = ZoneInfo("Europe/London")
     today = (now or datetime.now(timezone.utc)).astimezone(london).strftime("%Y-%m-%d")
@@ -710,9 +716,16 @@ def already_built_today(now=None):
         return t.astimezone(london).strftime("%Y-%m-%d")
 
     lane_ids = {r["id"] for r in lane(findings.current_state())}
+    taken = {}
     for rec in findings.read_all():
         if rec.get("op") == "claim" and rec.get("id") in lane_ids and local_day(rec.get("ts")) == today:
-            return f"a build was already taken today ({rec['id']}, claimed by {rec.get('by') or '?'})"
+            by = rec.get("by") or "?"
+            if by == slot:
+                return f"this slot already took a build today ({rec['id']}, claimed by {by})"
+            taken.setdefault(rec["id"], by)
+    if len(taken) >= BUILDS_PER_DAY:
+        return (f"{len(taken)} builds were already taken today ("
+                + ", ".join(f"{i}, claimed by {b}" for i, b in taken.items()) + f"); {BUILDS_PER_DAY} a day")
     jq = _job_queue()
     try:
         events = queue_events()
@@ -721,9 +734,9 @@ def already_built_today(now=None):
         print(f"NOTE: the queue log could not be read for the once-a-day check ({str(exc)[:120]})", file=sys.stderr)
         events = []
     for e in events:
-        if (e.get("job") == SLOT_JOB and e.get("state") == "mark" and local_day(e.get("ts")) == today
-                and jq is not None and jq.is_end_mark(SLOT_JOB, e.get("note"))):
-            return "the build slot already left its end mark today"
+        if (e.get("job") == slot and e.get("state") == "mark" and local_day(e.get("ts")) == today
+                and jq is not None and jq.is_end_mark(slot, e.get("note"))):
+            return f"the {slot} slot already left its end mark today"
     return ""
 
 
@@ -731,11 +744,12 @@ def cmd_next(a):
     out = plan_next(findings.current_state(), lambda tid: view(read_task(tid)))
     applied = []
     if getattr(a, "apply", False):
-        stop = already_built_today()
+        slot = getattr(a, "slot", None) or SLOT_JOB
+        stop = already_built_today(slot=slot)
         if stop:
-            # Once a day (2 Dec 2026): on the switch-over day the old daily-ops phase 6 text may still be
-            # live, and two builds in one day is the one thing the slot must never do.
-            print(f"ALREADY BUILT TODAY: {stop}. Take nothing; the next build is tomorrow's.")
+            # One build per slot, two slots a day (6 Dec 2026; once a day from 2 Dec): a second build in
+            # the same slot is the one thing a slot must never do.
+            print(f"ALREADY BUILT TODAY: {stop}. Take nothing; the next build is the next slot's.")
             return 0
         for w in out["giveUp"]:
             rc, o, err = findings_cli(give_up_command(w))
@@ -918,9 +932,9 @@ def slot_marks(since):
     jq = _job_queue()
     started = ended = 0
     for e in events:
-        if e.get("job") != SLOT_JOB or e.get("state") != "mark" or str(e.get("ts") or "") < since:
+        if e.get("job") not in SLOT_JOBS or e.get("state") != "mark" or str(e.get("ts") or "") < since:
             continue
-        is_end = (jq.is_end_mark(SLOT_JOB, e.get("note")) if jq is not None
+        is_end = (jq.is_end_mark(e["job"], e.get("note")) if jq is not None
                   else str(e.get("note") or "").lower().startswith("end"))
         if is_end:
             ended += 1
@@ -940,7 +954,8 @@ def cmd_report(a):
         head = f"BUILD SLOT: did not run in the last {a.hours} hours."
     else:
         head = (f"BUILD SLOT: ran {marks[0]} time(s) in the last {a.hours} hours"
-                + ("" if marks[1] else ", and left no end mark (stopped part way)") + ".")
+                + ("" if marks[1] >= marks[0] else
+                   f", and {marks[0] - marks[1]} run(s) left no end mark (stopped part way)") + ".")
     waiting = [r for r in lane(state) if r.get("status") in ("open", "claimed")]
     print(head)
     print("  The lane in the same hours (the slot's own work, and any session's):")
@@ -1093,6 +1108,8 @@ def main(argv=None):
     s.add_argument("--apply", action="store_true",
                    help="write what the ledger itself settles: a build inside another waits, one a landed "
                         "build carried closes with its PR")
+    s.add_argument("--slot", choices=SLOT_JOBS, default=SLOT_JOB,
+                   help="which daily build slot is asking (10:50 build-slot, 15:30 build-slot-afternoon)")
     s.set_defaults(fn=cmd_next)
     s = sub.add_parser("stands", help="a CHECK FIRST build still stands: write why on its finding")
     s.add_argument("finding")

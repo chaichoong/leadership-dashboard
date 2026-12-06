@@ -312,7 +312,7 @@ Run this even when you fixed nothing, and even when a step failed. The lease fre
 
 Do NOT DM Kevin (Slack contract, 21 Aug 2026). Return to daily-ops: how many findings you closed, how many you left, the PR link, and anything you rejected as not real. Add one line for the second reviewer: how many fixes it checked, how many it sent back and why (write 0 when it sent none back), or that it could not run, with its why word for word. Phase 9 turns the PR into "Fix waiting for your review" on the BROKEN line. If you fixed nothing, say that plainly. Never claim a fix you did not verify.
 
-## BUILD SLOT — one approved build (the build-slot routine, 10:50; Kevin, 20 Nov 2026)
+## BUILD SLOT — one approved build per slot (the build-slot routines, 10:50 and 15:30; Kevin, 20 Nov 2026, twice a day from 6 Dec 2026)
 
 Approving a Build card built nothing: the build waited in this fault queue and was never reached
 (10 approved builds open on 20 Nov 2026, the oldest from 30 Sep, one ranked 347th of 378). Kevin
@@ -326,9 +326,12 @@ daily-ops phase 6 and never started on 5 of 12 mornings; it is now its own routi
 applies here** (30 Nov 2026: the slot borrowed it and built nothing). Your only limit is your own build
 PRs, and `next` orders them: a build PR the reviewer sent back comes before any new build.
 
-1. `python3 scripts/build-lane.py next --apply` and read every line:
-   - `ALREADY BUILT TODAY:` (the only line): a build was already taken today. Stop, take nothing, and
-     report it. One build a day, whatever asked for a second.
+Two slots a day since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3): 10:50 (`build-slot`) and 15:30
+(`build-slot-afternoon`). `<SLOT>` is the one running this section (the build-slot SKILL says which).
+
+1. `python3 scripts/build-lane.py next --apply --slot <SLOT>` and read every line:
+   - `ALREADY BUILT TODAY:` (the only line): this slot already took a build today, or two were taken
+     today. Stop, take nothing, and report it. One build per slot, two a day, whatever asked for more.
    - `GIVE UP: PR #n`: the reviewer refused your build PR after three rounds. `--apply` already closed
      its finding rejected with `CANNOT BUILD AS APPROVED:` and what was sent back (the task returns to
      its agent for ONE revised plan card). Run the `gh pr close` the line prints. It frees the slot.
@@ -363,7 +366,7 @@ PRs, and `next` orders them: a build PR the reviewer sent back comes before any 
    since the send-back already answers it (the gate went red before a new review), only run the merge. A send-back
    on an approved build is a fault inside the plan: a cause fault, a missing test, or a place the plan
    asked for that still has the bug. Places outside it are never sent back (below).
-3. `python3 scripts/findings.py claim <finding> --by build-slot`. The 60 minutes start now. Print one
+3. `python3 scripts/findings.py claim <finding> --by <SLOT>`. The 60 minutes start now. Print one
    line per step so a stall can be located.
 4. Workspace. If `.claude/worktrees/<workspace>` already exists (a build stopped part way), work in it
    and run `git fetch origin`. Otherwise `./scripts/worktree.sh new <workspace> feature`, and for a
