@@ -271,12 +271,15 @@ describe('the skills that run the lane say so', () => {
     expect(skill('daily-ops')).not.toMatch(/build-lane\.py next/);
     expect(skill('daily-ops')).toMatch(/python3 scripts\/build-lane\.py report/);
     const slot = skill('build-slot');
-    expect(slot).toMatch(/job-queue\.py rantoday build-slot/);
-    expect(slot).toMatch(/job-queue\.py mark build-slot --end/);
+    // Two slots a day since 6 Dec 2026: every step names the running slot, <SLOT>, which is one of the two.
+    expect(slot).toMatch(/job-queue\.py rantoday <SLOT>/);
+    expect(slot).toMatch(/job-queue\.py mark <SLOT> --end/);
+    expect(slot).toMatch(/`SLOT` below is `build-slot-afternoon` when this run was started by the scheduled task\n`build-slot-afternoon`, and `build-slot` otherwise/);
     expect(slot).toMatch(/BUILD SLOT\*\* section of `~\/\.claude\/scheduled-tasks\/queue-fixer\/SKILL\.md`/);
     const fixer = skill('queue-fixer');
     expect(fixer).toMatch(/## BUILD SLOT/);
-    expect(fixer).toMatch(/build-lane\.py next --apply/);
+    expect(fixer).toMatch(/build-lane\.py next --apply --slot <SLOT>/);
+    expect(fixer).toMatch(/findings\.py claim <finding> --by <SLOT>/);
     expect(fixer).toMatch(/"three or more open, do not open a fourth" rule is daily-ops phase 4's and never\napplies here/);
     expect(fixer).toMatch(/A build PR is never closed on a send-back:\*\*/);
     // The attack on PR 1068: every line `next` can print has its step.
