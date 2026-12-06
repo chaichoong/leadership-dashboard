@@ -21,7 +21,7 @@
 //
 // Nothing here runs the suite: it reads the two settings that decide the caps.
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -86,5 +86,32 @@ describe('the gate does not read its own expiry as a red suite', () => {
     expect(browser, 'the playwright call must be findable').toBeTruthy();
     expect(vitest[0]).toMatch(/timeout=SUITE_TIMEOUT/);
     expect(browser[0]).toMatch(/timeout=SUITE_TIMEOUT/);
+  });
+});
+
+// A FIXTURE DATE COMPARED WITH THE CLOCK IS A TIME BOMB (finding 20261206-phase-4-1603).
+//
+// tenant_notice_problem (scripts/agent-dispatch.py) refuses a notice whose visit date has
+// already passed. Three fixtures in tests/six-rulings-checks.test.js hardcoded the 4th of
+// December 2026, so they passed every run until that day and failed every run after.
+// On 6 Dec that turned MAIN red, and because the merge gate tests origin/main + the PR,
+// the red landed on every open pull request at once: PR #1086's gate, and PR #1081's,
+// whose MERGE card Kevin had already approved on 3 Dec. Same family as the caps above:
+// a red that says nothing about the code, and the expensive kind to misread.
+//
+// The sibling files build the date with a day(n) helper relative to today
+// (tests/agent-dispatch-submit-rules.test.js:41). This keeps it that way.
+describe('no test fixture hands the clock a date that will go stale', () => {
+  it('no --tenant-notice date is hardcoded in any test file', () => {
+    const dir = join(root, 'tests');
+    const offenders = [];
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.test.js')) continue;
+      const src = readFileSync(join(dir, name), 'utf8');
+      // a notice value that opens with a literal calendar date, however it is passed
+      const re = /(?:tenant_notice\s*=\s*|--tenant-notice\s+|NOTICE\s*=\s*)["'](\d{4}-\d{2}-\d{2})/g;
+      for (const m of src.matchAll(re)) offenders.push(`${name}: ${m[1]}`);
+    }
+    expect(offenders).toEqual([]);
   });
 });

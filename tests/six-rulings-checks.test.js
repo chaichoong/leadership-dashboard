@@ -274,6 +274,14 @@ m.HANDOVER_DIR = tempfile.mkdtemp()
 m.BROWSER_LEDGER = "/nonexistent/od-test-browser-ledger.jsonl"
 AF = m.AF
 CREATED = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+# A VISIT DATE IS RELATIVE TO TODAY, NEVER A FIXED DAY (finding 20261206-phase-4-1603).
+# tenant_notice_problem refuses a notice whose date has already passed, so a hardcoded
+# date time-bombs this file: "2026-12-04" passed every run until 4 Dec 2026 and turned
+# MAIN red by the calendar on the 5th. Two cases then failed on the date rather than on
+# the code, and because the gate tests origin/main + the PR, that red landed on every
+# open pull request at once. The sibling files already do it this way
+# (tests/agent-dispatch-submit-rules.test.js:41).
+def day(n): return (datetime.now(timezone.utc).date() + timedelta(days=n)).isoformat()
 BUILDER = [k for k, v in m.ALL_AGENTS.items() if v.get("agent") == "worker-builder"][0]
 CREDITOR = [k for k, v in m.ALL_AGENTS.items() if v.get("agent") == "creditor-management"][0]
 PROPS = [
@@ -465,9 +473,9 @@ out = {}
 task("COMPLIANCE: GSC renewal due 2026-12-01 - 12 Example Lane")
 book = ("PASS TO ROY: please book Fixture Gas for the gas safety check at 12 Example Lane on Friday 4 December.\\n\\n"
         "**Carrying this out will involve:** Roy books the visit.")
-out["named"] = submit(book, type_="Admin", tenant_notice="2026-12-04: Roy texts every tenant by ClickSend")["err"]
+out["named"] = submit(book, type_="Admin", tenant_notice=day(14) + ": Roy texts every tenant by ClickSend")["err"]
 other = book.replace("Fixture Gas", "Other Gas Ltd")
-out["other"] = submit(other, type_="Admin", tenant_notice="2026-12-04: Roy texts every tenant by ClickSend")["err"]
+out["other"] = submit(other, type_="Admin", tenant_notice=day(14) + ": Roy texts every tenant by ClickSend")["err"]
 chase = email("Any update on the report from your visit?", "jobs@other-gas.test", frm="info@agilelets.co.uk",
               subject="Chasing the gas safety record", sign=SIGN)
 out["chase"] = submit(chase)["err"]
@@ -506,7 +514,7 @@ describe('what the independent review of this PR found, each now a case', () => 
     const r = run(PRE + `
 out = {}
 N = "COMPLIANCE: GSC renewal due 2026-12-01 - 12 Example Lane"
-NOTICE = "2026-12-04: the tenants are told by this email and a ClickSend text"
+NOTICE = day(14) + ": the tenants are told by this email and a ClickSend text"
 def go(to, body="Fixture Gas Care is booked for Friday 4 December at 10am for the gas safety check.", cc=""):
     task(N)
     head = f"TO: {to}\\n" + (f"CC: {cc}\\n" if cc else "")
