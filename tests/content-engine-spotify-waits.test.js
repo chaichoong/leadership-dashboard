@@ -32,7 +32,7 @@ describe('Spotify upload waits read the page, not the copy', () => {
         await expect(page.waitForSelector(sel, { state: 'hidden', timeout: 800 })).rejects.toThrow();
       }
     } finally { await browser.close(); }
-  }, 30000);
+  });        // no per-test timeout: the file's 90s stands (finding 20261204-build-slot-1583)
 });
 
 describe('the Spotify thumbnail is confirmed selected before Next (2061, 2068, 2069 went out with a frame)', () => {
@@ -49,6 +49,6 @@ describe('the Spotify thumbnail is confirmed selected before Next (2061, 2068, 2
       await page.setContent('<div id="thumbnail-list" role="radiogroup">' + tile(true, '<img src="data:,">') + '</div>');
       expect(await page.locator(sel).count()).toBe(1);                 // whatever alt text the wizard gives it
     } finally { await browser.close(); }
-  }, 30000);
+  });        // no per-test timeout: the file's 90s stands (finding 20261204-build-slot-1583)
 });
 

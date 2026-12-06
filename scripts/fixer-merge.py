@@ -174,6 +174,9 @@ def _git(args, cwd=None):
 # that never ran its tests must not read like a failed test.
 
 RUNNERS = ("vitest", "@playwright/test")  # what the two suites start
+# One hour for a whole suite, not sh()'s 1800 s: see run_suites() for the
+# 5 Dec 2026 gate that expired at 1800 s and threw away four written fixes.
+SUITE_TIMEOUT = 3600
 
 
 def node_modules_problem(checkout):
@@ -345,8 +348,17 @@ def run_gate(cwd):
     reports = tempfile.mkdtemp(prefix="fixer-gate-reports-")
     try:
         vjson = os.path.join(reports, "vitest.json")
+        # SUITE_TIMEOUT, not sh()'s 1800 s default (6 Dec 2026, finding
+        # 20261204-build-slot-1583). On 5 Dec the gate on PR #1087 died with
+        # subprocess.TimeoutExpired after exactly 1800 s: nothing was tested, the
+        # second reviewer never ran, the PR was closed and four findings that each
+        # had a written, passing fix went back on the queue. 9,741 tests carrying
+        # 5,740 s of test time do not reliably finish inside 30 minutes of wall
+        # clock on a loaded Mac, so that cap turned a slow run into a lost
+        # morning. A real hang still stops, an hour later instead of half an hour.
         v = sh(["npx", "vitest", "run", "--reporter=dot",
-                "--reporter=json", "--outputFile.json=" + vjson], cwd=cwd)
+                "--reporter=json", "--outputFile.json=" + vjson], cwd=cwd,
+               timeout=SUITE_TIMEOUT)
         out["vitest"] = {"ok": v.returncode == 0,
                          "tail": (v.stdout or v.stderr or "").strip()[-400:],
                          "failed": failed_vitest(vjson)}
@@ -355,7 +367,8 @@ def run_gate(cwd):
         bjson = os.path.join(reports, "playwright.json")
         b = sh(["npx", "playwright", "test", "tests/sync-invariants/",
                 "--reporter=dot,json"], cwd=cwd,
-               env={"PLAYWRIGHT_JSON_OUTPUT_NAME": bjson})
+               env={"PLAYWRIGHT_JSON_OUTPUT_NAME": bjson},
+               timeout=SUITE_TIMEOUT)
         out["browser"] = {"ok": b.returncode == 0,
                           "tail": (b.stdout or b.stderr or "").strip()[-400:],
                           "failed": failed_playwright(bjson)}
