@@ -43,26 +43,42 @@ describe('the suite-wide cap holds under the merge gate\'s load', () => {
     expect(Number(m[1].replace(/_/g, ''))).toBeGreaterThanOrEqual(90_000);
   });
 
-  // The three files 1583 named must not pin themselves BELOW the suite cap again:
-  // a per-test `}, 30000)` override silently caps a case under the global.
-  it('the files the gate kept failing hold no cap below the suite cap', () => {
+  // EVERY test file, not the three 1583 named (the reviewer's round-1 send-back, 6 Dec 2026:
+  // "many test files still pin caps below the new 90s suite cap; the guard checks only three
+  // named files"). A FILE-LEVEL pin exists to RAISE the cap above the global, so one BELOW the
+  // global is always wrong: it reintroduces exactly the cap this morning's change removed.
+  // Measured when this was written: 7 such pins in 4 files (agent-browser-labelis,
+  // job-queue, job-queue-sweep, job-schedule-grading), all raised to 90s in the same PR.
+  it('no test file pins its own cap below the suite cap', () => {
+    const dir = join(root, 'tests');
+    const tooTight = [];
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.test.js')) continue;
+      const src = readFileSync(join(dir, name), 'utf8');
+      for (const block of src.matchAll(/setConfig\(\{([^}]*)\}/g)) {
+        for (const m of block[1].matchAll(/(test|hook)Timeout:\s*([\d_]+)/g)) {
+          const ms = Number(m[2].replace(/_/g, ''));
+          if (ms < 90_000) tooTight.push(`${name}: ${m[1]}Timeout ${ms}`);
+        }
+      }
+    }
+    expect(tooTight).toEqual([]);
+  });
+
+  // Per-test pins, in the files the gate actually kept failing plus the one the reviewer named.
+  it('the files the gate kept failing hold no per-test cap below the suite cap', () => {
     const files = [
       'tests/content-engine-spotify-waits.test.js',
       'tests/content-engine-crossed-records.test.js',
       'tests/padel-paid.test.js',
+      'tests/mcp-inventory.test.js',
     ];
     const tooTight = [];
     for (const f of files) {
       const src = read(f);
-      // a trailing per-test timeout: `}, 30000);`
       for (const m of src.matchAll(/\}\s*,\s*([\d_]+)\s*\)\s*;/g)) {
         const ms = Number(m[1].replace(/_/g, ''));
         if (ms >= 1000 && ms < 90_000) tooTight.push(`${f}: }, ${ms})`);
-      }
-      // a file-level pin: vi.setConfig({ testTimeout: N })
-      for (const m of src.matchAll(/setConfig\(\{[^}]*?(?:test|hook)Timeout:\s*([\d_]+)/g)) {
-        const ms = Number(m[1].replace(/_/g, ''));
-        if (ms < 90_000) tooTight.push(`${f}: setConfig ${ms}`);
       }
     }
     expect(tooTight).toEqual([]);
@@ -74,6 +90,17 @@ describe('the gate does not read its own expiry as a red suite', () => {
     const src = read('scripts/fixer-merge.py');
     const m = src.match(/^SUITE_TIMEOUT\s*=\s*(\d+)/m);
     expect(m, 'fixer-merge.py must name its suite timeout').toBeTruthy();
+    expect(Number(m[1])).toBeGreaterThan(1800);
+  });
+
+  // BOTH merge gates, not just this one (the reviewer's round-1 send-back: "The same 1800s
+  // suite wall stays in the other merge gate (merge-pr.py)"). merge-pr.py is what Kevin's
+  // approved MERGE cards actually run through, so leaving its twin at 1800 would have left the
+  // fault exactly where it costs him a tap that does nothing.
+  it('the other merge gate gets the same wall', () => {
+    const src = read('scripts/merge-pr.py');
+    const m = src.match(/^SUITE_TIMEOUT\s*=\s*(\d+)/m);
+    expect(m, 'merge-pr.py must name its suite timeout').toBeTruthy();
     expect(Number(m[1])).toBeGreaterThan(1800);
   });
 

@@ -129,7 +129,12 @@ LIVE = "https://app.operationsdirector.co.uk/"
 # timeout must be later, or its partial result is lost to our kill.
 WALK_TIMEOUT = 600
 RETRY_TIMEOUT = 900
-SUITE_TIMEOUT = 1800        # per suite, as fixer-merge.py's run_gate allows
+SUITE_TIMEOUT = 3600        # per suite, as fixer-merge.py's run_gate allows
+# Raised 1800 -> 3600 with fixer-merge.py's on 6 Dec 2026 (finding 20261204-build-slot-1583).
+# The two walls are deliberately the same number, and the comment above says so, so leaving
+# this one at 1800 would have left the identical fault in the gate Kevin's MERGE cards run
+# through: on 5 Dec fixer-merge.py expired at exactly 1800s and four written, passing fixes
+# went back on the queue untested.
 PLAYWRIGHT_GRACE = 20       # seconds between SIGINT and SIGKILL for a test run
 AFFECTED_TIMEOUT = 120
 SERVER_START_SECONDS = 15

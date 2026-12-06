@@ -22,7 +22,7 @@ const FINDINGS = resolve(__dirname, '../scripts/findings.py');
 // 300ms case past 1.7s. The 5s default flaked on exactly the kind of busy
 // morning this feature exists to fix, and a flaky pre-push gate is what teaches
 // people to bypass it.
-vi.setConfig({ testTimeout: 60000, hookTimeout: 30000 });
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });  // 90s, matching the suite cap (1583)
 
 const ROOT = mkdtempSync(join(tmpdir(), 'jobqueue-'));
 // A daily cron twelve hours from now (local time, as job-queue.py reads it). A job with

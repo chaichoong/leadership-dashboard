@@ -210,7 +210,7 @@ describe('generator refuses to write on a bad read', () => {
             expect(r.status, JSON.stringify(broken)).toBe(1);
             expect(r.stderr).toContain('format has changed');
         }
-    }, 30_000);
+    }, 90_000);   // 90s, matching the suite cap (1583)
 
     it('writes the list when this repo has no MCP servers and nothing needs authorising', () => {
         // The state after github and metricool leave (approved 21 Sep 2026):
@@ -225,7 +225,7 @@ describe('generator refuses to write on a bad read', () => {
         expect(existsSync(r.out)).toBe(true);
         expect(r.stdout).toContain('unauthorised: 0');
         expect(readFileSync(r.out, 'utf8')).toContain('"name": "gmail-write"');
-    }, 30_000);
+    }, 90_000);
 
     it('refuses to write when the health check finds nothing', () => {
         // THE BUG THIS CATCHES (28 Aug 2026). MCP servers are stored per project
@@ -249,7 +249,7 @@ describe('generator refuses to write on a bad read', () => {
         expect(r.status, 'an unreadable health check must not produce a file').toBe(1);
         expect(r.stderr).toContain('failed check, not an empty estate');
         expect(existsSync(r.out), 'nothing should have been written').toBe(false);
-    }, 30_000);
+    }, 90_000);
 
     it('pins the working directory when checking health', () => {
         // The cwd is the actual root cause. A future edit that drops it would
@@ -290,7 +290,7 @@ describe('generator refuses to write on a bad read', () => {
         const after = run(env, out).stdout;
         expect(after).toContain('CHANGED');
         expect(after).toContain(dropped);
-    }, 60_000);
+    }, 90_000);
 
     it('never writes to the real data file', () => {
         // The bug this catches: the generator wrote to a fixed path regardless
@@ -300,7 +300,7 @@ describe('generator refuses to write on a bad read', () => {
         runFixture(goodJson, goodAuth);
         run({ ...process.env }, join(mkdtempSync(join(tmpdir(), 'mcp-x-')), 'out.js'));
         expect(read('js/mcp-tools-data.js')).toBe(before);
-    }, 60_000);
+    }, 90_000);
 
 
     it.runIf(hasSources)('reports the same health however the job was launched', () => {
@@ -333,7 +333,7 @@ describe('generator refuses to write on a bad read', () => {
             'a thin launchd-style environment reported different health to an '
             + 'interactive one — the check is measuring itself, not the estate')
             .toEqual(authOf(rich));
-    }, 60_000);
+    }, 90_000);
 
     it('control: a good read really does succeed', () => {
         // Without this, every check above would pass even if the generator were
@@ -341,7 +341,7 @@ describe('generator refuses to write on a bad read', () => {
         const out = join(mkdtempSync(join(tmpdir(), 'mcp-ok-')), 'out.js');
         expect(run({ ...process.env }, out).status).toBe(0);
         expect(existsSync(out)).toBe(true);
-    }, 30_000);
+    }, 90_000);
 });
 
 // ── AUTO-PUBLISH SAFETY ────────────────────────────────────────────────
@@ -436,7 +436,7 @@ describe('the automatic publish cannot damage the checkout', () => {
         ].join('\n');
         const r = spawnSync('python3', ['-c', py], { cwd: ROOT, encoding: 'utf8' });
         expect(r.stdout, r.stderr).toContain('already matches origin/main');
-    }, 60_000);
+    }, 90_000);
 });
 
 // ── Finding 20260923-daily-ops-575 ────────────────────────────────────────

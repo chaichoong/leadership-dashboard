@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const QUEUE = resolve(__dirname, '../scripts/job-queue.py');
-vi.setConfig({ testTimeout: 60000 });
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });  // 90s, matching the suite cap (1583)
 
 const ROOT = mkdtempSync(join(tmpdir(), 'queuesweep-'));
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));

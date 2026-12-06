@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, appendFileSync, readFile
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-vi.setConfig({ testTimeout: 60000, hookTimeout: 30000 });
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });  // 90s, matching the suite cap (1583)
 
 const DIGEST = resolve(__dirname, '../scripts/morning-digest.py');
 const QUEUE = resolve(__dirname, '../scripts/job-queue.py');
