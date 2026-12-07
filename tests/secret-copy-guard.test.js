@@ -15,8 +15,11 @@ const GUARD = resolve(ROOT, 'scripts/secret-copy-guard.py');
 // (findings 20260924-report-597, 20261010-phase-5-822).
 
 const run = (args, opts = {}) => {
+  // `script` lets a test run a copy of the guard that sits in a small stand-in repo
+  // (approved build recS6FhmARPrWXWF0, 6 Dec 2026): see plant() under --delete-unread.
+  const { script = GUARD, ...rest } = opts;
   try {
-    const stdout = execFileSync('python3', [GUARD, ...args], { encoding: 'utf8', ...opts });
+    const stdout = execFileSync('python3', [script, ...args], { encoding: 'utf8', ...rest });
     return { code: 0, stdout };
   } catch (e) {
     return { code: e.status, stdout: (e.stdout || '') + (e.stderr || '') };
@@ -110,7 +113,12 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
   // 20261015-agent-dispatch-902 / 20261020-agent-dispatch-1013 (no unattended run could clear it,
   // because a bare rm is refused by the robots' permission settings). Each assertion below drives
   // --delete-unread against a planted fault; the back-test is at the bottom of this block.
-  describe('--delete-unread', () => {
+  // Approved build recS6FhmARPrWXWF0 (6 Dec 2026): readers_of() greps the repo the script
+  // sits in. Run from the real repo, that walked 2.2 GB of worktrees and took 16 to 23 s per
+  // test, timing out under load (pre-push gate blocked twice, 23 Nov 2026). Each planted home
+  // now holds a stand-in repo with a byte-for-byte COPY of the guard, so the same code greps
+  // one file. The 10 s limit is a tripwire: point a test back at GUARD and it fails loudly.
+  describe('--delete-unread', { timeout: 10_000 }, () => {
     const plant = () => {
       const h = mkdtempSync(join(tmpdir(), 'scg-del-'));
       const c = join(h, '.config', 'od');
@@ -120,12 +128,17 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
       writeFileSync(join(c, 'airtable_pat'), token + '\n');
       const copy = join(l, '.airtable_pat');
       writeFileSync(copy, token + '\n');
-      return { home: h, cfg: c, logs: l, copy, env: { ...process.env, HOME: h } };
+      const repo = join(h, 'repo', 'scripts');
+      mkdirSync(repo, { recursive: true });
+      const guard = join(repo, 'secret-copy-guard.py');
+      copyFileSync(GUARD, guard);
+      return { home: h, cfg: c, logs: l, copy, guard, env: { ...process.env, HOME: h } };
     };
+    const runP = (p, args) => run(args, { env: p.env, script: p.guard });
 
     it('deletes a bare copy nothing reads, goes green, and leaves the stored copy working', () => {
       const p = plant();
-      const r = run(['--delete-unread'], { env: p.env });
+      const r = runP(p, ['--delete-unread']);
       expect(r.stdout).toContain('DELETED the copy');
       expect(r.stdout).toContain('clean');
       expect(r.stdout).not.toContain(token);
@@ -136,7 +149,7 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
 
     it('deletes nothing without the flag, so the default stays report-only', () => {
       const p = plant();
-      const r = run([], { env: p.env });
+      const r = runP(p, []);
       expect(r.code).toBe(1);
       expect(existsSync(p.copy)).toBe(true);
       expect(r.stdout).not.toContain('DELETED');
@@ -146,7 +159,7 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
       const p = plant();
       const log = join(p.logs, 'run.log');
       writeFileSync(log, `step 1 ok\nPAT=${token}\nstep 2 ok\n`);
-      const r = run(['--delete-unread'], { env: p.env });
+      const r = runP(p, ['--delete-unread']);
       expect(existsSync(log)).toBe(true);
       expect(r.stdout).toContain('destroy a record');
       expect(r.code).toBe(1);          // a copy it cannot clear still reads red
@@ -157,7 +170,7 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
       const tools = join(p.home, 'tools');
       mkdirSync(tools, { recursive: true });
       writeFileSync(join(tools, 'reader.sh'), `PAT=$(cat ${p.copy})\n`);
-      const r = run(['--delete-unread'], { env: p.env });
+      const r = runP(p, ['--delete-unread']);
       expect(existsSync(p.copy)).toBe(true);
       expect(r.stdout).toContain('still refers to it');
       expect(r.code).toBe(1);
@@ -172,7 +185,7 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
       const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8',
         env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
       g('init', '-q'); g('add', '.airtable_pat'); g('commit', '-qm', 'plant');
-      const r = run(['--delete-unread'], { env: p.env });
+      const r = runP(p, ['--delete-unread']);
       expect(existsSync(tracked)).toBe(true);
       expect(r.stdout).toContain('needs a rotation, not a delete');
       expect(r.stdout).toContain('ROTATE the secret held in');
@@ -181,7 +194,7 @@ describe('secret-copy-guard: driven against a planted credential copy', () => {
     it('never deletes the stored secret itself', () => {
       const p = plant();
       execFileSync('rm', [p.copy]);
-      const r = run(['--delete-unread'], { env: p.env });
+      const r = runP(p, ['--delete-unread']);
       expect(r.code).toBe(0);
       expect(existsSync(join(p.cfg, 'airtable_pat'))).toBe(true);
     });

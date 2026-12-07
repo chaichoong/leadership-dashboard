@@ -33,7 +33,13 @@ WHAT IT DOES
      commands and cwd rule as fixer-merge.py's run_gate, but each in its own
      process group, stopped with SIGINT then SIGKILL, so a timeout or an
      interrupt leaves no workers, browsers or Playwright web server behind).
-     Vitest red = refused, never retried. Browser red = the tests that failed
+     Vitest red that names its failing files (5 or fewer, matching its "Test
+     Files N failed" count, no unhandled error) = ONLY those files re-run once
+     in the same tree (6 Dec 2026, throughput fix 2). Green on the re-run is a
+     pass, reported as vitest.flakyRetried, and files one finding per flaky
+     file (findings.py add, routine merge-gate; not on --dry-run). Red again
+     is refused. Since 20 Nov 2026, 23 of 31 red refusals later merged with no
+     change to the PR, every one naming a vitest test. Browser red = the tests that failed
      are re-run ONCE in the same tree (--last-failed). Green on the retry is a
      pass, reported as browser.flakyRetried; red again is refused. Measured 29
      Sep 2026: with 16 test processes on the Mac, 18 of 505 Playwright tests
@@ -251,6 +257,63 @@ def failed_tests(text, cap=10):
     return out[:cap]
 
 
+# 6 Dec 2026 (Kevin, 4 Dec, throughput fix 2): since 20 Nov, 23 of 31 red refusals in
+# merge-gate.log later merged with no change to the PR, and every one named a vitest test.
+# A red vitest run that names its failing files re-runs ONLY those files, once, in the same
+# tree. More than this many failing files is a real break, not load: no re-run.
+VITEST_RETRY_MAX_FILES = 5
+_VITEST_FILE = re.compile(r"(\S+\.(?:test|spec)\.[cm]?[jt]s)\b")
+_VITEST_FILES_FAILED = re.compile(r"Test Files\s+(\d+) failed")
+_VITEST_FILES_PASSED = re.compile(r"Test Files\s+(?:(\d+) failed\s*\|\s*)?(\d+) passed")
+FINDINGS_SCRIPT = os.path.join(HERE, "findings.py")
+
+
+def failed_test_files(text):
+    """The test FILES a red vitest run names, or None when a re-run cannot stand in for it:
+    no file named, the count on its "Test Files  N failed" line does not match the files
+    named (something failed outside a file), an unhandled error, or too many files."""
+    clean = _ANSI.sub("", text or "")
+    if "Unhandled Error" in clean:
+        return None
+    files = []
+    for line in clean.splitlines():
+        m = _VITEST_FAIL.match(line)
+        if m:
+            f = _VITEST_FILE.match(m.group(1))
+            if f and f.group(1) not in files:
+                files.append(f.group(1))
+    count = _VITEST_FILES_FAILED.search(clean)
+    if not files or not count or int(count.group(1)) != len(files) or len(files) > VITEST_RETRY_MAX_FILES:
+        return None
+    return files
+
+
+def vitest_retry_green(code, text, files):
+    """Green only when it exited 0, failed nothing, and passed at least every file it was given."""
+    clean = _ANSI.sub("", text or "")
+    m = _VITEST_FILES_PASSED.search(clean)
+    return code == 0 and bool(m) and not m.group(1) and int(m.group(2)) >= len(files)
+
+
+def file_flake_findings(files, pr):
+    """One finding per flaky test file, so the fixer repairs the test. Never changes the gate."""
+    filed = []
+    for f in files:
+        try:
+            r = subprocess.run([sys.executable, FINDINGS_SCRIPT, "add", "--routine", "merge-gate",
+                                "--title", "Flaky unit test: %s" % f, "--where", f, "--severity", "medium",
+                                "--touches-code",
+                                "--detail", "merge-pr.py: this file failed in the merge gate for PR #%s and passed "
+                                            "when re-run alone in the same tree. A load or timing flake." % pr,
+                                "--fix", "Make the test steady under load (no wall-clock races, no shared "
+                                         "state, generous timeouts) so the merge gate never needs its re-run."],
+                               capture_output=True, text=True, timeout=60, cwd=REPO)
+            filed.append({"file": f, "ok": r.returncode == 0, "out": tail(r.stdout or r.stderr, 160)})
+        except Exception as exc:     # a finding that cannot be filed never changes the result
+            filed.append({"file": f, "ok": False, "out": str(exc)[:160]})
+    return filed
+
+
 def tail(text, n=400):
     return (text or "").strip()[-n:]
 
@@ -433,6 +496,23 @@ def run_suites(tree):
             out["vitest"]["failed"] = failed_tests((so or "") + "\n" + (se or ""))
         if to:
             out["vitest"]["timedOut"] = True
+    if not out["vitest"]["ok"] and not out["vitest"].get("timedOut"):
+        files = failed_test_files((so or "") + "\n" + (se or ""))
+        if files:
+            progress("vitest red in %d file(s); re-running only those, once: %s" % (len(files), ", ".join(files)))
+            code, so, se, to = run_group(["npx", "vitest", "run", "--allowOnly=false"] + files, tree,
+                                         RETRY_TIMEOUT, first=signal.SIGINT, grace=PLAYWRIGHT_GRACE)
+            text = (so or "") + "\n" + (se or "")
+            out["vitest"]["retry"] = {"files": files, "exit": code, "tail": tail(text, 300)}
+            if to:
+                out["vitest"]["retry"]["why"] = "the re-run ran past %d minutes" % (RETRY_TIMEOUT // 60)
+            elif vitest_retry_green(code, text, files):
+                out["vitest"]["ok"] = True
+                out["vitest"]["okAfterRetry"] = True
+                out["vitest"]["flakyRetried"] = files
+            else:
+                out["vitest"]["retry"]["why"] = "red again on the re-run"
+                out["vitest"]["okAfterRetry"] = False
     if not out["vitest"]["ok"]:
         return False, out, None
     # Pinned, so this run's .last-run.json is known to be test-results/run-<port>/
@@ -1428,6 +1508,12 @@ def gate(pr, dry_run, expect_head="", card_id="", card_approved_at=""):
                 gate_ok = True
                 progress("green on the retry: %d flaky test(s)" % len(info["flakyRetried"]))
 
+        vflaky = (res["vitest"] or {}).get("flakyRetried")
+        if vflaky:
+            progress("vitest green on the re-run: %d flaky test file(s)" % len(vflaky))
+            if not dry_run:
+                res["vitest"]["flakeFindings"] = file_flake_findings(vflaky, pr)
+
         walk = live = regate = main_ids = None
         if gate_ok:
             progress("tests green; working out which pages the PR touches")
@@ -1584,7 +1670,8 @@ def main(argv=None):
     else:
         status = "MERGED" if res.get("merged") else "REFUSED"
     log_line(a.pr, res.get("head"), status, res.get("why"),
-             (res.get("browser") or {}).get("flakyRetried"))
+             ((res.get("vitest") or {}).get("flakyRetried") or [])
+             + ((res.get("browser") or {}).get("flakyRetried") or []))
     return code
 
 

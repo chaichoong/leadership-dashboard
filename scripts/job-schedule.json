@@ -446,6 +446,19 @@
   "retryWhenDeferred": false,
   "note": "ONE approved build a morning, up to 60 minutes (Kevin, 20 Nov 2026, 'Own slot'). Its own scheduled Claude task since 2 Dec 2026: as daily-ops phase 6 it sat at the tail of a long run and never started on 5 of 12 mornings (overrun, stop, late-run Bash refusal). 10:50, after the report, after the 09:00 inbox run (50 to 70 minutes) and the 09:20 board pass that queues behind it, so it is never a fourth Claude session. Unqueued on purpose: holding the lock for an hour would skip two handback-poll runs (maxLate 20) and the 11:15 publisher. A late wake past 12:50 skips the day; the build waits for tomorrow, nothing is lost."
  },
+ "build-slot-afternoon": {
+  "cron": "30 15 * * *",
+  "maxLateMinutes": 120,
+  "mode": "cooperative",
+  "queued": false,
+  "completedWhen": "end-mark",
+  "completedWhenNote": "Graded on its own end mark (job-queue.py mark build-slot-afternoon --end), like build-slot.",
+  "needs": [
+   "network"
+  ],
+  "retryWhenDeferred": false,
+  "note": "The second daily build slot (Kevin, 4 Dec 2026, throughput fix 3: two approved builds a day, live once the merge gate re-ran failed unit tests, PR #1088). Scheduled task build-slot-afternoon at 15:30 runs the build-slot SKILL as this job: its own rantoday, due, ready and marks, and build-lane.py next --apply --slot build-slot-afternoon, so it takes at most one build and never while the morning's build is in progress. A late wake past 17:30 skips the day."
+ },
  "daily-ops-guard": {
   "cron": "30 9 * * *",
   "maxLateMinutes": 600,
