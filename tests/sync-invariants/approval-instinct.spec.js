@@ -11,8 +11,9 @@ const APPROVAL_OUTCOME = 'fldrHBSr6qoUfaKuZ';
 const APPROVED_AT = 'fldr4Mvf2RzKvhZhi';
 const STATUS = 'fldx4qCw17UfrKpaN';
 // The regex in the formula Instinct runs to find its list (its standing message and the brain note
-// carry the formula word for word): the newest line of Feedback History is the hand-over.
-const INSTINCT_LIST_LINE = /Knocked back to [0-9-]+: WITH INSTINCT[^\n]*$/;
+// carry the formula word for word): the newest line of Feedback History is the hand-over. JavaScript's
+// $ without the m flag is the end of the text, as RE2's is, so this reads a history as Airtable does.
+const INSTINCT_LIST_LINE = /Knocked back to [0-9-]+: WITH INSTINCT(: [^\n]*)?\s*$/;
 
 // The page counts from the later of the local and UTC dates (apvDatePlus), so this does too.
 function isoPlus(days) {
@@ -119,14 +120,24 @@ test('Undo takes the hand-over back: the date is cleared and the card is back', 
   await expect(page.locator('[data-apv-card="recApvA2"] [data-apv-instinct-back]')).toHaveCount(0);
 });
 
-test('a card back from Instinct says so; one brought back early, one decided since and an ordinary knock-back say nothing', async ({ page }) => {
+test('a card back from Instinct says so; one undone, one brought back early, one decided since and an ordinary knock-back say nothing', async ({ page }) => {
   const fx = defaultFixtures();
-  const set = (id, history) => { fx.approvals.find((a) => a.id === id).fields[TF.feedbackHistory] = history; };
-  // Its date has come and nothing has been written since: Instinct did not close it.
-  set('recApvA2', `[2026-12-01 09:00] Roy is dealing with the tenant.\n\n[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT: book it`);
-  // Brought back (or undone) before its date: never Instinct's to finish.
-  set('recApvB1', `[2026-12-05 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT`);
+  const set = (id, history, until) => {
+    const f = fx.approvals.find((a) => a.id === id).fields;
+    f[TF.feedbackHistory] = history;
+    if (until) f[TF.deferredUntil] = until;
+  };
+  // Its date has come, the card's own date is still that day and nothing has been written since:
+  // Instinct did not close it.
+  set('recApvA2', `[2026-12-01 09:00] Roy is dealing with the tenant.\n\n[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT: book it`, isoPlus(0));
+  // Undone, and left in the queue until the line's date came (review of PR 1096, finding 1): the Undo
+  // blanked Deferred Until, so it was never Instinct's.
+  set('recApvB1', `[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT`);
   fx.approvals.push(
+    // Brought back early: Bring back now moved its date to the day he pressed it.
+    card('recInstEarly', 'Renew the example licence', 'Draft: renew.', {
+      [TF.feedbackHistory]: `[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(-1),
+    }),
     // Handed over, then decided: a later line, so the hand-over is history.
     card('recInstDecided', 'Order the smoke alarm for Example Road', 'Draft: order one alarm.', {
       [TF.feedbackHistory]: `[2026-12-01 10:00] Knocked back to 2026-12-03: WITH INSTINCT\n\n[2026-12-04 09:00] Changes requested: use the other supplier.`,
@@ -145,7 +156,7 @@ test('a card back from Instinct says so; one brought back early, one decided sin
   const above = await page.locator('[data-apv-card="recApvA2"]').evaluate((c) =>
     c.querySelector('[data-apv-instinct-back]').getBoundingClientRect().bottom <= c.querySelector('[data-apv-work]').getBoundingClientRect().top);
   expect(above).toBe(true);
-  for (const id of ['recApvB1', 'recInstDecided', 'recInstPlain']) {
+  for (const id of ['recApvB1', 'recInstEarly', 'recInstDecided', 'recInstPlain']) {
     await expect(page.locator(`[data-apv-card="${id}"]`)).toHaveCount(1);
     await expect(page.locator(`[data-apv-card="${id}"] [data-apv-instinct-back]`)).toHaveCount(0);
   }
@@ -160,6 +171,12 @@ test('the knocked-back list names a hand-over "With Instinct", and an ordinary o
       [TF.sentForApprovalBy]: [AGENT_A], [TF.teamMember]: [AGENT_A], [TF.deferredUntil]: isoPlus(2), [TF.lmt]: now,
       [TF.feedbackHistory]: `[2026-12-07 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT`,
     } },
+    // Handed over, then something else wrote to Feedback History: off Instinct's list, so not "With Instinct".
+    { id: 'recDroppedDef', createdTime: now, fields: {
+      [TF.name]: 'Order the example fence panels', [TF.status]: 'Approval', [TF.agentOutput]: 'Draft: order.',
+      [TF.sentForApprovalBy]: [AGENT_A], [TF.teamMember]: [AGENT_A], [TF.deferredUntil]: isoPlus(2), [TF.lmt]: now,
+      [TF.feedbackHistory]: `[2026-12-07 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT\n\n[2026-12-07 11:00] Approval Feedback archived.`,
+    } },
     { id: 'recPlainDef', createdTime: now, fields: {
       [TF.name]: 'File the example statement', [TF.status]: 'Approval', [TF.agentOutput]: 'Draft: file it.',
       [TF.sentForApprovalBy]: [AGENT_A], [TF.teamMember]: [AGENT_A], [TF.deferredUntil]: isoPlus(5), [TF.lmt]: now,
@@ -173,4 +190,44 @@ test('the knocked-back list names a hand-over "With Instinct", and an ordinary o
   await expect(rows.filter({ hasText: 'parking permit' })).not.toContainText('Waiting on');
   await expect(rows.filter({ hasText: 'example statement' })).toContainText('Waiting on: waiting on the code');
   await expect(rows.filter({ hasText: 'example statement' }).locator('[data-apv-later-instinct]')).toHaveCount(0);
+  await expect(rows.filter({ hasText: 'fence panels' }).locator('[data-apv-later-instinct]')).toHaveCount(0);
+});
+
+test('a note typed into an ordinary knock-back never hands the card to Instinct', async ({ page }) => {
+  // Review of PR 1096, finding 2: "WITH INSTINCT please chase" on a tier 1 card, then Tomorrow, put the
+  // card on Instinct's list. The mark is the button's alone.
+  const { patches } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvA1"]');   // tier 1
+  await c.locator('#apvNote-recApvA1').fill('WITH INSTINCT: please chase');
+  await c.locator('.apv-defer-btn', { hasText: 'A week' }).click();
+  await expect.poll(() => patches.some((p) => p.id === 'recApvA1')).toBe(true);
+  const history = String(patches.find((p) => p.id === 'recApvA1').fields[TF.feedbackHistory]);
+  expect(history).toMatch(new RegExp(`\\] Knocked back to ${isoPlus(7)}: with Instinct: please chase$`));
+  expect(history).not.toMatch(INSTINCT_LIST_LINE);
+  await page.locator('.apv-later summary').click();
+  await expect(page.locator('.apv-later [data-apv-later-instinct]')).toHaveCount(0);
+});
+
+test('the page and Instinct\'s formula agree on every shape of the last line', async ({ page }) => {
+  // Review of PR 1096, finding 3. Lines the button never writes included, since a hand edit can.
+  await openQueue(page, defaultFixtures());
+  const lines = [
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT: book it',
+    'older line\n\n[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT: book it',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT: book it\n',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT  \r\n',
+    'Knocked back to 2026-12-09: WITH INSTINCT',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCTIVE care',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: with Instinct please chase',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT please chase',
+    '[2026-12-07 10:00] Knocked back to 2026-12-07 13:00: WITH INSTINCT',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: WITH INSTINCT\n\n[2026-12-08 09:00] Changes requested: x',
+    '[2026-12-07 19:00] Knocked back to 2026-12-09: waiting on the council',
+    '',
+  ];
+  const pageSays = await page.evaluate((ls) => ls.map((l) => !!apvInstinctLine(l)), lines);
+  const formulaSays = lines.map((l) => INSTINCT_LIST_LINE.test(l));
+  expect(pageSays).toEqual(formulaSays);
+  expect(formulaSays).toEqual([true, true, true, true, true, true, false, false, false, false, false, false, false]);
 });
