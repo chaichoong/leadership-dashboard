@@ -266,7 +266,7 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     walk(join(dir, '.git'));
     expect(locks).toEqual([]);
     expect(behind(dir)).toBe('0');            // nothing fetched, nothing moved: the run uses the code on disk
-  }, 30000);
+  }, 90_000);
 
   it('every result is one job-status line, and the estate row goes red after 6 hours behind', () => {
     const eight = new Date(Date.now() - 8 * 3600 * 1000).toISOString();

@@ -172,5 +172,5 @@ print("REMAINING:" + str(out.count("masterplan-sync-")))
     rmSync(stale, { recursive: true, force: true });
     await sh('worktree', 'remove', '--force', keeper).catch(() => {});
     rmSync(keeper, { recursive: true, force: true });
-  }, 60000);
+  }, 90_000);
 });

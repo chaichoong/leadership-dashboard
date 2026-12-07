@@ -78,27 +78,27 @@ describe.skipIf(!OWN_GIT)('the real-repo git config tripwire', () => {
       expect(r.status, r.out.slice(-1500)).not.toBe(0);
       expect(r.out).toMatch(/REAL REPO CONFIG TRIPWIRE/);
       expect(r.out).toContain(`${key}: ${r.before[key] ? r.before[key].join(', ') : '(not set)'} -> ${after}`);
-    }, 60000);
+    }, 90_000);
   }
 
   it('a run that adds only a branch section passes (ordinary config traffic never trips it)', () => {
     const r = innerRun('branch');
     expect(r.status, r.out.slice(-1500)).toBe(0);
     expect(r.out).toMatch(/1 passed/);   // control: the probe really ran
-  }, 60000);
+  }, 90_000);
 
   it('a copy with no git repository (a git archive export) runs its tests, with a one-line note', () => {
     const r = innerRun('none', { git: false });
     expect(r.status, r.out.slice(-1500)).toBe(0);
     expect(r.out).toMatch(/real-repo config tripwire: skipped, .* is not a git checkout/);
     expect(r.out).toMatch(/1 passed/);   // control: the tests still ran
-  }, 60000);
+  }, 90_000);
 
   it('a run that touches nothing passes', () => {
     const r = innerRun('none');
     expect(r.status, r.out.slice(-1500)).toBe(0);
     expect(r.out).toMatch(/1 passed/);
-  }, 60000);
+  }, 90_000);
 
   it('the diff names each moved setting and ignores the rest', () => {
     expect(diffWatched({ 'core.bare': ['false'] }, { 'core.bare': ['true'], 'core.hookspath': ['/dev/null'] }))

@@ -265,7 +265,7 @@ print(json.dumps(out))
       execFileSync('python3', ['-c', script, JSON.stringify(all)], { cwd: ROOT, encoding: 'utf8' })
     );
     expect(offenders, 'personal data the scrubber masks is in the public repo').toEqual([]);
-  }, 30000); // ~3 s alone; generous so a busy machine cannot time it out
+  }, 90_000); // ~3 s alone; generous so a busy machine cannot time it out
 
   it('contains no name from the local roster (skipped where no roster exists)', () => {
     // This is the check that would have caught finding 286. It can only run

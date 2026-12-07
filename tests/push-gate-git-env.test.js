@@ -92,5 +92,5 @@ describe('the push gate keeps git\'s own variables away from the tests', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60000);
+  }, 90_000);
 });

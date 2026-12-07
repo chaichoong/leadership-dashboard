@@ -130,7 +130,7 @@ describe('agent-browser upload step (real Playwright)', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 
   // The live failure on 28 Aug 2026: Adobe fired no chooser in 30s, and the
   // step timed out even though a perfectly good input was sitting in the DOM.
@@ -153,7 +153,7 @@ describe('agent-browser upload step (real Playwright)', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 
   it('refuses clearly when the selector matches nothing useful', async () => {
     expect(chromium).toBeTruthy();
@@ -168,7 +168,7 @@ describe('agent-browser upload step (real Playwright)', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 
   it('still cannot submit in prepare mode', async () => {
     expect(chromium).toBeTruthy();
@@ -185,7 +185,7 @@ describe('agent-browser upload step (real Playwright)', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 // Adobe's recipient box turns typed text into a recipient CHIP only on Enter.
@@ -220,7 +220,7 @@ describe('press step', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 
   it('will not press keys into a password field', async () => {
     expect(chromium).toBeTruthy();
@@ -234,7 +234,7 @@ describe('press step', () => {
     } finally {
       await ctx.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 describe('Adobe hosts on the allowlist', () => {

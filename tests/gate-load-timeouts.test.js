@@ -65,21 +65,25 @@ describe('the suite-wide cap holds under the merge gate\'s load', () => {
     expect(tooTight).toEqual([]);
   });
 
-  // Per-test pins, in the files the gate actually kept failing plus the one the reviewer named.
-  it('the files the gate kept failing hold no per-test cap below the suite cap', () => {
-    const files = [
-      'tests/content-engine-spotify-waits.test.js',
-      'tests/content-engine-crossed-records.test.js',
-      'tests/padel-paid.test.js',
-      'tests/mcp-inventory.test.js',
-    ];
+  // Per-test pins, in EVERY test file (the reviewer's round-2 send-back, 6 Dec 2026: "many
+  // per-test caps of 20-60s remain, because the guard only scans four named files"). It named
+  // 13 places; the scan found 86 pins below 90 s in 27 files, all raised to 90 s in the same PR.
+  // A per-test pin is the third argument of it()/test(), written either as the closing
+  // `}, 60000);` on its own line or as an options object `it('...', { timeout: 30000 }, ...)`.
+  // A pin of 1 s or less is a deliberate fast-fail, not a cap, and is left alone.
+  it('no test in any file pins its own cap below the suite cap', () => {
+    const dir = join(root, 'tests');
     const tooTight = [];
-    for (const f of files) {
-      const src = read(f);
-      for (const m of src.matchAll(/\}\s*,\s*([\d_]+)\s*\)\s*;/g)) {
-        const ms = Number(m[1].replace(/_/g, ''));
-        if (ms >= 1000 && ms < 90_000) tooTight.push(`${f}: }, ${ms})`);
-      }
+    const ms = (raw) => Number(raw.replace(/_/g, ''));
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.test.js') || name === 'gate-load-timeouts.test.js') continue;
+      const lines = readFileSync(join(dir, name), 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        const close = line.match(/^\s*\}\)?\s*,\s*([\d_]{4,})\s*\)\s*;?\s*(\/\/.*)?$/);
+        if (close && ms(close[1]) > 1000 && ms(close[1]) < 90_000) tooTight.push(`${name}:${i + 1}: ${ms(close[1])}`);
+        const opts = line.match(/\b(?:it|test)(?:\.\w+)?\([^)]*\{\s*timeout:\s*([\d_]+)/);
+        if (opts && ms(opts[1]) > 1000 && ms(opts[1]) < 90_000) tooTight.push(`${name}:${i + 1}: ${ms(opts[1])}`);
+      });
     }
     expect(tooTight).toEqual([]);
   });

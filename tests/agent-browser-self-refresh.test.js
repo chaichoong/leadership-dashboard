@@ -167,7 +167,7 @@ describe('the window itself (plainRefresh)', () => {
     expect(running(dir)).toBe(false);
     expect(b.signinHoldActive(dir)).toBe(false);
     expect(existsSync(dir + '.signin-hold')).toBe(false);
-  }, 30000);
+  }, 90_000);
 
   it('a window that will not quit is killed: a window left open would block every robot step', async () => {
     const dir = profile();
@@ -175,7 +175,7 @@ describe('the window itself (plainRefresh)', () => {
     expect(r).toEqual({ ok: true, forced: true });
     expect(running(dir)).toBe(false);
     expect(b.signinHoldActive(dir)).toBe(false);
-  }, 30000);
+  }, 90_000);
 
   it('a robot that launches on the profile while the window is open is never killed', async () => {
     const dir = profile();
@@ -187,7 +187,7 @@ describe('the window itself (plainRefresh)', () => {
       expect(r).toEqual({ ok: true });
       expect(alive(robot.pid)).toBe(true);
     } finally { robot && robot.kill('SIGKILL'); }
-  }, 30000);
+  }, 90_000);
 
   it('a robot that launched a moment before the hold is waited for, never opened over and never killed', async () => {
     const dir = profile();
@@ -201,7 +201,7 @@ describe('the window itself (plainRefresh)', () => {
       expect(alive(robot.pid)).toBe(true);
       expect(b.signinHoldActive(dir)).toBe(false);
     } finally { robot.kill('SIGKILL'); }
-  }, 30000);
+  }, 90_000);
 
   it("never opens over Kevin's own sign-in, and leaves his hold alone", async () => {
     const dir = profile();
@@ -214,7 +214,7 @@ describe('the window itself (plainRefresh)', () => {
       expect(opened).toBe(0);
       expect(b.signinHoldActive(dir)).toBe(true);
     } finally { his.kill('SIGKILL'); }
-  }, 30000);
+  }, 90_000);
 
   it('a sign-in Kevin starts while it waits for the profile wins: nothing opens, his hold stays', async () => {
     const dir = profile();
@@ -231,14 +231,14 @@ describe('the window itself (plainRefresh)', () => {
       expect(opened).toBe(0);
       expect(b.signinHoldActive(dir)).toBe(true);
     } finally { robot.kill('SIGKILL'); his && his.kill('SIGKILL'); }
-  }, 30000);
+  }, 90_000);
 
   it('a window that never appears is reported, and the hold is let go', async () => {
     const dir = profile();
     const never = await b.plainRefresh(dir, 'https://www.amazon.co.uk/', { ...FAST, open: () => {}, openMs: 600 });
     expect(never).toEqual({ ok: false, why: 'the window did not open' });
     expect(b.signinHoldActive(dir)).toBe(false);
-  }, 30000);
+  }, 90_000);
 
   // Chrome is started by `open`, so it is never in the robot's own process tree; the stand-in is put outside it the same way.
   const runnerFor = (dir, opts) => {
@@ -268,7 +268,7 @@ b.plainRefresh(${JSON.stringify(dir)}, 'https://www.amazon.co.uk/', Object.assig
       expect(await until(() => !running(dir), 20000)).toBe(true);  // the watchdog did
       expect(b.signinHoldActive(dir)).toBe(false);                 // a dead holder's hold is no hold
     } finally { proc.kill('SIGKILL'); }
-  }, 40000);
+  }, 90_000);
 
   it('a window that opens after the robot gave up on it is still closed', async () => {
     const dir = profile();
@@ -281,5 +281,5 @@ b.plainRefresh(${JSON.stringify(dir)}, 'https://www.amazon.co.uk/', Object.assig
       expect(await until(() => running(dir), 6000)).toBe(true);     // it opens late
       expect(await until(() => !running(dir), 20000)).toBe(true);   // and is closed all the same
     } finally { proc.kill('SIGKILL'); }
-  }, 40000);
+  }, 90_000);
 });

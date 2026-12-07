@@ -413,7 +413,7 @@ describe('the robot does every step up to Kevin, waits for his part, and hands o
     } finally {
       await browser.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 describe("Kevin's window is his until he closes it", () => {
@@ -428,7 +428,7 @@ describe("Kevin's window is his until he closes it", () => {
     await ctx.close();
     expect(took).toBeGreaterThanOrEqual(500);
     expect(took).toBeLessThan(5000);                 // his close ended it, not the 10 s cap
-  }, 30000);
+  }, 90_000);
 });
 
 describe('the handover command', () => {
@@ -440,7 +440,7 @@ describe('the handover command', () => {
     expect(r.err).toMatch(/is not approved/);
     expect(spawnSync('pgrep', ['-f', `user-data-dir=${x.dir}`]).status).not.toBe(0);
     expect(existsSync(x.dir + '.signin-hold')).toBe(false);
-  }, 30000);
+  }, 90_000);
 
   it('refuses a plan with a submit step without even asking whether it is approved', async () => {
     const x = home('Approved as-is');
@@ -449,7 +449,7 @@ describe('the handover command', () => {
     expect(r.code).not.toBe(0);
     expect(r.err).toMatch(/never submits, pays or uploads/);
     expect(existsSync(join(x.h, 'asked'))).toBe(false);
-  }, 30000);
+  }, 90_000);
 
   it('a stuck step still hands him the window, exits 3 and names the step', async () => {
     const x = home('Approved as-is');
@@ -461,7 +461,7 @@ describe('the handover command', () => {
     expect(last).toMatchObject({ handedOver: false, stuck: { step: 2, do: 'click' } });
     expect(r.out).toMatch(/"phase":"your-turn"/);     // the window was still his
     expect(existsSync(x.dir + '.signin-hold')).toBe(false);
-  }, 60000);
+  }, 90_000);
 
   it('runs an approved plan, hands the window over, logs it and releases the hold when the window ends', async () => {
     const x = home('Approved as-is');
@@ -480,7 +480,7 @@ describe('the handover command', () => {
     expect(ledger).toMatch(/"cmd":"handover","task":"recPYIC5nn7v2bh8e"/);
     expect(existsSync(x.dir + '.signin-hold')).toBe(false);
     expect(readdirSync(join(x.plans, 'shots')).length).toBe(1);
-  }, 60000);
+  }, 90_000);
 
   it("--dry-run proves a plan before the card reaches Kevin: same guard, his steps skipped, no approval read, no hold", async () => {
     const x = home('Changes requested');
@@ -500,5 +500,5 @@ describe('the handover command', () => {
     expect(existsSync(shot)).toBe(true);
     expect(existsSync(join(x.h, 'asked'))).toBe(false);
     expect(existsSync(x.dir + '.signin-hold')).toBe(false);
-  }, 60000);
+  }, 90_000);
 });

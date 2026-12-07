@@ -784,7 +784,7 @@ describe('a label target never lets through what the input target refused', () =
     await expect(b.clickMappedNo(pg, maps()[0].questions[0])).rejects.toMatchObject({ clicked: true, message: expect.stringMatching(/no longer one enabled radio/) });
     expect(await pg.evaluate(() => document.getElementById('insuranceRefusedno').checked)).toBe(false);
     await pg.close();
-  }, 30000);
+  }, 90_000);
 });
 
 // ── Forms round 2, part D (15 Nov 2026): RightSure inserts two questions once an occupation type is chosen ─

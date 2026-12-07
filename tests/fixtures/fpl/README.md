@@ -14,6 +14,8 @@ Every file is trimmed to the fields the script reads.
 | `fail-no-pick-history/` | `picks-11.json` holds the string `"No pick history"`, which is what the draft site returns for a gameweek not yet played. The dangerous one: read as an empty squad it would mean "you own nobody", and every free agent would beat nobody. |
 | `fail-team-id-mismatch/` | `edge/` with the draft site's GW11 fixture shifted one club along (AAA v BBB becomes BBB v CCC). The team-id control must stop the run, because a silent id shift moves every difficulty figure to the wrong club. Added 4 Dec 2026 after the build review of 30 Nov. |
 | `fail-no-draft-fixtures/` | `edge/` with the draft site's fixture list empty. With nothing to compare the control cannot run, and a control that cannot run is NOT CHECKED, never a pass. |
+| `waivers-moved/` | `gw11-expected/` after waivers: in `element-status.json` Kevin owns N.Jackson and no longer owns McBurnie, while `picks-11.json` still lists the pre-waiver squad. The card must work from the squad he owns now and never recommend a waiver he already made. Added 7 Dec 2026 after the build review of 6 Dec. |
+| `fail-owns-nobody/` | `edge/` with Kevin's 15 rows given to another entry, so the ownership read finds nobody. A squad that cannot be read whole is NOT CHECKED, never an empty squad. |
 
 ## What `gw11-expected` proves, and what it found
 

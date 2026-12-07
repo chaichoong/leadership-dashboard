@@ -365,21 +365,21 @@ describe('the handover dry run reads the stored facts first', () => {
     expect(r.code).toBe(1);
     expect(r.err).toMatch(/this plan carries on but does not say whose form it is/);
     expect(r.err).toMatch(/node scripts\/form-facts\.js lines --owner/);
-  }, 60000);
+  }, 90_000);
 
   it('a plan line that contradicts a stored fact is refused, naming both and where the stored one came from', async () => {
     const x = home('Changes requested', storeOf());
     const r = await dry(x, TASK1, PLAN({ carryOn: { facts: ['Number of storeys: 3'] }, ...FOR }));
     expect(r.code).toBe(1);
     expect(r.err).toMatch(/the plan says 'Number of storeys: 3' but the facts file holds 'Number of storeys: 2' \(survey test, 2026-02-01\)/);
-  }, 60000);
+  }, 90_000);
 
   it('a house the facts file does not hold is refused, with the command that adds it', async () => {
     const x = home('Changes requested', storeOf());
     const r = await dry(x, TASK1, PLAN({ carryOn: {}, factsFor: { properties: ['99 Missing Street'] } }));
     expect(r.code).toBe(1);
     expect(r.err).toMatch(/99 Missing Street is not in the facts file: add it with `node scripts\/form-facts\.js add-property/);
-  }, 60000);
+  }, 90_000);
 });
 
 describe("Kevin's window opens on what he approved", () => {
@@ -615,7 +615,7 @@ describe('I: two writers never lose each other\'s write', () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(9000);
     expect(ff.loadStore(f).properties[HOUSE].facts.bathrooms).toBeUndefined();
     rmSync(f + '.lock', { recursive: true });
-  }, 30000);
+  }, 90_000);
 });
 
 // Second review (15 Nov 2026): the value-side rule and the house tag must only ever ADD a check.

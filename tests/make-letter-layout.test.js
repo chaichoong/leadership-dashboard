@@ -192,7 +192,7 @@ describe('make-letter.js refuses what cannot fit, and writes nothing', () => {
     expect(r.status, r.stderr + r.stdout).toBe(1);
     expect(r.stderr).toMatch(/line 4 \("ZZ1 1ZZ"\) ends at [\d.]+mm from the top, [\d.]+mm below the 84mm limit/);
     expect(existsSync(out)).toBe(false);
-  }, 60000);
+  }, 90_000);
 });
 
 // ─── Follow-ups from the attack on PR 1077 ─────────────────────────────────
@@ -212,7 +212,7 @@ describe('make-letter.js address text', () => {
     expect(r.stderr).toMatch(/dropped 2 blank address line\(s\)/);
     expect(JSON.parse(r.stdout).to).toEqual(['Accounts Team', 'Example Lending Limited', 'Sampletown', 'ZZ1 1ZZ']);
     rmSync(out, { force: true });
-  }, 60000);
+  }, 90_000);
 
   it('counts only real lines: two lines padded with blanks are still refused', () => {
     const r = spawnSync('node', ['-e', `
@@ -233,7 +233,7 @@ describe('make-letter.js address text', () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/address line 2 \(".*"\) holds "山" \(U\+5C71\)/);
     expect(existsSync(out)).toBe(false);
-  }, 60000);
+  }, 90_000);
 
   it('control: accented Latin (é, ë) builds and passes the pre-flight with the same address', () => {
     const out = join(tmpdir(), `letter-accents-${process.pid}.pdf`);
@@ -246,5 +246,5 @@ describe('make-letter.js address text', () => {
     expect(pf.status, pf.stdout + pf.stderr).toBe(0);
     expect(JSON.parse(pf.stdout).address_lines).toEqual(to);
     rmSync(out, { force: true });
-  }, 60000);
+  }, 90_000);
 });

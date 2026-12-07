@@ -290,7 +290,7 @@ describe('prod-walk.js blocks every write', () => {
       app.close();
       api.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 // 29 Sep 2026, caught in review: the merge gate compares the live walk with the
@@ -418,7 +418,7 @@ describe('prod-walk.js reads the same error the same on any origin', () => {
       a.close();
       b.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 // 29 Sep 2026: the merge gate refused PR #624 because Inbound Comms, a page it
@@ -470,7 +470,7 @@ describe('prod-walk.js does not charge an origin-locked Google 403 on a local co
       await browser.close();
       server.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 // 29 Sep 2026, the same day: with the 403 excused, the merge gate still refused
@@ -521,11 +521,11 @@ describe('prod-walk.js excuses the uncaught Google rejection only after a local 
     const rec = await run(true);
     expect(rec.consoleErrors).toEqual([]);
     expect(rec.outsideNoise).toBeGreaterThanOrEqual(2);                    // the 403 and the rejection
-  }, 60000);
+  }, 90_000);
   it('with no Google 403: the same rejection is still the app\'s error (real Playwright)', async () => {
     const rec = await run(false);
     expect(rec.consoleErrors).toEqual(['pageerror: Object']);
-  }, 60000);
+  }, 90_000);
   it('on the live origin a held rejection is always recorded, 403 or not', () => {
     const rec = { consoleErrors: [], consoleErrorCount: 0, outsideNoise: 0, googleLocked403: true, pendingObjectRejections: 1 };
     walk.settleLockedRejections(rec, 'https://app.operationsdirector.co.uk');
@@ -696,7 +696,7 @@ describe('prod-walk.js lets out exactly one write: the Property Manager sign-in'
       await browser.close();
       app.close();
     }
-  }, 60000);
+  }, 90_000);
 });
 
 describe('the weekly sweep skill gives the robot routes that work', () => {

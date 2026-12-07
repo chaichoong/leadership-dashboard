@@ -74,7 +74,7 @@ describe('signature-watch', () => {
       .toMatch(/NOT "nothing signed yet"/);
     // The browser opened in the test's own folder, not ~/.config/od/agent-browser/default.
     expect(existsSync(join(dir, 'profiles', 'default', 'Default'))).toBe(true);
-  }, 60000);
+  }, 90_000);
 
   // Adobe is the record; the email is a notification. Guard the decision so a
   // future edit does not quietly switch to the easier, wrong source.

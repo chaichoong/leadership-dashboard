@@ -348,19 +348,46 @@ def build_plan(reader, when=None):
     teams = team_map(bootstrap, fixtures_by_gw[gw], draft_fixtures)
 
     elements = {int(e["id"]): e for e in bootstrap["elements"]}
-    # The next gameweek has no pick history yet ("No pick history"), so the squad is read from
-    # the latest finished gameweek, which is the squad the swaps are made against.
+    # The squad is who Kevin owns NOW: the league's element-status rows with owner == his
+    # entry. The card is only raised after waivers are processed, and the picks for the last
+    # played gameweek are the squad from BEFORE those waivers, so a player he already dropped
+    # on waivers would be recommended "out" and a player he signed would be missing (build
+    # review, 6 Dec 2026). The picks are still read: they give each kept player his slot,
+    # and their size is the control that the ownership read found a whole squad.
     squad_gw = int(game["current_event"])
     picks = read_picks(reader, squad_gw)
     status_rows = read_status(reader)
 
-    squad = []
-    for pick in picks:
-        el = elements.get(int(pick["element"]))
+    mine = []
+    for row in status_rows:
+        if row.get("owner") is None or int(row["owner"]) != ENTRY_ID:
+            continue
+        el = elements.get(int(row["element"]))
         if el is None:
-            raise FplReadError("entry picks GW%d: player %s is not in the bootstrap"
-                               % (squad_gw, pick.get("element")))
-        squad.append({"player": el, "slot": int(pick.get("position") or 0)})
+            raise FplReadError("league element-status: owned player %s is not in the bootstrap"
+                               % row.get("element"))
+        mine.append(el)
+    if len(mine) != len(picks):
+        # Zero owned is the dangerous one: an empty squad means every free agent beats nobody.
+        raise FplReadError("league element-status: entry %d owns %d players, but the GW%d squad "
+                           "had %d; a squad that cannot be read whole is not a squad"
+                           % (ENTRY_ID, len(mine), squad_gw, len(picks)))
+
+    slot_of = {int(p["element"]): int(p.get("position") or 0) for p in picks}
+    owned_ids = {int(el["id"]) for el in mine}
+    # A player signed on waivers takes a slot one he replaced left free, in slot order.
+    free_slots = sorted(slot for eid, slot in slot_of.items() if eid not in owned_ids)
+    squad = []
+    for el in sorted(mine, key=lambda e: slot_of.get(int(e["id"]), 99)):
+        if int(el["id"]) in slot_of:
+            slot = slot_of[int(el["id"])]
+        else:
+            slot = free_slots.pop(0) if free_slots else 0
+        squad.append({"player": el, "slot": slot})
+    squad.sort(key=lambda s: s["slot"])
+    signed = sorted(el["web_name"] for el in mine if int(el["id"]) not in slot_of)
+    dropped = sorted(elements[eid]["web_name"] for eid in slot_of
+                     if eid not in owned_ids and eid in elements)
 
     owned = {int(r["element"]) for r in status_rows if r.get("owner") is not None}
     skipped = {"minutes": 0, "fitness_unknown": 0, "cannot_play": 0}
@@ -438,6 +465,8 @@ def build_plan(reader, when=None):
         "waivers_processed": bool(game["waivers_processed"]),
         "teams": teams,
         "squad": squad,
+        "signed_on_waivers": signed,
+        "dropped_on_waivers": dropped,
         "final_squad": remaining,
         "free_agents": free_agents,
         "owned_count": len(owned),
@@ -618,7 +647,9 @@ def selftest(fixture_root=None):
                         ("fail-game-500", _check_fail), ("fail-no-waivers-key", _check_fail),
                         ("fail-no-pick-history", _check_fail),
                         ("fail-team-id-mismatch", _check_fail),
-                        ("fail-no-draft-fixtures", _check_fail)):
+                        ("fail-no-draft-fixtures", _check_fail),
+                        ("waivers-moved", _check_waivers),
+                        ("fail-owns-nobody", _check_fail)):
         where = os.path.join(root, name)
         if not os.path.isdir(where):
             print("MISSING fixture %s" % where)
@@ -658,6 +689,19 @@ def _check_expected(where):
         return "goalkeeper was %s, not Verbruggen" % (plan["goalkeeper"] or {}).get("web_name")
     if any(s["in"]["web_name"] == "McGinn" for s in plan["swaps"]):
         return "McGinn was signed although he is worse over the next five gameweeks (rule 2)"
+    return "ok"
+
+
+def _check_waivers(where):
+    """gw11-expected after waivers: Kevin already dropped McBurnie and signed N.Jackson, and
+    the GW11 picks still show the old squad. The card must work from the squad he owns now."""
+    plan = _fixture_plan(where, datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc))
+    names = {s["player"]["web_name"] for s in plan["squad"]}
+    if "McBurnie" in names or "N.Jackson" not in names:
+        return "the squad is the one from before waivers (%s)" % sorted(names)
+    if any(s["out"]["web_name"] == "McBurnie" or s["in"]["web_name"] == "N.Jackson"
+           for s in plan["swaps"]):
+        return "a waiver already made was recommended again"
     return "ok"
 
 

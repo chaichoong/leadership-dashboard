@@ -70,5 +70,5 @@ describe('Playwright test web server', () => {
         } finally {
             try { process.kill(-server.pid, 'SIGKILL'); } catch { /* already gone */ }
         }
-    }, 30000);
+    }, 90_000);
 });

@@ -43,7 +43,7 @@ describe('the robot keeps a session across its own browser restarts', () => {
       (await ctx.cookies(['https://ewf.companieshouse.gov.uk/', 'https://www.example.org/'])).map(c => `${c.domain} ${c.name}`));
     expect(names).toContain('ewf.companieshouse.gov.uk ch_session');
     expect(names).not.toContain('www.example.org sid');   // not on the allowlist: Chrome's own rule stands
-  }, 60000);
+  }, 90_000);
   // Review, 29 Sep 2026: a refusal mid-step called process.exit, which skipped withPage's finally,
   // and Playwright then killed Chrome before it wrote the cookies. From the command line, a
   // refused step must now unwind through the page: the failure screenshot proves it did (the
@@ -58,5 +58,5 @@ describe('the robot keeps a session across its own browser restarts', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/^BROWSER REFUSED: unknown step "no-such-step" Failure screenshot: /m);
     expect(r.stderr).not.toMatch(/BROWSER ERROR/);
-  }, 60000);
+  }, 90_000);
 });

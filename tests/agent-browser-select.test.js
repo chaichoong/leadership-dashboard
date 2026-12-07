@@ -67,5 +67,5 @@ describe('select step (real Playwright)', () => {
     } finally {
       await browser.close();
     }
-  }, 60000);
+  }, 90_000);
 });

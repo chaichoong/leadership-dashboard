@@ -280,7 +280,7 @@ describe('the Robot sign-in app and its link', () => {
       expect(run(`((count of (sites of (s's splitSiteList("A | a.com | https://a.com/ | default" & linefeed & "SKIPPED: x: bad" & linefeed)))) as text) & "/" & (item 1 of (skipped of (s's splitSiteList("SKIPPED: x: bad"))))`))
         .toBe('1/x: bad');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 30000);   // osacompile + ten osascript runs: ~7 s when the full suite loads the Mac
+  }, 90_000);   // osacompile + ten osascript runs: ~7 s when the full suite loads the Mac
   it('the site list comes from signin-list, a flat hands nothing back, and a site link opens every profile on it', () => {
     expect(src).toMatch(/scripts\/agent-browser\.js signin-list/);
     const signIn = src.slice(src.indexOf('on signInTo'), src.indexOf('end signInTo'));
@@ -369,7 +369,7 @@ describe('the Robot sign-in app and its link', () => {
     expect(chain.trim().split('\n').pop().trim()).toBe('refreshPanel()');
     const refresh = src.slice(src.indexOf('on refreshPanel'), src.indexOf('end refreshPanel'));
     expect(refresh).toMatch(/detach\.py --cwd .* -- \/usr\/bin\/python3 scripts\/estate-status\.py signins > \/dev\/null/);
-  }, 30000);   // osacompile + osascript runs
+  }, 90_000);   // osacompile + osascript runs
   it('resolves node the way the runners do, never a bare "node" under launchd', () => {
     const py = readFileSync(join(ROOT, 'scripts', 'agent-dispatch.py'), 'utf8');
     expect(py).toMatch(/AGENT_NODE_BIN/);
@@ -449,7 +449,7 @@ describe('the Robot sign-in app and its link', () => {
         ['if not onRobotsMac() then', 'notOnRobotsMac()', 'return', 'end if']);
     }
     expect(src).toMatch(/property estateMarker : "\/Users\/kevinbrittain\/knowledge-os\/logs\/queue"/);
-  }, 30000);
+  }, 90_000);
   // 19 Oct 2026: on the Air, "Open the Mac mini's screen" opened vnc://Mac-mini.local. A .local
   // name resolves only through Bonjour on the home network and the router does not know it, so
   // over Teleport the button went nowhere. It now opens the mini's fixed address when its Screen
@@ -484,7 +484,7 @@ describe('the Robot sign-in app and its link', () => {
       listening.close();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30000);
+  }, 90_000);
   it('the build registers the URL scheme in the app bundle', () => {
     expect(build).toMatch(/CFBundleURLSchemes:0 string robotsignin/);
     expect(build).toMatch(/lsregister/);
@@ -524,7 +524,7 @@ describe('the Robot sign-in app and its link', () => {
       // A step killed from outside is an error, never a wait for ever.
       expect(run('try\ns\'s shWait("kill -9 $$", "x")\non error m\nreturn m\nend try')).toMatch(/ended without a result/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 60000);   // osacompile + five osascript runs, one of them a one-second stand-in
+  }, 90_000);   // osacompile + five osascript runs, one of them a one-second stand-in
   // 29 Sep 2026, Kevin after the first run of the fix: "windows jump around", "the progress box
   // stays", and the app lingered 22 s after Cmd+Q (15 of them the closing box). The progress
   // window is hidden once the check ends and never shown for the Chrome step, and the closing box
@@ -551,7 +551,7 @@ describe('the Robot sign-in app and its link', () => {
     expect(done.indexOf('hideProgress()')).toBeGreaterThan(-1);
     expect(done.indexOf('hideProgress()')).toBeLessThan(done.indexOf('display dialog'));
     expect(done).toMatch(/giving up after 5\b/);
-  }, 30000);
+  }, 90_000);
   it('the sign-in window and the hand-back wait the same way, and Stop ends the chain rather than skipping a site', () => {
     const signIn = src.slice(src.indexOf('on signInTo'), src.indexOf('end signInTo'));
     expect(signIn).toMatch(/shWait\(loginCommand\(theLine\)/);
@@ -590,7 +590,7 @@ describe('the Robot sign-in app and its link', () => {
       expect(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0', plist], { encoding: 'utf8' }).trim()).toBe('robotsignin');
       expect(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', plist], { encoding: 'utf8' }).trim()).toBe('com.kevinbrittain.robot-signin');
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 30000);
+  }, 90_000);
   it('the pickup run works only the handed-back task ids (from pending.jsonl, copied, trimmed after a clean run) and is registered on-demand', () => {
     const run = readFileSync(join(ROOT, 'scripts', 'signin-pickup-run.sh'), 'utf8');
     expect(run).toMatch(/PENDING=.*pending\.jsonl/);

@@ -318,7 +318,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
     } finally {
       await browser.close();
     }
-  }, 60000);
+  }, 90_000);
 
   it('a reordered form stops the robot: it never ticks whatever now sits at the answer\'s id', async () => {
     expect(chromium, 'playwright-core is not installed').toBeTruthy();
@@ -347,7 +347,7 @@ describe('the plan, run by the real robot against a copy of the form (real Chrom
     } finally {
       await browser.close();
     }
-  }, 60000);
+  }, 90_000);
 
   it('the window refuses a plan whose arrears answer has expired (London date), and a malformed date', () => {
     const plan = { why: 'send it', validUntil: '2026-10-24', steps: [{ do: 'goto', url: 'https://example.test/' }] };

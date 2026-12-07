@@ -101,12 +101,12 @@ describe.skipIf(!chromium)('the confirm check against real pages', () => {
     const confirmStep = r.done.find((s) => s.do === 'confirm');
     expect(confirmStep).toBeTruthy();
     expect(confirmStep.executed).toBe(true);
-  }, 30000);
+  }, 90_000);
 
   it('THROWS on the 28 Aug pattern: submit pressed, page silent, action not done', async () => {
     await expect(run(silentPage, { selector: '#sent', timeoutMs: 2000 }))
       .rejects.toThrow(/SUBMIT NOT CONFIRMED.*NOT DONE/s);
-  }, 30000);
+  }, 90_000);
 
   it('prepare mode still stops before the submit and never reaches the confirm', async () => {
     const browser = await chromium.launch();
@@ -118,5 +118,5 @@ describe.skipIf(!chromium)('the confirm check against real pages', () => {
       expect(r.stoppedBeforeSubmit).toBe(true);
       expect(r.done.find((s) => s.do === 'confirm')).toBeUndefined();
     } finally { await browser.close(); }
-  }, 30000);
+  }, 90_000);
 });

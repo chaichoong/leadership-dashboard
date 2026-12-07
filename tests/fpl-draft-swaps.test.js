@@ -31,6 +31,8 @@ print('---JSON---')
 print(json.dumps({
   'gameweek': p['gameweek'],
   'squad_gameweek': p['squad_gameweek'],
+  'squad': sorted(x['player']['web_name'] for x in p['squad']),
+  'slots': sorted(x['slot'] for x in p['squad']),
   'swaps': [{'out': s['out']['web_name'], 'in': s['in']['web_name'], 'pos': s['position'],
              'slot': s['slot'], 'out_week': round(s['out_week'], 2), 'in_week': round(s['in_week'], 2),
              'out_five': round(s['out_five'], 2), 'in_five': round(s['in_five'], 2)} for s in p['swaps']],
@@ -139,6 +141,33 @@ print(json.dumps({n: round(m.week_score(els[n], fx), 3) for n in ('Exactly300', 
   });
 });
 
+describe('the squad is the one Kevin owns after waivers (waivers-moved)', () => {
+  // Build review, 6 Dec 2026: the card is only raised after waivers are processed, but the
+  // squad was read from the last played gameweek's picks, which is the squad from BEFORE
+  // those waivers. waivers-moved is gw11-expected after Kevin dropped McBurnie and signed
+  // N.Jackson on waivers; the GW11 picks still list McBurnie.
+  it('builds the squad from current ownership, not the old picks', () => {
+    const p = plan('waivers-moved');
+    expect(p.squad).toContain('N.Jackson');
+    expect(p.squad).not.toContain('McBurnie');
+    expect(p.squad).toHaveLength(15);
+    // The signing takes the slot the dropped player left, so no two players share a slot.
+    expect(new Set(p.slots).size).toBe(15);
+    expect(p.slots.every((n) => n >= 1)).toBe(true);
+  });
+
+  it('never recommends a waiver Kevin already made', () => {
+    const p = plan('waivers-moved');
+    expect(p.swaps.some((x) => x.out === 'McBurnie' || x.in === 'N.Jackson')).toBe(false);
+    expect(p.free_agents).not.toContain('N.Jackson');
+  });
+
+  it('a squad the ownership read cannot find whole is NOT CHECKED, not an empty squad', () => {
+    expect(readError('fail-owns-nobody'))
+      .toMatch(/^NOT CHECKED: league element-status: entry 96186 owns 0 players, but the GW11 squad had 15/);
+  });
+});
+
 describe('a broken read is NOT CHECKED, never an empty population', () => {
   it('a 500 page instead of JSON stops the run', () => {
     expect(readError('fail-game-500')).toMatch(/^NOT CHECKED: draft game: body was not JSON/);
@@ -213,7 +242,7 @@ code = m.main(['card', '--fixtures', sys.argv[1]])
 print('exit %d' % code)
 `;
     for (const scenario of ['fail-game-500', 'fail-no-waivers-key', 'fail-no-pick-history',
-      'fail-team-id-mismatch', 'fail-no-draft-fixtures']) {
+      'fail-team-id-mismatch', 'fail-no-draft-fixtures', 'fail-owns-nobody']) {
       const out = execFileSync('python3', ['-c', py, join(FIXTURES, scenario)],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       expect(out.trim()).toBe('exit 2');

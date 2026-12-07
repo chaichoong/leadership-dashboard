@@ -119,7 +119,7 @@ describe('Kevin\'s sign-in holds the robot profile', () => {
       child.kill('SIGKILL');
       reap(dir);
     }
-  }, 15000);
+  }, 90_000);
 
   it('a step already waiting for the profile does not launch if a sign-in takes the hold meanwhile (the race)', async () => {
     const { h, dir, sites } = home();
@@ -143,7 +143,7 @@ describe('Kevin\'s sign-in holds the robot profile', () => {
       other.kill('SIGKILL');
       reap(dir);
     }
-  }, 20000);
+  }, 90_000);
 
   it('an agent\'s headless Chrome is never taken for Kevin\'s window', async () => {
     const { dir } = home();
@@ -197,7 +197,7 @@ describe('Kevin\'s sign-in holds the robot profile', () => {
     // And no login was written to the robot's log.
     const log = join(h, 'knowledge-os', 'logs', 'agent-browser', 'runs.jsonl');
     expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toMatch(/"cmd":"login"/);
-  }, 30000);
+  }, 90_000);
 
   // Kevin, 8 Oct 2026: a window he walks away from wrote a `login` line when the 15 minutes ran out,
   // and the blocker sweep would read that as his try at signing in. It is marked timedOut now.
@@ -226,7 +226,7 @@ nohup sh -c "sleep \${OD_WINDOW_SECS:-3}; :" "$d" >/dev/null 2>&1 &
     } finally {
       spawn('pkill', ['-f', `--user-data-dir=${dir}`]);
     }
-  }, 40000);
+  }, 90_000);
 
   it('login takes the hold BEFORE the agent\'s step ends, opens the window after it, and releases on close', async () => {
     const { h, dir, sites } = home();
@@ -267,5 +267,5 @@ nohup sh -c 'sleep 3; :' "$d" >/dev/null 2>&1 &
       child.kill('SIGKILL');
       step.kill('SIGKILL');
     }
-  }, 30000);
+  }, 90_000);
 });

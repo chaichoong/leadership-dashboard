@@ -110,7 +110,7 @@ describe('make-letter.js', () => {
     expect(r.status, 'a mispositioned address was accepted').not.toBe(0);
     expect((r.stderr || '') + (r.stdout || '')).toMatch(/not 64mm\/25mm|rendered at/);
     expect(existsSync(out), 'a refused letter left a file behind for something to post').toBe(false);
-  }, 60000);
+  }, 90_000);
 
   it('reports the address position it MEASURED, not the one it assumed', () => {
     const src = SRC;
@@ -139,13 +139,13 @@ describe('make-letter.js', () => {
     expect(JSON.parse(r.stdout).verifiedAddressPositionMm.top).toBe(64);
     expect(existsSync(out)).toBe(true);
     rmSync(out, { force: true });
-  }, 60000);
+  }, 90_000);
 
   it('refuses a spec that is not valid JSON, rather than guessing', () => {
     const r = spawnSync('node', [GEN, '--spec', '-'], { input: 'not json', encoding: 'utf8' });
     expect(r.status).not.toBe(0);
     expect((r.stderr || '') + (r.stdout || '')).toMatch(/not valid JSON/);
-  }, 60000);
+  }, 90_000);
 
   it('adds no new dependency', () => {
     expect(SRC, 'a PDF library crept in; Chromium is already here and headless-proven')

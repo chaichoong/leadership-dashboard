@@ -352,5 +352,5 @@ describe('finding 971: the tripwire test in a copy with no .git', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60000);
+  }, 90_000);
 });

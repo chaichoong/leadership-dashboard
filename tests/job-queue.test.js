@@ -143,7 +143,7 @@ describe('cron day-of-week', () => {
       m.cron_matches('*/15 * * * *', datetime.datetime(2026, 8, 6, 9, 45)),
       m.cron_matches('*/15 * * * *', datetime.datetime(2026, 8, 6, 9, 46))
     ]`)).toEqual([true, false, true, false]);
-  }, 20000);
+  }, 90_000);
 
   it('finds the last scheduled occurrence, skipping non-matching days', () => {
     // Sunday 09:00 looking back at a Mon-Fri 05:00 job lands on Friday.
@@ -304,7 +304,7 @@ describe('staleness cut-off', () => {
     expect(rows[0].reason).toMatch(/gave up/i);
     expect(rows[0].reason).toContain('long-render');    // names what starved it out
     run(['release', 'long-render']);
-  }, 60000);
+  }, 90_000);
 
   it('writes no job-status row for a wrapped run that actually starts', async () => {
     const fakeHome = mkdtempSync(join(ROOT, 'home-'));
@@ -316,7 +316,7 @@ describe('staleness cut-off', () => {
     expect(r.code).toBe(0);
     // run-job.sh owns the row for a run that started. The queue must not double-write.
     expect(statusRows(fakeHome).filter((x) => x.job === 'runs-fine')).toHaveLength(0);
-  }, 60000);
+  }, 90_000);
 
   // ─── A HOLD THAT IS HAPPENING NOW (finding 20261103-phase-5-1173) ──────────
   //
@@ -510,7 +510,7 @@ describe('serialisation under real concurrency', () => {
         'python3', '-c', 'import time; time.sleep(0.5)'])));
     const queued = events().filter((e) => e.state === 'queued');
     expect(queued.length).toBeGreaterThan(0);
-  }, 60000);
+  }, 90_000);
 
   // 7 Oct 2026: the sign-in pickup waited for the lock behind the nightly Content Engine render
   // (median hold 240 minutes) and gave up at 120 minutes five times, so Kevin's night sign-ins ran
@@ -542,7 +542,7 @@ describe('serialisation under real concurrency', () => {
     // ...and the render still holds the lock.
     expect(JSON.parse(readFileSync(join(stateDir, 'lock', 'holder.json'), 'utf8')).job).toBe('long-render');
     run(['release', 'long-render']);
-  }, 60000);
+  }, 90_000);
 
   it('gives up with EX_TEMPFAIL rather than running alongside a holder', async () => {
     // Take the lock cooperatively and leave it held.
@@ -552,7 +552,7 @@ describe('serialisation under real concurrency', () => {
     expect(events().some((e) => e.state === 'queue-timeout' && e.job === 'latecomer')).toBe(true);
     expect(events().some((e) => e.state === 'acquired' && e.job === 'latecomer')).toBe(false);
     run(['release', 'holder']);
-  }, 60000);
+  }, 90_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -758,7 +758,7 @@ describe('findings queue', () => {
     return Promise.all(procs).then(() => {
       expect(fin(['count']).stdout.trim()).toBe('8');
     });
-  }, 30000);
+  }, 90_000);
 
   // A claim is a 12-hour LEASE. Before `reopen` existed, a fixer run that died
   // mid-run kept its findings for ever: `list --status open` cannot see a claimed

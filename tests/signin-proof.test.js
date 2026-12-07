@@ -132,7 +132,7 @@ describe('the whole way through, in a real browser', () => {
     const r = await run(['session', '--site', 'words.test', '--control']);
     expect(r.j, r.err).toMatchObject({ signedIn: true });
     expect(r.j.unproven).toBeUndefined();
-  }, 60000);
+  }, 90_000);
   it('a bot check in the empty browser is no answer, and is not kept', async () => {
     await run(['read', '--url', `http://bot.test:${port}/set`]);
     const r = await run(['session', '--site', 'bot.test', '--control']);
@@ -153,25 +153,25 @@ describe('the whole way through, in a real browser', () => {
     const r = await run(['session', '--site', 'front.test', '--control'], { AGENT_BROWSER_CONTROL: '1' });
     expect(r.j.unproven).toBeUndefined();
     expect(hits.filter(x => x.endsWith('/front'))).toHaveLength(1);
-  }, 60000);
+  }, 90_000);
   it('without --control no second browser is opened', async () => {
     await run(['session', '--site', 'front.test']);
     expect(hits.filter(x => x.endsWith('/front'))).toHaveLength(1);
-  }, 60000);
+  }, 90_000);
   it('an error seen only by the empty browser is not kept as its answer', async () => {
     await run(['read', '--url', `http://front.test:${port}/set`]);
     fail = true;
     const r = await run(['session', '--site', 'front.test', '--control']);
     expect(r.j.unproven).toMatch(/proved nothing.*502/);
     expect(existsSync(join(t.root, 'controls.json'))).toBe(false);
-  }, 60000);
+  }, 90_000);
   it('a 403 challenge that then lets the robot in is not an error page; an error page is', async () => {
     const ok = await run(['session', '--site', 'chal.test']);
     expect(ok.j, ok.err).toMatchObject({ signedIn: true });
     expect(ok.j.unproven).toBeUndefined();
     expect((await run(['session', '--site', 'err.test'])).j.unproven).toMatch(/error page \(502\)/);
     expect((await run(['session', '--site', 'gone.test'])).j.unproven).toBeUndefined();       // a working page that answers 404
-  }, 60000);
+  }, 90_000);
   it('a wipe between two steps is mended before the second one opens, and the ledger says so', async () => {
     await run(['read', '--url', url('/set')]);
     const db = join(t.root, 'default', 'Default', 'Cookies');
