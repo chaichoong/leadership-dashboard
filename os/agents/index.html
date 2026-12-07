@@ -232,9 +232,21 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .apv-note-row .apv-attach-btn{padding:7px 10px;white-space:nowrap}
 .apv-decide .apv-file-list:not(:empty){margin-top:6px}
 .apv-remember{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-xs);color:var(--text-secondary);cursor:pointer;margin-left:4px}
-/* On a phone the three rows would cover half the screen, so they sit at the
-   foot of the card instead of following the scroll. */
-@media (max-width:600px){.apv-decide{position:static}}
+/* On a phone the three rows would cover half the screen, so they do not follow the scroll.
+   ON A PHONE THE OPTIONS COME FIRST (Kevin, 7 Dec 2026): at the foot of a long card they were out
+   of reach ("I don't have that ability to do so on the phone"). So on a phone they sit once, at the
+   top, straight under the task: after "In detail, the agent will" on an ordinary card, after the
+   step on a Your step card. The chips, the email line and the agent's work follow. Nothing is drawn
+   twice: the pin zone opens up (display:contents) and the card orders its own rows. The desktop is
+   unchanged, the rows pinned at the foot of the screen while the card is read. */
+@media (max-width:600px){
+    .apv-decide{position:static}
+    .apv-card{display:flex;flex-direction:column}
+    .apv-pinzone{display:contents}
+    .apv-card > .apv-meta,.apv-card > .apv-email-from,.apv-pinzone > *{order:2}
+    .apv-pinzone > .apv-decide{order:1;margin:4px 0 8px;padding:10px 0 8px;border-bottom:1px solid var(--border-subtle)}
+    .apv-pinzone > .apv-decide > .apv-decide-for{display:none}   /* the task is the line above it */
+}
 .apv-card.apv-saving{opacity:.6;pointer-events:none}
 .apv-state{display:flex;align-items:center;gap:10px;border-radius:var(--radius-md);padding:10px 14px;font-size:var(--fs-sm);font-weight:var(--fw-semibold)}
 .apv-state.saving{background:var(--bg-subtle);color:var(--text-secondary)}
