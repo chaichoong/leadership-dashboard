@@ -1,15 +1,17 @@
-// INSTINCT DOES THIS (Kevin, 7 Dec 2026). Instinct is Kevin's WhatsApp assistant. On an ordinary
-// approval card one button hands the job to it: the card leaves his queue as a two-day knock-back
-// marked WITH INSTINCT, his note as Instinct's instruction. Instinct finds its own list every 30
-// minutes, does the job and closes the task. Not closed when the date comes: the card is back in his
-// queue, saying so. No button on tier 1 (his private matter stays with him), on a sign-in card or on
-// a Your step card. Airtable is mocked; names are invented.
+// INSTINCT DOES THIS (Kevin, 7 Dec 2026; every card since 8 Dec 2026). Instinct is Kevin's WhatsApp
+// assistant. On any approval card one button hands the job to it: the card leaves his queue as a
+// two-day knock-back marked WITH INSTINCT, his note as Instinct's instruction, and Instinct Note
+// cleared. Instinct finds its own list every 30 minutes and does the job. If it cannot, it writes
+// "BLOCKED: <why>" in Instinct Note and moves the date to today, so the card is back at once with its
+// reason. Not closed when the date comes: the card is back, saying so. Airtable is mocked; names are
+// invented.
 const { test, expect } = require('@playwright/test');
 const { TF, AGENT_A, defaultFixtures, mockAgentsPage, loadAgentsPage } = require('./agents-page.helpers');
 
 const APPROVAL_OUTCOME = 'fldrHBSr6qoUfaKuZ';
 const APPROVED_AT = 'fldr4Mvf2RzKvhZhi';
 const STATUS = 'fldx4qCw17UfrKpaN';
+const INSTINCT_NOTE = 'fldgVzejJt2mLrdrh';
 // The regex in the formula Instinct runs to find its list (its standing message and the brain note
 // carry the formula word for word): the newest line of Feedback History is the hand-over. JavaScript's
 // $ without the m flag is the end of the text, as RE2's is, so this reads a history as Airtable does.
@@ -45,7 +47,7 @@ async function openQueue(page, fixtures) {
   return { patches, comments };
 }
 
-test('the button is on an ordinary card, and not on tier 1, a sign-in card or a Your step card', async ({ page }) => {
+test('the button is on every card: ordinary, tier 1, a sign-in card and a Your step card', async ({ page }) => {
   const fx = defaultFixtures();
   fx.approvals.push(
     card('recInstSignIn', 'File the confirmation statement for Example Lettings Ltd',
@@ -58,12 +60,45 @@ test('the button is on an ordinary card, and not on tier 1, a sign-in card or a 
   await expect(page.locator('[data-apv-card="recApvA2"] [data-apv-instinct]')).toHaveCount(1);
   await expect(page.locator('[data-apv-card="recApvA2"] [data-apv-instinct]')).toBeVisible();
   await expect(page.locator('[data-apv-card="recApvA2"] [data-apv-instinct]')).toHaveText('Instinct does this');
-  await expect(page.locator('[data-apv-card="recApvA1"]')).toHaveCount(1);
-  await expect(page.locator('[data-apv-card="recApvA1"] [data-apv-instinct]')).toHaveCount(0);   // tier 1
-  await expect(page.locator('[data-apv-card="recInstSignIn"]')).toHaveCount(1);
-  await expect(page.locator('[data-apv-card="recInstSignIn"] [data-apv-instinct]')).toHaveCount(0);
+  // Tier 1, a sign-in card and a Your step card (Kevin, 8 Dec 2026: "Put it on all cards").
+  await expect(page.locator('[data-apv-card="recApvA1"] .apv-tier1')).toHaveCount(1);
+  await expect(page.locator('[data-apv-card="recApvA1"] [data-apv-instinct]')).toHaveCount(1);
+  await expect(page.locator('[data-apv-card="recInstSignIn"] [data-apv-signin-actions]')).toHaveCount(1);
+  await expect(page.locator('[data-apv-card="recInstSignIn"] [data-apv-instinct]')).toHaveCount(1);
   await expect(page.locator('[data-apv-card="recInstStep"] [data-apv-step-done]')).toHaveCount(1);
-  await expect(page.locator('[data-apv-card="recInstStep"] [data-apv-instinct]')).toHaveCount(0);
+  await expect(page.locator('[data-apv-card="recInstStep"] [data-apv-instinct]')).toHaveCount(1);
+});
+
+test('a tier 1 card and a Your step card hand over the same way', async ({ page }) => {
+  const fx = defaultFixtures();
+  fx.approvals.push(card('recInstStep', 'INSURANCE: Example Lane cover',
+    "YOUR STEP: Cancel the old cover on the insurer's site.\n\n----- The agent's work, as you approved it -----\n\nQuote attached.",
+    { [APPROVAL_OUTCOME]: 'Approved as-is', [INSTINCT_NOTE]: 'BLOCKED: an older hand-over' }));
+  const { patches } = await openQueue(page, fx);
+  await page.locator('#apvNote-recApvA1').fill('Send the drafted letter.');
+  await page.locator('[data-apv-card="recApvA1"] [data-apv-instinct]').click();
+  await page.locator('#apvNote-recInstStep').fill('Cancel it, keep the reference.');
+  await page.locator('[data-apv-card="recInstStep"] [data-apv-instinct]').click();
+  for (const [id, note] of [['recApvA1', 'Send the drafted letter.'], ['recInstStep', 'Cancel it, keep the reference.']]) {
+    await expect.poll(() => patches.some((p) => p.id === id)).toBe(true);
+    const f = patches.find((p) => p.id === id).fields;
+    expect(Object.keys(f).sort()).toEqual([TF.deferredUntil, TF.feedbackHistory, INSTINCT_NOTE].sort());
+    expect(f[TF.deferredUntil]).toBe(isoPlus(2));
+    expect(f[INSTINCT_NOTE]).toBeNull();
+    expect(String(f[TF.feedbackHistory])).toMatch(new RegExp(`\\] Knocked back to ${isoPlus(2)}: WITH INSTINCT: ${note.replace(/\./g, '\\.')}$`));
+    expect(String(f[TF.feedbackHistory])).toMatch(INSTINCT_LIST_LINE);
+    expect(f[APPROVAL_OUTCOME]).toBeUndefined();
+    expect(f[STATUS]).toBeUndefined();
+  }
+});
+
+test('the line Instinct writes when it does a Your step is the proof box\'s own line', async ({ page }) => {
+  // Instinct's standing message tells it to add this line to Approval Feedback, keeping what is there.
+  // The sweep (KEVIN_DONE_RE in scripts/agent-dispatch.py) and this page read it the same way.
+  await openQueue(page, defaultFixtures());
+  const line = 'KEVIN STEP DONE [2026-12-08T10:15:00Z]: Instinct: cancelled online, reference EX-1234.';
+  const said = await page.evaluate((l) => apvStepDoneSaid('Approved as-is.\n' + l), line);
+  expect(said).toEqual({ cant: false, at: '2026-12-08T10:15:00Z', evidence: 'Instinct: cancelled online, reference EX-1234.' });
 });
 
 test('one click hands it to Instinct: a two-day knock-back marked WITH INSTINCT, his note its instruction, nothing decided', async ({ page }) => {
@@ -77,7 +112,9 @@ test('one click hands it to Instinct: a two-day knock-back marked WITH INSTINCT,
   const patch = patches.find((p) => p.id === 'recApvA2');
   // The knock-back's date and its line, and nothing else: no verdict, no status. A verdict would score
   // the agent for work nobody judged, and an approval would have the agent carry it out as well.
-  expect(Object.keys(patch.fields).sort()).toEqual([TF.deferredUntil, TF.feedbackHistory].sort());
+  // Instinct Note is emptied, so what Instinct writes there later is about this hand-over.
+  expect(Object.keys(patch.fields).sort()).toEqual([TF.deferredUntil, TF.feedbackHistory, INSTINCT_NOTE].sort());
+  expect(patch.fields[INSTINCT_NOTE]).toBeNull();
   expect(patch.fields[TF.deferredUntil]).toBe(isoPlus(2));
   expect(patch.fields[APPROVAL_OUTCOME]).toBeUndefined();
   expect(patch.fields[APPROVED_AT]).toBeUndefined();
@@ -138,10 +175,28 @@ test('a card back from Instinct says so; one undone, one brought back early, one
     card('recInstEarly', 'Renew the example licence', 'Draft: renew.', {
       [TF.feedbackHistory]: `[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(-1),
     }),
-    // Handed over, then decided: a later line, so the hand-over is history.
+    // Handed over, then decided: a later line, so the hand-over is history, and so is what Instinct said.
     card('recInstDecided', 'Order the smoke alarm for Example Road', 'Draft: order one alarm.', {
       [TF.feedbackHistory]: `[2026-12-01 10:00] Knocked back to 2026-12-03: WITH INSTINCT\n\n[2026-12-04 09:00] Changes requested: use the other supplier.`,
+      [INSTINCT_NOTE]: 'BLOCKED: the supplier site was down',
     }),
+    // Instinct could not do it: it wrote why and moved the date to today, so the card is back at once.
+    card('recInstBlocked', 'Pay the example council fee', 'Draft: pay the fee.', {
+      [TF.feedbackHistory]: `[2026-12-07 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+      [INSTINCT_NOTE]: 'BLOCKED: it needs a payment, and I never make payments.',
+    }),
+    // Instinct wrote, but left the date alone: back when the date came, with its words.
+    card('recInstSaid', 'Book the example inspection', 'Draft: book it.', {
+      [TF.feedbackHistory]: `[2026-12-05 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+      [INSTINCT_NOTE]: 'Asked the tenant for a time on Tuesday, no answer yet.',
+    }),
+    // A Your step card Instinct could not do: the line is on the step card too.
+    card('recInstStepBack', 'INSURANCE: Example Close cover',
+      "YOUR STEP: Sign in to the insurer and cancel.\n\n----- The agent's work, as you approved it -----\n\nQuote attached.", {
+        [APPROVAL_OUTCOME]: 'Approved as-is', [TF.deferredUntil]: isoPlus(0),
+        [TF.feedbackHistory]: `[2026-12-07 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT: cancel it`,
+        [INSTINCT_NOTE]: 'BLOCKED: the insurer sends a code to your phone.',
+      }),
     // An ordinary knock-back that came back: not Instinct's.
     card('recInstPlain', 'Chase the example council', 'Draft: chase.', {
       [TF.feedbackHistory]: `[2026-12-01 10:00] Knocked back to ${isoPlus(0)}: waiting on the council`,
@@ -150,8 +205,17 @@ test('a card back from Instinct says so; one undone, one brought back early, one
   await openQueue(page, fx);
   const back = page.locator('[data-apv-card="recApvA2"] [data-apv-instinct-back]');
   await expect(back).toHaveCount(1);
+  await expect(back).toHaveAttribute('data-apv-instinct-back', 'date');
   await expect(back).toContainText('Back from Instinct');
   await expect(back).toContainText('Instinct has not closed it');
+  const blocked = page.locator('[data-apv-card="recInstBlocked"] [data-apv-instinct-back]');
+  await expect(blocked).toHaveAttribute('data-apv-instinct-back', 'said');
+  await expect(blocked).toHaveText('Back from Instinct: it could not do this. Instinct says: it needs a payment, and I never make payments.');
+  const said = page.locator('[data-apv-card="recInstSaid"] [data-apv-instinct-back]');
+  await expect(said).toContainText('Instinct says: Asked the tenant for a time on Tuesday, no answer yet.');
+  await expect(said).not.toContainText('could not do this');
+  const step = page.locator('[data-apv-card="recInstStepBack"][data-apv-your-step] [data-apv-instinct-back]');
+  await expect(step).toHaveText('Back from Instinct: it could not do this. Instinct says: the insurer sends a code to your phone.');
   // It sits with the task at the top, above the agent's work.
   const above = await page.locator('[data-apv-card="recApvA2"]').evaluate((c) =>
     c.querySelector('[data-apv-instinct-back]').getBoundingClientRect().bottom <= c.querySelector('[data-apv-work]').getBoundingClientRect().top);
