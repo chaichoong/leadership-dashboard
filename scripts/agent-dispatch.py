@@ -978,6 +978,58 @@ ROY_EXCLUDE_RE = re.compile(
 )
 
 
+# A BUILD OF AN AGENT IS NEVER ROY'S (finding 20261207-agent-dispatch-1615).
+#
+# "Extend Property Administration: finish the compliance book and take in
+# repairs" (rec4GVYmkN2njXcBB) sat on Roy for 65 days from 24 Sep 2026. It
+# matched `\brepair` and no veto looked at what the task was: a build of one of
+# our own agents, whose next step is an agent-gate chain map and a Build card
+# for Kevin. Roy instructs contractors; he cannot build software, so a build
+# task handed to him has no door at all and waits for ever.
+#
+# Read off the roster rather than typed out, so a renamed or new agent cannot
+# fall out of step with it: every ALL_AGENTS display name (without the "AI "
+# prefix and any bracketed method) and every agent FILE id with its hyphens as
+# spaces. The task above names the file id, which is the agent's older name.
+#
+# Narrow on purpose: the name must START with a build verb AND name an agent,
+# so "Repair the smoke alarm" and "Add a smoke alarm at 55 Elmdon" are
+# untouched. A vetoed task is not lost — it falls through to the ordinary lane
+# exactly as a money or legal veto does.
+ROY_BUILD_VERB_RE = re.compile(
+    r"^\s*(?:extend|build|re-?build|wire(?:\s+up)?|create|automate|"
+    r"implement|integrate)\b", re.I)
+
+
+def _agent_lane_words():
+    """Every way an agent of ours is named, lower-cased. Read from the roster."""
+    words = set()
+    for meta in ALL_AGENTS.values():
+        name = re.sub(r"\s*\(.*?\)", "", str(meta.get("name") or ""))
+        name = re.sub(r"^\s*ai\s+", "", name, flags=re.I)
+        name = re.sub(r"\s*[—-]\s*", " ", name).strip()
+        if len(name) > 3:
+            words.add(name.lower())
+        file_id = str(meta.get("agent") or "").replace("-", " ").strip()
+        if len(file_id) > 3:
+            words.add(file_id.lower())
+    return words
+
+
+def roy_build_veto(name):
+    """Why this build is not Roy's, or "". Reads the NAME only."""
+    text = str(name or "")
+    if not ROY_BUILD_VERB_RE.search(text):
+        return ""
+    low = re.sub(r"\s+", " ", text.lower())
+    if re.search(r"\bagents?\b", low):
+        return "a build of one of our own agents, not a job for the head of property"
+    for word in _agent_lane_words():
+        if re.search(r"\b" + re.escape(word) + r"\b", low):
+            return f"a build of the {word} agent, not a job for the head of property"
+    return ""
+
+
 def roy_match(name, description="", notes=""):
     """Why this is Roy's, or "".
 
@@ -992,6 +1044,8 @@ def roy_match(name, description="", notes=""):
     Missing one costs Kevin a decision he is already making. Getting one wrong
     sends his private legal correspondence to a contractor.
     """
+    if roy_build_veto(name):
+        return ""
     return lane_match(ROY_PATTERNS, ROY_EXCLUDE_RE, name, description, notes)
 
 

@@ -131,3 +131,42 @@ describe('the lane is wired so nothing has to remember to use it', () => {
     expect(src).toMatch(/"refused": failed/);
   });
 });
+
+describe('a build of one of our own agents is never Roy’s (finding 20261207-agent-dispatch-1615)', () => {
+  // rec4GVYmkN2njXcBB, created 24 Sep 2026, sat on Roy for 65 days: it matched
+  // `\brepair` and nothing asked what the task WAS. Roy instructs contractors;
+  // he cannot build software, so the task had no door at all. Back-tested
+  // read-only on all 178 tasks ever handed over by `handover-property`: this
+  // one name changes verdict and nothing else does.
+  it('the stuck task leaves the lane', () => {
+    expect(roy('Extend Property Administration: finish the compliance book and take in repairs')).toBeFalsy();
+  });
+
+  it('a build named any way we name an agent leaves it too', () => {
+    ['Build the Customer Service agent a pricing step',
+     'Wire up Inbox Triage to the new label',
+     'Rebuild content-engine thumbnails',
+     'Create a Compliance chase for the certificate book',
+     'Extend Accounts Receivable: second-stage rent chasing',
+    ].forEach((n) => expect(roy(n), n).toBeFalsy());
+  });
+
+  it('REAL building work still reaches Roy — the veto is a build verb AND an agent', () => {
+    // The cost of a wide veto is a repair that never reaches him, which is the
+    // expensive direction. Each of these starts with a build verb and names no
+    // agent of ours.
+    ['Build a new boiler cupboard door at 5 Dalham Place',
+     'Extend the gas safety certificate cover at Duckworth',
+     'Create an inspection visit slot for the HMO licence',
+     'Repair front room window that won’t open',
+    ].forEach((n) => expect(roy(n), n).toBeTruthy());
+  });
+
+  it('the agent words are read off the roster, never typed out', () => {
+    // A renamed or new agent must not fall out of step with this veto.
+    const src = readFileSync(DISPATCH, 'utf8');
+    expect(src).toMatch(/def _agent_lane_words/);
+    expect(src).toMatch(/for meta in ALL_AGENTS\.values\(\)/);
+    expect(src).toMatch(/if roy_build_veto\(name\)/);
+  });
+});
