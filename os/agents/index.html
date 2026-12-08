@@ -1303,6 +1303,11 @@ async function loadApprovals(){
             notes: gf(r,TF.notes)||'',
             feedbackHistory: gf(r,TF.feedbackHistory)||'',
             instinctNote: String(gf(r,TF.instinctNote)||'').trim(),
+            // When this round of the card reached him: its newest SUBMITTED, escalation or KEVIN wall stamp
+            // (Approved At too on a Your step card). A hand-over older than this was an earlier round's, so
+            // what Instinct said then is not about this card (apvInstinctBack; review of this change).
+            roundAt: apvArrivedFromNotes(gf(r,TF.notes), String(gf(r,TF.agentOutput)||'').trimStart().startsWith(APV_STEP_MARK),
+                gf(r,TF.approvedAt)),
             outcome: selName(gf(r,TF.approvalOutcome)),
             feedback: gf(r,TF.approvalFeedback)||'',
             created: r.createdTime||'',
@@ -4784,10 +4789,16 @@ function apvInstinctLine(history){
 // so the words are about this hand-over: Instinct sent it back) or the card's own Deferred Until is
 // still that line's date (it ran its course). An Undo blanks the date and Bring back now moves it to
 // the day he pressed it, and neither writes the note, so neither reads as Instinct's (review of PR
-// 1096, finding 1). Returns { since, said } or null; `said` is Instinct's own words, or ''.
+// 1096, finding 1). And never on a later round: an approval with an empty box, Instinct's own
+// KEVIN STEP DONE line and the sweep's hand-back write no Feedback History line, so the hand-over can
+// still be the newest line when the agent's next card arrives. A card that arrived after the
+// hand-over (t.roundAt) is a new round, and says nothing about Instinct (review of PR 1097, finding 1).
+// Returns { since, said } or null; `said` is Instinct's own words, or ''.
 function apvInstinctBack(t){
     const l = apvInstinctLine(t && t.feedbackHistory);
     if(!l) return null;
+    const handed = Date.parse(l.stamp || ''), round = Date.parse(t.roundAt || '');
+    if(!isNaN(handed) && !isNaN(round) && round > handed) return null;
     const said = String(t.instinctNote||'').trim();
     if(!said && (!t.deferredUntil || t.deferredUntil !== l.until)) return null;
     const since = l.stamp ? new Date(l.stamp) : null;
@@ -5021,9 +5032,11 @@ async function apvDeferNow(taskId, until, instinct){
         }]).sort(apvReturnOrder);
         apvRefreshDeferredLane();
         apvShowSaved(taskId, t, instinct
-                ? `With Instinct. It closes the task when it is done. If it has not, the card is back here on ${apvDeferWhenLabel(until)}.`
+                ? `With Instinct. If it cannot do it, the card comes back with its reason. If nothing happens, it is back here on ${apvDeferWhenLabel(until)}.`
                 : `Knocked back to ${apvDeferWhenLabel(until)}. It comes back on its own ${later ? 'then' : 'that day'}.`,
-            { [later ? TF.backAt : TF.deferredUntil]: null }, 'defer');
+            // Undo puts back what Instinct last said too, which the hand-over cleared.
+            Object.assign({ [later ? TF.backAt : TF.deferredUntil]: null },
+                instinct ? { [TF.instinctNote]: t.instinctNote || null } : {}), 'defer');
         apvSyncCountsInPlace(taskId);
         postApprovalBadge();
         loadChecksAndRender();
