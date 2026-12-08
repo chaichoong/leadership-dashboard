@@ -1,5 +1,5 @@
 {
- "as_at": "2026-12-07",
+ "as_at": "2026-12-08",
  "outline_names": {
   "United Kingdom": "United Kingdom",
   "Spain": "Spain",
@@ -117,8 +117,8 @@
  "next_km_milestone": 19000,
  "days_to_next_km_milestone": 106,
  "next_day_milestone": 2400,
- "date_of_next_day_milestone": "2026-12-26",
- "lap_finish_estimate": "2034-10-09",
+ "date_of_next_day_milestone": "2026-12-27",
+ "lap_finish_estimate": "2034-10-10",
  "marker": {
   "lat": -39.8315,
   "lon": 161.1988,
