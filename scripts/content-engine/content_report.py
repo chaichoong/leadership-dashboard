@@ -555,7 +555,7 @@ def build_live(now=None, read_post=None, read_card=None):
     return report
 
 
-PUBLISHER_STAMP = os.path.join(os.path.dirname(watch.LEDGER), "publisher_at.txt")
+PUBLISHER_STAMP = os.path.join(watch.CE_DIR, "publisher_at.txt")
 
 
 def stamp_publisher(report, publisher, path=None, save=True):

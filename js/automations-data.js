@@ -106,6 +106,8 @@ var AUTOMATIONS = {
           what: 'Runs the Systems Check agent, which has its own register row above. Listed here so every scheduled job is accounted for.' },
         { key: 'build-slot', name: 'Approved Build Slot', when: '10:50am daily', status: 'on',
           what: 'Builds one Build card you approved each morning, up to an hour, in its own pull request through the full test gate and the second reviewer. A build that touches a protected file comes back to you as a MERGE card. It answers its own pull request first when the reviewer sent it back, and skips a build another waiting build already covers. It ran at the end of the 7am Systems Check until 2 Dec 2026, where it never started on 5 of 12 mornings.' },
+        { key: 'build-slot-afternoon', name: 'Approved Build Slot (afternoon)', when: '3:30pm daily', status: 'on',
+          what: 'A second build slot, the same as the morning one: one more Build card you approved, up to an hour, through the same test gate. You approved two builds a day on 4 Dec 2026 once the test gate re-ran a failed unit test. It never starts a build while the morning one is still running.' },
         { key: 'inbound-triage', agent: true, name: 'Inbox Triage', when: '9am, 1pm, 5pm', status: 'on',
           what: 'Runs the Inbox Triage agent, which has its own register row above. Listed here so every scheduled job is accounted for.' },
         { key: 'task-manager', agent: true, name: 'Operations Manager', when: '9:20am, 1:20pm, 5:20pm', status: 'on',

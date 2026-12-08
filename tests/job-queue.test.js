@@ -72,6 +72,19 @@ function events() {
   return readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
+// Wait on an event, never a guess (approved build recBG9Agwmz8rZLr6, 6 Dec 2026): a fixed
+// setTimeout lost the race at load 44 and failed the merge gate for PR #1040.
+async function waitFor(check, what, ms = 30000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let ok = false;
+    try { ok = check(); } catch (e) { ok = false; }
+    if (ok) return;
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
 // Evaluate a helper from job-queue.py directly, for the pure scheduling logic.
 function py(expr) {
   const src = `
@@ -1743,14 +1756,31 @@ describe('a sleeping job cannot hold the lock', () => {
 
   it('re-takes a lapsed lock nobody claimed instead of killing the run', async () => {
     const marker = join(stateDir, 'retaken-done.txt');
-    const body = `import time; time.sleep(3); open(${JSON.stringify(marker)}, 'w').write('done')`;
+    const go = join(stateDir, 'retaken-go.txt');
+    // The child waits for the test's go, not a fixed 3 s that starts before the lock is
+    // even gone; 40 s caps it so a broken test never hangs the gate.
+    const body = `import os, time
+deadline = time.time() + 40
+while not os.path.exists(${JSON.stringify(go)}) and time.time() < deadline:
+    time.sleep(0.05)
+open(${JSON.stringify(marker)}, 'w').write('done')`;
     const job = runAsync(['run', 'sleeper', '--no-stale-check', '--lease', '5',
       '--', 'python3', '-c', body], { env: { JOB_QUEUE_HEARTBEAT: '0.3' } });
-    // The lock lapses and is cleared as debris while the job sleeps, but no
-    // other job takes it: there is nobody to collide with.
-    await new Promise((r) => setTimeout(r, 1000));
-    rmSync(join(stateDir, 'lock'), { recursive: true, force: true });
-    const r = await job;
+    let r;
+    try {
+      // The lock lapses and is cleared as debris while the job runs, but no
+      // other job takes it: there is nobody to collide with. Only once the job
+      // really holds it (python start-up can pass a second under load).
+      const holder = join(stateDir, 'lock', 'holder.json');
+      await waitFor(() => existsSync(holder) && JSON.parse(readFileSync(holder, 'utf8')).job === 'sleeper',
+        'the job to take the lock');
+      rmSync(join(stateDir, 'lock'), { recursive: true, force: true });
+      await waitFor(() => events().some((e) => e.state === 'lock-retaken' && e.job === 'sleeper'),
+        'the heartbeat to re-take the lock');
+    } finally {
+      writeFileSync(go, 'go');
+      r = await job;
+    }
     expect(r.code, 'a run nobody displaced was killed').toBe(0);
     expect(existsSync(marker)).toBe(true);
     expect(events().some((e) => e.state === 'lock-retaken' && e.job === 'sleeper')).toBe(true);
@@ -1988,14 +2018,15 @@ describe('the consolidated schedule', () => {
     expect(d.queued).toBe(false);
   });
 
-  it('leaves exactly two Claude routines enabled: the daily run and the build slot', () => {
+  it('leaves exactly three Claude routines enabled: the daily run and the two build slots', () => {
     // The build slot was daily-ops phase 6 until 2 Dec 2026. As the last phase of a long run it never
     // started on 5 of 12 mornings, so it is its own routine at 10:50 (Kevin's "Own slot", 20 Nov 2026).
-    // A third enabled Claude routine is still a capacity decision, not a config edit: it fails here.
+    // The 15:30 afternoon slot is Kevin's capacity decision of 4 Dec 2026 (throughput fix 3). A fourth
+    // enabled Claude routine is still a capacity decision, not a config edit: it fails here.
     const claude = Object.entries(REAL)
       .filter(([k, v]) => !k.startsWith('_') && v.mode === 'cooperative' && v.enabled !== false)
       .map(([k]) => k);
-    expect(claude.sort()).toEqual(['build-slot', 'daily-ops']);
+    expect(claude.sort()).toEqual(['build-slot', 'build-slot-afternoon', 'daily-ops']);
   });
 
   it('keeps the absorbed routines listed, so the digest does not cry wolf', () => {

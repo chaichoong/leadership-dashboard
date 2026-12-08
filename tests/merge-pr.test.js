@@ -910,6 +910,93 @@ describe('merge-pr.py end to end (fakes, real git, no network)', { timeout: 60_0
     expect(r.gh).not.toMatch(/pr merge/);
   });
 
+  // 6 Dec 2026 (throughput fix 2): since 20 Nov, 23 of 31 red refusals later merged with no
+  // change to the PR, every one naming a vitest test. A red run that names its failing files
+  // re-runs ONLY those files, once, in the same tree.
+  const vred = (files, extra = []) => [
+    ...files.map(f => ` FAIL  ${f} > suite > a test`), '',
+    ` Test Files  ${files.length} failed | 232 passed (${232 + files.length})`,
+    `      Tests  ${files.length} failed | 3841 passed (3842)`, ...extra,
+  ].join('\n');
+  const vgreen = (n) => ` Test Files  ${n} passed (${n})\n      Tests  12 passed (12)`;
+  function fakeFindings() {
+    const d = tmp('merge-pr-findings-');
+    const script = join(d, 'findings.py');
+    writeFileSync(script, `import json, os, sys\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.jsonl"), "a").write(json.dumps(sys.argv[1:]) + "\\n")\nprint("filed")\n`);
+    return { script, calls: () => (existsSync(join(d, 'calls.jsonl')) ? readFileSync(join(d, 'calls.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []) };
+  }
+
+  it('vitest red in named files: only those files re-run once; green merges, is reported, logged, and files one finding per file', () => {
+    const f = fakeFindings();
+    const files = ['tests/job-queue.test.js', 'tests/secret-copy-guard.test.js'];
+    const r = flow({ affected: NONE, patch: { FINDINGS_SCRIPT: f.script },
+      suites: { vitest: { first: { exit: 1, out: vred(files) }, exit: 0, out: vgreen(2) } } });
+    expect(r.code).toBe(0);
+    expect(r.result.merged).toBe(true);
+    expect(r.result.vitest.ok).toBe(true);
+    expect(r.result.vitest.okAfterRetry).toBe(true);
+    expect(r.result.vitest.flakyRetried).toEqual(files);
+    expect(r.npx.map(c => c.kind)).toEqual(['vitest', 'vitest', 'browser']);   // one re-run, never two
+    expect(r.npx[1].args).toEqual(['vitest', 'run', '--allowOnly=false', ...files]);
+    expect(realpathSync(r.npx[1].cwd)).toBe(realpathSync(r.g.tree));          // the same tree
+    const calls = f.calls();
+    expect(calls).toHaveLength(2);
+    expect(calls[0].slice(0, 5)).toEqual(['add', '--routine', 'merge-gate', '--title', 'Flaky unit test: tests/job-queue.test.js']);
+    expect(calls[1]).toContain('tests/secret-copy-guard.test.js');
+    expect(r.result.vitest.flakeFindings.every(x => x.ok)).toBe(true);
+    expect(r.log[3]).toBe('MERGED');
+    expect(r.log[5]).toBe(files.join('; '));
+  });
+
+  it('vitest red again on the re-run: refused exactly as before, no finding filed', () => {
+    const f = fakeFindings();
+    const files = ['tests/job-queue.test.js'];
+    const r = flow({ affected: NONE, patch: { FINDINGS_SCRIPT: f.script },
+      suites: { vitest: { first: { exit: 1, out: vred(files) }, exit: 1, out: vred(files) } } });
+    expect(r.code).toBe(1);
+    expect(r.result.merged).toBe(false);
+    expect(r.result.vitest.ok).toBe(false);
+    expect(r.result.vitest.okAfterRetry).toBe(false);
+    expect(r.result.vitest.retry.why).toBe('red again on the re-run');
+    expect(r.result.why).toMatch(/the test gate is RED/);
+    expect(r.npx.map(c => c.kind)).toEqual(['vitest', 'vitest']);
+    expect(f.calls()).toEqual([]);
+    expect(r.gh).not.toMatch(/pr merge/);
+    expect(r.log[3]).toBe('REFUSED');
+  });
+
+  it('a re-run that exits 0 but ran fewer files than failed is not green', () => {
+    const files = ['tests/a.test.js', 'tests/b.test.js'];
+    const r = flow({ affected: NONE, patch: { FINDINGS_SCRIPT: fakeFindings().script },
+      suites: { vitest: { first: { exit: 1, out: vred(files) }, exit: 0, out: vgreen(1) } } });
+    expect(r.code).toBe(1);
+    expect(r.result.vitest.ok).toBe(false);
+  });
+
+  it('no re-run when the failing files cannot stand for the failure: count mismatch, unhandled error, or more than 5 files', () => {
+    const cases = [
+      vred(['tests/a.test.js']).replace('1 failed | 232', '2 failed | 231'),
+      vred(['tests/a.test.js'], ['', '⎯⎯⎯ Unhandled Error ⎯⎯⎯', 'TypeError: x']),
+      vred(['tests/a.test.js', 'tests/b.test.js', 'tests/c.test.js', 'tests/d.test.js', 'tests/e.test.js', 'tests/f.test.js']),
+    ];
+    for (const out of cases) {
+      const r = flow({ affected: NONE, patch: { FINDINGS_SCRIPT: fakeFindings().script },
+        suites: { vitest: { first: { exit: 1, out }, exit: 0, out: vgreen(6) } } });
+      expect(r.code, out).toBe(1);
+      expect(r.npx.map(c => c.kind), out).toEqual(['vitest']);
+      expect(r.gh).not.toMatch(/pr merge/);
+    }
+  });
+
+  it('--dry-run reports a flaky file but files no finding', () => {
+    const f = fakeFindings();
+    const r = flow({ affected: NONE, argv: ['--pr', '5', '--dry-run'], patch: { FINDINGS_SCRIPT: f.script },
+      suites: { vitest: { first: { exit: 1, out: vred(['tests/a.test.js']) }, exit: 0, out: vgreen(1) } } });
+    expect(r.code).toBe(0);
+    expect(r.result.vitest.flakyRetried).toEqual(['tests/a.test.js']);
+    expect(f.calls()).toEqual([]);
+  });
+
   it('refuses before building when GitHub\'s PR ref has not caught up with the PR head (29 Sep 2026)', () => {
     // The gate once built the previous head seconds after a push, ran green for
     // five minutes, and GitHub refused the merge. Now it stops before building.

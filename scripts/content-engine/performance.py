@@ -30,7 +30,10 @@ import publish  # noqa: E402
 import approval  # noqa: E402
 import platform_copy as pc  # noqa: E402
 
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "performance.json")
+# Resolved from watch.CE_DIR, so CONTENT_ENGINE_DIR moves it with every other state file
+# (finding 20261203-phase-3-1559, round 2). Bound at import from the live folder, a test that
+# redirected the state still wrote the real one.
+STATE = os.path.join(watch.CE_DIR, "performance.json")
 CHANNEL = "https://www.youtube.com/@runpreneur/videos"
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
 YTDLP = os.path.expanduser("~/Library/Python/3.9/bin/yt-dlp")

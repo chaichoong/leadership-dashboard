@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 // local database (27 Sep 12:03 UTC) and macOS renamed one of each same-name
 // cloud pair to "<name> 2.md": 89 twins in the brain vault, moved by hand to
 // Archive/2026-09-29 sync duplicates/. The nightly publisher globbed the whole
-// vault, so it indexed every twin and every Archive/ copy into the AI Brain
-// Index that "Ask your brain" reads, counted twins as captured documents, and
+// vault, so it indexed every twin and every Archive/ copy into the publisher's
+// note index, counted twins as captured documents, and
 // counted a twin context doc as a second profile section to confirm.
 //
 // The publisher lives in ~/knowledge-os, outside git, because it carries
@@ -88,8 +88,31 @@ beforeAll(() => {
   }
 });
 
+// 6 Dec 2026, approved build recaaEPN8H6vHlfAN: the nightly rewrite of the AI Brain Index
+// (tbl5MY9FbImFQfvez, about 1,000 rows churned a night) stopped. Its only reader, the "Ask
+// your brain" chat panel, was retired on 18 Nov 2026 (PR #964). The AI Brain Today feed the
+// AI Brain page reads must keep being written.
+describe('the nightly Airtable sync writes the Today feed and never the retired index', () => {
+  const body = () => {
+    const src = readFileSync(PUBLISH, 'utf8');
+    const start = src.indexOf('def sync_airtable(');
+    expect(start, 'sync_airtable() not found in the publisher').toBeGreaterThan(-1);
+    const next = src.indexOf('\ndef ', start + 1);
+    return src.slice(start, next === -1 ? undefined : next);
+  };
+  it('no write to the AI Brain Index table, by id or by constant', () => {
+    const src = readFileSync(PUBLISH, 'utf8');
+    expect(src).not.toMatch(/^\s*INDEX_TABLE\s*=/m);
+    expect(body()).not.toMatch(/INDEX_TABLE|tbl5MY9FbImFQfvez|"index"\)/);
+  });
+  it('still writes the AI Brain Today feed', () => {
+    expect(readFileSync(PUBLISH, 'utf8')).toMatch(/^AIRTABLE_TABLE = "tblZ75JgE1wzDP0ps"/m);
+    expect(body()).toMatch(/replace_table\(pat, AIRTABLE_TABLE, .*"today"\)/);
+  });
+});
+
 describe('the brain publisher reads live notes only', () => {
-  it('BACK-TEST: the AI Brain Index leaves out sync twins and Archive/', () => {
+  it('BACK-TEST: the publisher\'s note index leaves out sync twins and Archive/', () => {
     const r = readers(vault());
     expect(r.index).toEqual([
       'Context/founder-profile',

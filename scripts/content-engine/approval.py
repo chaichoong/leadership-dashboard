@@ -42,7 +42,20 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 GATE = os.path.join(REPO, "scripts", "create-agent-task.py")
 DISPATCH = os.path.join(REPO, "scripts", "agent-dispatch.py")
 TASKS_API = "https://api.airtable.com/v0/%s/tblqB8b22hKBL4PF1" % watch.BASE
-STATE = os.path.join(os.path.dirname(watch.LEDGER), "approvals.json")
+# The state path is resolved at CALL time, never bound at import (finding 20261203-phase-3-1559).
+# Bound at import, a test that points `watch.LEDGER` at a temp folder still wrote the LIVE
+# ~/knowledge-os/logs/content-engine/approvals.json, because `STATE` had already been computed from
+# the real ledger. On 3 Dec 2026 that put the fixture episode 2121 (task recFAKE0000002121) into the
+# live state, where the hourly sync read it as a sent-back card on every run and recorded
+# redo_not_queued against an Airtable card id that does not exist. Harmless only because that day
+# carried a youtube_link, so content_report.py excluded it; a fixture day without one would have sat
+# in the stuck list for ever. `STATE` stays as the real default so nothing that reads the constant
+# breaks; load_state and save_state ask `_state_path()`, which follows watch.LEDGER wherever it points.
+STATE = os.path.join(watch.CE_DIR, "approvals.json")
+
+
+def _state_path():
+    return os.path.join(os.path.dirname(watch.LEDGER), "approvals.json")
 
 AGENT_TM = "recRcy1Edas6rGaaF"          # Team Members row "AI Social Media Manager" (register row recNaC0N5KiTGBPNy)
 BUSINESS_PERSONAL = "reclAPC2vMx2Umuzb"  # every Runpreneur task on the board sits under Personal (read 3 Sep 2026)
@@ -198,16 +211,18 @@ def verdict_patch(outcome, feedback, when):
 # ---------- state ----------
 
 def load_state():
-    if os.path.exists(STATE):
-        with open(STATE) as fh: return json.load(fh)
+    path = _state_path()
+    if os.path.exists(path):
+        with open(path) as fh: return json.load(fh)
     return {}
 
 
 def save_state(state):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + ".tmp"
+    path = _state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
     with open(tmp, "w") as fh: json.dump(state, fh, indent=1, sort_keys=True)
-    os.replace(tmp, STATE)
+    os.replace(tmp, path)
 
 
 # ---------- Airtable ----------
@@ -233,7 +248,8 @@ def pending(limit, state=None):
         if not offset: break
     # a day the output gate blocked goes to the back, never out: it is re-checked when a slot is free, and two blocked
     # days can no longer take both slots from new ones every night (review, 28 Sep 2026)
-    return sorted(days, key=lambda d: (bool((state.get(str(d)) or {}).get("qa_blocked")), d))[:limit]
+    failures = load_failures()      # a day whose card failed to raise goes behind the new days too (review of the 4 Dec fix)
+    return sorted(days, key=lambda d: (bool((state.get(str(d)) or {}).get("qa_blocked")) or str(d) in failures, d))[:limit]
 
 
 def existing_task(name):
@@ -339,10 +355,84 @@ def recheck_gate(day):
     return ok
 
 
+# A CARD KEVIN HAS ALREADY ANSWERED IS TAKEN BACK, NEVER SUBMITTED AGAIN (4 Dec 2026). On 2 Dec 2026 between 21:00 and
+# 21:10 a test run overwrote approvals.json with a fixture (finding 20261203-phase-3-1559, PR 1080 closed the leak but
+# not the loss), so the engine forgot every card it had raised. Episode 2212's record was still at Copies in Progress
+# because Kevin had sent its card back, so pending() offered it as a day with no card, existing_task() found his card
+# by name, and the plain submit landed on a card holding "Changes requested" with no receipt. The submit gate refused
+# it, the SystemExit ended `approval.py run`, and 2229, 2230 and 2231 never got a card for two nights. The card he
+# answered is now recorded exactly as sync() would have recorded his verdict, and the redo lane takes it from there.
+ADOPTED = "adopted"
+
+
+def episode_card(day, read=None):
+    """The episode's OPEN card as {"id", "name", "outcome", "feedback"} (outcome "" while Kevin has not answered), or None.
+
+    Matched on the episode number, never the headline: a redo can change the headline, and an exact-name match would
+    then miss his card and mint a second one. Read WITH a control, as existing_task is, every page followed, and a
+    reply with no records list is an error, never an empty board. Refused, never guessed (reviews of the 4 Dec fix):
+    two open cards for one episode; and no open card but a COMPLETED one he approved, because that episode is
+    published, its record being back at Copies in Progress contradicts it, and a resubmit would reopen his card and
+    wipe the approval. A completed card he did not approve is history and is left to the old path."""
+    read = read or watch._airtable
+    ctl = read("GET", TASKS_API + "?maxRecords=1&fields%5B%5D=Task+Name&filterByFormula=" + urllib.parse.quote('FIND("Runpreneur",{Task Name})'))
+    if not ctl.get("records"):
+        raise SystemExit("approval: task read CONTROL failed (no task on the board mentions Runpreneur); adopting nothing")
+    base = task_name(day)
+    q = 'AND(OR({Task Name}="%s", LEFT({Task Name}, %d)="%s - "), {Status}!="Cancelled")' % (base, len(base) + 3, base)
+    cards, offset = [], None
+    while True:
+        r = read("GET", TASKS_API + "?pageSize=100&returnFieldsByFieldId=true&filterByFormula=" + urllib.parse.quote(q)
+                 + ("&offset=" + urllib.parse.quote(offset) if offset else ""))
+        if not isinstance(r.get("records"), list):
+            raise SystemExit("approval: the card read for episode %d gave no records list; adopting nothing" % day)
+        cards += r["records"]; offset = r.get("offset")
+        if not offset: break
+    shaped = [{"id": c["id"], "name": c["fields"].get(TF["name"]) or base, "outcome": select_name(c["fields"].get(TF["outcome"])),
+               "feedback": c["fields"].get(TF["feedback"]) or "", "status": select_name(c["fields"].get(TF["status"]))} for c in cards]
+    live = [c for c in shaped if c["status"] != "Completed"]
+    if len(live) > 1:
+        raise SystemExit("episode %d has %d open cards (%s); a person decides which one stands before either is taken back"
+                         % (day, len(live), ", ".join(c["id"] for c in live)))
+    if not live:
+        done = [c for c in shaped if c["outcome"] in APPROVED]
+        if done:
+            raise SystemExit("episode %d: card %s is completed and approved, but the episode record is back at %s; nothing is "
+                             "resubmitted or published until a person checks it" % (day, done[0]["id"], STATUS_READY))
+        return None
+    card = live[0]; card.pop("status")
+    return card
+
+
+def select_name(v):
+    """A single select as its name, whichever shape the API returned it in."""
+    return (v.get("name") if isinstance(v, dict) else v) or ""
+
+
+def adopt_card(day, card, full):
+    """Record a card Kevin has already answered as this episode's card, with his verdict, and submit nothing. A sent-back
+    card then goes through queue_sent_back and resubmit-ready like any other. An APPROVED card on a record that is back
+    at Copies in Progress contradicts itself, and adopting it would hand the publisher an episode it may already have
+    put out: it is refused, so a person looks first."""
+    _, verdict = verdict_patch(card["outcome"], card["feedback"], None)
+    if verdict == "approved":
+        raise SystemExit("episode %d: card %s is already approved (%s) but the episode record is back at %s; nothing is "
+                         "resubmitted or published until a person checks it" % (day, card["id"], card["outcome"], STATUS_READY))
+    stamp = dt.datetime.now().isoformat(timespec="seconds")
+    mark(day, task=card["id"], record=full["id"], name=card["name"], raised="adopted " + stamp, verdict=verdict,
+         outcome=card["outcome"], feedback=card["feedback"], synced=stamp, qa_blocked=None, qa_waiting=None)
+    print("episode %d: card %s already answered by Kevin (%s); taken back, not resubmitted" % (day, card["id"], card["outcome"]))
+    return ADOPTED
+
+
 def raise_card(day, dry_run=False):
     recs = bundle(day)
     full = recs["Long Form Video"]
     if not full: raise SystemExit("no Full record for episode %d" % day)
+    card = None
+    if not dry_run and not (load_state().get(str(day)) or {}).get("task"):
+        card = episode_card(day)
+        if card and card["outcome"]: return adopt_card(day, card, full)
     ledger = watch.load_ledger(); headline = headline_for(day, ledger)
     state = load_state()
     proof = output_gate(day, ledger, state, recs)
@@ -352,7 +442,7 @@ def raise_card(day, dry_run=False):
         print("episode %d already has card %s" % (day, state[str(day)]["task"])); return None
     if dry_run:
         print(out); return None
-    tid = existing_task(name)
+    tid = card["id"] if card else existing_task(name)   # his open card by number, so a changed headline mints no second one
     if not tid:
         today = dt.date.today().isoformat()
         fields = {TF["name"]: name, TF["desc"]: desc, TF["status"]: "Today", TF["team"]: [AGENT_TM], TF["priority"]: "Medium",
@@ -375,6 +465,59 @@ def raise_card(day, dry_run=False):
     save_state(state)
     print("episode %d -> approval card %s (%s)" % (day, tid, name))
     return tid
+
+
+def _failures_path():
+    """Days whose card could not be raised. Kept OUT of approvals.json on purpose: every reader of that file takes a key
+    there to mean the day has a card or a gate verdict (content_report's carded set, render's refresh guard), and a
+    failed raise is neither (review of the 4 Dec fix). Resolved at call time, beside the ledger, like _state_path."""
+    return os.path.join(os.path.dirname(watch.LEDGER), "card_failures.json")
+
+
+def load_failures():
+    path = _failures_path()
+    if os.path.exists(path):
+        with open(path) as fh: return json.load(fh)
+    return {}
+
+
+def note_failure(day, why=None):
+    """Record why a day's card could not be raised, or with None clear it. Written atomically, like save_state; `since`
+    survives while the day keeps failing, so a stall reads its real age."""
+    failures = load_failures(); key = str(day)
+    if why is None:
+        if key not in failures: return
+        failures.pop(key)
+    else:
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        failures[key] = {"at": now, "since": (failures.get(key) or {}).get("since") or now, "why": why}
+    path = _failures_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(failures, fh, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def run_pending(limit, dry_run=False, days=None, raise_one=None):
+    """Raise up to `limit` cards for the ready days, oldest first. ONE DAY NEVER STOPS THE OTHERS (4 Dec 2026): a day
+    whose card cannot be raised is said, recorded in card_failures.json (the report names it, and pending() puts it
+    behind the new days so a day that fails every run never holds their slots), and the run goes on to the next day.
+    A card taken back because Kevin already answered it uses no slot. Returns the failed days."""
+    raise_one = raise_one or raise_card
+    tried, failed = 0, []
+    for day in (pending(10 ** 6) if days is None else days):
+        if tried >= limit: break
+        try:
+            got = raise_one(day, dry_run=dry_run)
+        except (Exception, SystemExit) as ex:                     # noqa: BLE001
+            why = " ".join(str(ex).split())[-300:]
+            print("ERROR: episode %d: no card raised this run, the next run tries again (%s)" % (day, why))
+            if not dry_run: note_failure(day, why)
+            failed.append(day); tried += 1; continue
+        if not dry_run: note_failure(day, None)
+        if got != ADOPTED: tried += 1
+    if not tried and not failed: print("approval: nothing ready for a card")
+    return failed
 
 
 def refresh_card(day, receipt=None):
@@ -609,6 +752,11 @@ def report():
     approved = [d for d, e in state.items() if e.get("verdict") == "approved"]
     blocked = {d: e["qa_blocked"] for d, e in state.items() if isinstance(e, dict) and e.get("qa_blocked")}
     holding = {d: e["qa_waiting"] for d, e in state.items() if isinstance(e, dict) and e.get("qa_waiting")}
+    unraised = {d: f for d, f in load_failures().items() if not (state.get(d) or {}).get("task")}
+    if unraised:
+        print("content cards NOT raised: %d episode%s, retried every run: %s" % (
+            len(unraised), "" if len(unraised) == 1 else "s",
+            "; ".join("%s (%s, since %s)" % (d, f.get("why", "")[:160], str(f.get("since") or f.get("at") or "")[:16]) for d, f in sorted(unraised.items()))))
     if holding:
         print("content output gate: %d episode%s waiting for the files to be readable or for tonight's Learnings re-search (not a fault; the next hourly run raises the card): %s" % (
             len(holding), "" if len(holding) == 1 else "s", ", ".join(sorted(holding))))
@@ -808,9 +956,10 @@ if __name__ == "__main__":
     if a.mode == "selftest": selftest()
     elif a.mode == "card": raise_card(a.day, dry_run=True)
     elif a.mode == "run":
-        days = pending(a.limit) if a.pending else ([a.day] if a.day else [])
-        if not days: print("approval: nothing ready for a card")
-        for d in days: raise_card(d, dry_run=a.dry_run)
+        if a.pending:
+            if run_pending(a.limit, dry_run=a.dry_run): raise SystemExit(1)   # every other day was still tried first
+        elif a.day: raise_card(a.day, dry_run=a.dry_run)
+        else: print("approval: nothing ready for a card")
     elif a.mode == "sync": sync()
     elif a.mode == "refresh": refresh_card(a.day, a.receipt)
     elif a.mode == "report": report()

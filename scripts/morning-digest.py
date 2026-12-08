@@ -208,7 +208,42 @@ def completion_rule(cfg):
     return rule if rule in COMPLETION_RULES else "released"
 
 
-def completion_rule_reachable(rule, events, statuses):
+LIVE_TASKS = os.path.join(HOME, ".claude/scheduled-tasks")
+TRACKED_TASKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             ".claude/scheduled-tasks")
+
+
+def end_mark_is_written(job):
+    """Does anything actually WRITE this job's end mark?
+
+    A JOB THAT HAS NEVER FINISHED IS NOT A RULE THAT CANNOT BE SATISFIED
+    (4 Dec 2026, finding 20261204-queue-fixer-1573). build-slot became its own
+    routine on 2 Dec with completedWhen end-mark, fired once on 3 Dec and died
+    before its last step, so its log held a start mark and no end mark — and the
+    control below read that as a rule nothing could ever satisfy, which turned
+    main red on tests/job-schedule-grading.test.js and stopped every pull request
+    merging (merge-pr.py tests the merge result, so no branch gets round it).
+    Its rule was reachable all along: the routine's own SKILL.md runs
+    `job-queue.py mark <job> --end`, and build-lane.py already reads that mark.
+
+    So the question is asked of the instructions, not of the history: the live
+    copy first, then the tracked mirror. A job nothing anywhere marks still comes
+    back False, which is what the control exists for.
+    """
+    if not job:
+        return False
+    needle = "mark %s --end" % job
+    for base in (LIVE_TASKS, TRACKED_TASKS):
+        try:
+            with open(os.path.join(base, job, "SKILL.md"), encoding="utf-8") as fh:
+                if needle in fh.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def completion_rule_reachable(rule, events, statuses, job=None):
     """Can this rule EVER be satisfied by these log lines? The control.
 
     Returns True/False. Used by the digest's selftest, not by the digest: the
@@ -216,14 +251,25 @@ def completion_rule_reachable(rule, events, statuses):
     different question from "did the job work today".
     """
     if rule == "end-mark":
-        return any(e.get("state") == "mark"
-                   and (e.get("note") or "").startswith(DAILY_OPS_END_NOTE_PREFIX)
-                   for e in events)
+        if any(e.get("state") == "mark"
+               and (e.get("note") or "").startswith(DAILY_OPS_END_NOTE_PREFIX)
+               for e in events):
+            return True
+        # No end mark yet. That is only evidence of a bad rule when nothing writes one.
+        return end_mark_is_written(job)
     if rule == "ran":
         return bool(events) or bool(statuses)
-    return (any(e.get("state") == "released"
-                and e.get("outcome", "completed") == "completed" for e in events)
-            or any(s.get("ok") for s in statuses))
+    if (any(e.get("state") == "released"
+            and e.get("outcome", "completed") == "completed" for e in events)
+            or any(s.get("ok") for s in statuses)):
+        return True
+    # A JOB WHOSE RUNS HAVE ALL FAILED IS NOT A RULE NOTHING CAN SATISFY either (review of PR 1082,
+    # round 1). The end-mark branch above was taught this; the default branch read a new job whose
+    # first runs failed or died before release the same wrong way, and it would turn main red the
+    # same way. A job that releases at all, or writes a status line at all, HAS the mechanism that
+    # can say "completed": it simply has not said it yet. A job that only ever writes marks still
+    # comes back False, which is the case this control was built for.
+    return any(e.get("state") == "released" for e in events) or bool(statuses)
 
 
 def good_days(job, all_events, all_statuses, rule="released"):

@@ -1,0 +1,32 @@
+---
+name: throughput-builds-sun
+description: One-off: build the five throughput fixes Kevin approved on 4 Dec 2026, in order, after the weekly allowance reset.
+---
+
+You are building work Kevin Brittain has ALREADY APPROVED. Do not ask him to approve it again: that is a system failure under his precedent rule. Work in ~/Projects/leadership-dashboard (a PUBLIC repo) and follow its CLAUDE.md in full: one worktree per build (./scripts/worktree.sh new <topic> feature), a regression test with every change, PRs through `python3 scripts/merge-pr.py --pr <N>` run in the background, deploy confirmed live, then the close-out.
+
+READ FIRST:
+- Brain Decision (call it THE NOTE): ~/Library/CloudStorage/GoogleDrive-kevin@runpreneur.org.uk/My Drive/00 AI Context/Decisions/2026-12-04 Throughput review - five fixes approved, built after the Sunday reset.md
+- Memory: project_throughput_fixes_2026-12-04.md, project_build_lane_2026-11-20.md, project_model_check_gate.md
+- ~/.claude/agents/ESTATE.md (the 2026-12-04 line)
+Kevin's approval, 4 Dec 2026 in chat: "All of them (five in total) if you think it's going to solve the problem."
+
+FIRST: if THE NOTE has a "## Built" section, an earlier run already did some items. Skip every item it lists as merged or measured. If it has none, add the heading "## Built". Log every finished item there as one line: "- Item N: PR #X merged <sha> <date>", or "- Item N: measured, <result>", or "- Item N: skipped, <why>".
+
+ALLOWANCE GUARD FOR THIS RUN: read the meter with mcp__ccd_session_mgmt__get_usage at the start and before each item. Stop starting new items when this run has used 25 points of the weekly all-models percent, or when weekly % + 7 x days left to the reset reaches 100. Follow-on runs (scheduled tasks throughput-builds-mon and throughput-builds-tue, 18:30 on 7 and 8 Dec) pick up whatever is left. Do NOT create or change scheduled tasks: the app refuses that in an unattended run. Nothing left over goes to Kevin.
+
+BUILD IN THIS ORDER, one PR each, one at a time:
+
+1. CHAT ALLOWANCE GUARD (Kevin's Claude setup in ~/.claude: the model-check skill ~/.claude/skills/model-check/SKILL.md and its hooks; not the repo, so no PR, but a test and .bak copies). For chats with Kevin only. Exempt: runs whose first prompt starts <scheduled-task, and headless robot runs (entrypoint sdk-cli). A chat stops at the end of its current step, with ONE line saying the rest waits for the reset and when that is, when either holds: (a) weekly all-models percent + 7 x days left to the reset reaches 100 (7 points a day is the robots' measured pace); (b) the chat has used 15 points of the weekly percent since its first meter read. Kevin's own words "carry on" in that chat lift it for that chat only. Hooks cannot call MCP tools, so one workable shape: a PostToolUse hook on get_usage stores the reading per session, and a PreToolUse hook asks for a fresh read when the stored one is over 30 minutes old and applies (a) and (b). Any hook error must ALLOW, never block every tool call. Dry-run the hooks against sample inputs before switching them on.
+
+2. MERGE GATE UNIT-TEST RETRY in scripts/merge-pr.py. Today it re-runs a failed browser test once (retry_browser) and re-runs vitest only when its own runner times out (vitest_runner_flake), never a failed test. Add: when vitest is red and names failing test files, re-run ONLY those files once in the same tree. Green on the re-run is a pass, reported as vitest.flakyRetried, and files one finding per flaky test file with `python3 scripts/findings.py add` so the fixer repairs the test. Red again is refused exactly as today. Tests in tests/merge-pr.test.js. Evidence: since 20 Nov 2026, 23 of 31 red refusals in ~/knowledge-os/logs/merge-gate.log later merged with no change to the PR, and every one named a vitest test. Once merged and live, ALSO append the line "FIX 2 LIVE: PR #N, merge commit <sha>, <date>" to THE NOTE: that line switches on the afternoon build slot (item 4).
+
+3. STOP THE NIGHTLY AI BRAIN INDEX WRITE: the approved build card recaaEPN8H6vHlfAN (approved by Kevin 18 Nov 2026) in the build lane. Build it through the lane's own steps so the lane records it: read ~/.claude/scheduled-tasks/build-slot/SKILL.md and follow its BUILD SLOT procedure for this task id (python3 scripts/build-lane.py brief recaaEPN8H6vHlfAN, build, merge, python3 scripts/build-lane.py finish recaaEPN8H6vHlfAN). First check with `python3 scripts/build-lane.py list` that its entry is still open and not taken by the morning slot. If it is taken, log it as skipped.
+
+4. BUILD SLOT TWICE A DAY. The afternoon slot already exists: scheduled task build-slot-afternoon (15:30 daily), set up on 4 Dec. It does nothing until THE NOTE carries the "FIX 2 LIVE:" line. Your part, once item 2 is live: check ~/.claude/scheduled-tasks/build-slot/SKILL.md copes with two runs a day (its own open build PR first, never two builds at once, its 26-hour report window) and fix it if not. Update the clocks line in ~/.claude/agents/ESTATE.md (10:50 and 15:30 build slots) and its 2026-12-04 ruling line (now live), bump As at, update memory project_build_lane_2026-11-20.md, then run python3 scripts/agent-estate-drift.py.
+
+5. THE TWO APPROVED TEST FIXES in the build lane: recS6FhmARPrWXWF0 (make the four slow secret-copy-guard tests fast) and recBG9Agwmz8rZLr6 (make the job-queue lock tests steady under load). Same lane procedure as item 3, same check that each is still open and not taken.
+
+6. INBOX TRIAGE PRE-FILTER, MEASURE ONLY (read-only). Over the last 7 days of inbound-triage runs (~/knowledge-os/logs/inbound-triage/ and the job's run records), count the messages each run read and the share a fixed rule (known sender, receipt, auto-reply, newsletter, a sender already filed the same way three times) would have sorted exactly as the model did. If 40% or more: raise ONE Build card for Kevin through python3 scripts/create-agent-task.py (Task Type Build, Status Approval) carrying the plan, the measured share and the expected saving in weekly points. If less: write the numbers into THE NOTE under "Fix 5 result" and close the item. No build of item 6 without Kevin's yes on that card. On 4 Dec 2026 Inbox Triage used about 13.5% of the week (3 runs a day, about 38 minutes each).
+
+At the end, run the close-out.
