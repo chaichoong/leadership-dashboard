@@ -431,7 +431,7 @@
   "readyWaitMinutes": 15,
   "retryWhenDeferred": false,
   "retryWhenDeferredNote": "Deliberately OFF, not forgotten. daily-ops is cooperative and unqueued, so it holds no lock the retry sweep could see: kickstarting it while a session is already mid-run would deliver a second run of a routine that writes code and posts to Slack. daily-ops-guard covers the absence instead, alarming when no phase-1 mark exists by 08:00 London. Revisit only if the guard is retired.",
-  "note": "The daily Claude routine (build-slot at 10:50 is the only other one, since 2 Dec 2026). Never skipped for lateness (maxLate 1440) — it IS the daily run, and skipping it means nothing happens at all. Unqueued: it runs for an hour or more and must not hold the lock the short shell jobs need."
+  "note": "The daily Claude routine (the build slots at 10:50 and 15:30 are the only others, since 2 Dec 2026 and 6 Dec 2026). Never skipped for lateness (maxLate 1440) — it IS the daily run, and skipping it means nothing happens at all. Unqueued: it runs for an hour or more and must not hold the lock the short shell jobs need."
  },
  "build-slot": {
   "cron": "50 10 * * *",

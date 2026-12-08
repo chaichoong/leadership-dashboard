@@ -1901,6 +1901,84 @@ async function comboboxKind(page, selector) {
 // names, else #<name>TypeAheadId, else the one [role=listbox] inside its own .rbt wrapper. None: the step fails.
 // No list, no option, two, a refusal or a read-back that fails: a typed box is cleared, Escape is pressed only
 // when its own list is open, and the step fails, so a half-typed answer is never left behind.
+// ─── A CODE EDITOR IS NOT A TEXT BOX (finding 20261118-agent-dispatch-1361) ───
+//
+// 18 Nov 2026: an Airtable script had to go into its Monaco editor. `fill` typed it in
+// character by character, so Monaco's auto-indent cascaded on every line and Airtable
+// autosaved that version. Read back by hand, 178 of 179 non-blank lines matched the repo
+// file modulo indentation and one line did not, and nothing could say why: the editor held
+// a script that was near-identical but NOT proven identical. A near-identical script is the
+// worst outcome of the three, because it runs.
+//
+// So a code editor is written through its own model (`setValue`), which takes the text
+// verbatim and runs no auto-indent, and the text is READ BACK off the same model and
+// compared byte for byte. An editor whose model cannot be reached fails loudly: typing into
+// it is exactly the failure above, so there is no fall-back to typing.
+const CODE_EDITOR_SELECTOR = '.monaco-editor, .cm-editor, .CodeMirror';
+
+async function codeEditorKind(page, selector) {
+  const loc = page.locator(selector).first();
+  if (!(await loc.count())) return '';
+  return await loc.evaluate((el) => {
+    const near = (sel) => (el.closest && el.closest(sel)) || (el.matches && el.matches(sel) ? el : null)
+      || (el.querySelector && el.querySelector(sel));
+    if (near('.monaco-editor')) return 'monaco';
+    if (near('.cm-editor')) return 'codemirror6';
+    if (near('.CodeMirror')) return 'codemirror5';
+    return '';
+  });
+}
+
+// Writes `value` into the editor at `selector` through its model and returns what the model
+// holds afterwards, or null when no model could be reached.
+async function setCodeEditorValue(page, selector, value) {
+  const loc = page.locator(selector).first();
+  await loc.waitFor({ state: 'attached', timeout: 20000 });
+  return await loc.evaluate((el, v) => {
+    const box = (el.closest && (el.closest('.monaco-editor') || el.closest('.cm-editor') || el.closest('.CodeMirror')))
+      || (el.querySelector && (el.querySelector('.monaco-editor') || el.querySelector('.cm-editor') || el.querySelector('.CodeMirror')))
+      || el;
+    const inside = (node) => {
+      try { return !!node && (box === node || box.contains(node) || node.contains(box)); } catch { return false; }
+    };
+    const m = window.monaco;
+    if (m && m.editor) {
+      const editors = (typeof m.editor.getEditors === 'function' ? m.editor.getEditors() : []) || [];
+      let ed = editors.find((e) => { try { return inside(e.getDomNode && e.getDomNode()); } catch { return false; } });
+      if (!ed && editors.length === 1) ed = editors[0];
+      let model = ed && ed.getModel && ed.getModel();
+      if (!model && typeof m.editor.getModels === 'function') {
+        const models = m.editor.getModels() || [];
+        if (models.length === 1) model = models[0];
+      }
+      if (model && typeof model.setValue === 'function') { model.setValue(v); return model.getValue(); }
+    }
+    // CodeMirror 5 keeps its instance on the wrapper element.
+    for (let n = box; n; n = n.parentElement) {
+      if (n.CodeMirror && typeof n.CodeMirror.setValue === 'function') {
+        n.CodeMirror.setValue(v);
+        return n.CodeMirror.getValue();
+      }
+    }
+    return null;
+  }, value);
+}
+
+async function fillCodeEditor(page, selector, value, kind) {
+  const got = await setCodeEditorValue(page, selector, value);
+  if (got === null) {
+    throw new Error(`fill: ${selector} is a ${kind} code editor and its model could not be reached, so the text `
+      + 'cannot be written verbatim. Typing it in would let the editor auto-indent every line '
+      + '(finding 20261118-agent-dispatch-1361): name the editor container itself, or set the value from the page.');
+  }
+  if (got !== value) {
+    const line = String(got).split('\n').findIndex((l, i) => l !== String(value).split('\n')[i]);
+    throw new Error(`fill: the ${kind} editor ${selector} does not hold what was written. `
+      + `It holds ${String(got).length} characters against ${String(value).length} written`
+      + (line >= 0 ? `, first difference at line ${line + 1}` : '') + '. Nothing was saved by this step.');
+  }
+}
+
 async function fillCombobox(page, selector, value, kind) {
   const typed = kind === 'typed';
   const input = page.locator(selector).first();
@@ -2090,6 +2168,10 @@ async function runFrameStep(page, s, opts = {}) {
       const v = String(fillTokens(s.value));
       await assertNotCredential(scope, s.selector, v);
       if (await comboboxKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a dropdown typed into, which the robot does not fill inside a frame`);
+      // The same bug one path over (finding 20261118-agent-dispatch-1361): this path types or
+      // fills, and a code editor auto-indents every keystroke. Refused inside a frame, as the
+      // dropdown above is, because the verbatim write needs the editor's own model.
+      if (await codeEditorKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a code editor, which is written through its own model and never typed; the robot does not fill one inside a frame`);
       const iso = await isoForDateBox(scope, s.selector, v);
       assertFrameAllowed(s, frame, strayed);
       if (s.typed && !iso) { await handle.fill('', { timeout }); await handle.type(v, { delay: 40, timeout }); } else await handle.fill(iso || v, { timeout });
@@ -2184,6 +2266,8 @@ async function runSteps(page, steps, allowSubmit, confirm) {
           // one is turned round, always set whole (typed key by key it read back as 61115-02-20), and read back.
           // Only what is typed changes; the fact check read the cited line's own words.
           const v = String(fillTokens(s.value));
+          // A code editor (Monaco, CodeMirror) is written through its model and read back, never typed.
+          { const ed = await codeEditorKind(page, s.selector); if (ed) { await fillCodeEditor(page, s.selector, v, ed); break; } }
           // A combobox with a list (forms round 2) takes its value by the one option of that text in its own list.
           { const kind = await comboboxKind(page, s.selector); if (kind) { await fillCombobox(page, s.selector, v, kind); break; } }
           const iso = await isoForDateBox(page, s.selector, v);
@@ -5626,7 +5710,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
+module.exports = { codeEditorKind, fillCodeEditor, setCodeEditorValue, CODE_EDITOR_SELECTOR, sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
                    recordLoginSite, signinTargets, signinOwner, signinDomain, readSitesFile, retiredSite, retiredRefusal, retiredSites, withRetiredRules, retiredResolverRules,
                    assertUploadable, assertConfirmable, UPLOAD_DIR, UPLOAD_EXTENSIONS, DOWNLOAD_DIR, persistSessionCookies,
                    signinHoldActive, takeSigninHold, releaseSigninHold, waitForSigninHold, HOLD_MAX_MS, isBotCheck,

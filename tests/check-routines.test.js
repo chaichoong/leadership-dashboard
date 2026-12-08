@@ -419,6 +419,35 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
+  it('the AFTERNOON build slot runs beside daily-ops without stacking (finding 20261208-phase-1-1624)', () => {
+    // Kevin approved a second daily build slot on 4 Dec 2026 (throughput fix 3) and it went live on
+    // cron "30 15 * * *". It was never added to the allowlist, so from its first run this guard
+    // printed a standing false "ROUTINE STACKING: build-slot-afternoon" every morning, and a REAL
+    // stacking event would have been invisible inside an alarm nobody reads any more.
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.code).toBe(0);
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+    // The door widened by exactly one named job: an unnamed routine beside it is still the alarm.
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    const dirty = guard();
+    expect(dirty.code).toBe(1);
+    expect(dirty.res.extras).toEqual(['drift-monitor']);
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot-afternoon']).toMatchObject({ cron: '30 15 * * *', mode: 'cooperative', queued: false });
+  });
+
   it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
     // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
     // run a day read as two and one missed morning in two read as none missed.

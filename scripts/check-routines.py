@@ -142,8 +142,16 @@ APPROVED_SLOTS = {
 # is a safety change of its own. Like daily-ops it never holds the queue lock and leaves start and
 # end marks. Sanctioned here by name, so it is not ROUTINE STACKING; anything else still is. Not in
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
+# build-slot-afternoon added 8 Dec 2026 (finding 20261208-phase-1-1624). Kevin approved a SECOND
+# daily build slot on 4 Dec 2026 (throughput fix 3) and it went live on cron "30 15 * * *"; it ran
+# at 2026-12-07T15:57:35Z. It was never added here, so this guard shouted a standing false
+# "ROUTINE STACKING: build-slot-afternoon" every single morning from the day it first fired, and a
+# real stacking event would have been invisible inside an alarm nobody reads. Same failure as
+# payment-run above, same fix. An approved slot belongs in exactly one list per kind: a Claude
+# routine (writes code, no launchd job) goes here, a launchd slot goes in APPROVED_SLOTS.
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    "build-slot-afternoon": "The second approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3; live 6 Dec 2026)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody
