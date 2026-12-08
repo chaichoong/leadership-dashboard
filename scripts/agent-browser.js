@@ -1917,7 +1917,12 @@ async function comboboxKind(page, selector) {
 const CODE_EDITOR_SELECTOR = '.monaco-editor, .cm-editor, .CodeMirror';
 
 async function codeEditorKind(page, selector) {
+  // A page that cannot be read at all (a stub with no locator) is not a code editor, exactly as
+  // comboboxKind treats one. Anything else is deliberately NOT caught: a swallowed error here
+  // would fall back to typing, which is the whole bug, so a read that breaks is loud.
+  if (!page || typeof page.locator !== 'function') return '';
   const loc = page.locator(selector).first();
+  if (typeof loc.count !== 'function' || typeof loc.evaluate !== 'function') return '';
   if (!(await loc.count())) return '';
   return await loc.evaluate((el) => {
     const near = (sel) => (el.closest && el.closest(sel)) || (el.matches && el.matches(sel) ? el : null)

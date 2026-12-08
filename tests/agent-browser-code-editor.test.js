@@ -153,3 +153,13 @@ describe('the same bug one path over: the frame step', () => {
     } finally { await browser.close(); }
   });
 });
+
+describe('the detector never breaks an ordinary fill', () => {
+  it('a page it cannot read at all is simply not a code editor', async () => {
+    // tests/agent-initiative.test.js drives runSteps against a stub page with no locator.
+    // A detector that threw there would stop every plan it runs.
+    expect(await mod.codeEditorKind({}, '#x')).toBe('');
+    expect(await mod.codeEditorKind(null, '#x')).toBe('');
+    expect(await mod.codeEditorKind({ locator: () => ({ first: () => ({}) }) }, '#x')).toBe('');
+  });
+});
