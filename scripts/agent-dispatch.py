@@ -978,56 +978,94 @@ ROY_EXCLUDE_RE = re.compile(
 )
 
 
-# A BUILD OF AN AGENT IS NEVER ROY'S (finding 20261207-agent-dispatch-1615).
+# WORK ON ONE OF OUR OWN AGENTS IS NEVER ROY'S (finding 20261207-agent-dispatch-1615).
 #
-# "Extend Property Administration: finish the compliance book and take in
-# repairs" (rec4GVYmkN2njXcBB) sat on Roy for 65 days from 24 Sep 2026. It
-# matched `\brepair` and no veto looked at what the task was: a build of one of
-# our own agents, whose next step is an agent-gate chain map and a Build card
-# for Kevin. Roy instructs contractors; he cannot build software, so a build
-# task handed to him has no door at all and waits for ever.
+# "Extend Property Administration: finish the compliance book and take in repairs"
+# (rec4GVYmkN2njXcBB) sat on Roy for 65 days from 24 Sep 2026. It matched `\brepair` and no veto
+# looked at what the task was: work on one of our own agents, whose next step is an agent-gate
+# chain map and a Build card for Kevin. Roy instructs contractors; he cannot build software, so
+# the task had no door at all and waited for ever.
 #
-# Read off the roster rather than typed out, so a renamed or new agent cannot
-# fall out of step with it: every ALL_AGENTS display name (without the "AI "
-# prefix and any bracketed method) and every agent FILE id with its hyphens as
-# spaces. The task above names the file id, which is the agent's older name.
+# THE TEST IS THE OBJECT OF THE WORK, NOT THE FIRST WORD (review of PR 1100, 8 Dec 2026). The
+# first version fired only when the NAME STARTED with one of eight verbs, so the same task worded
+# another way still went to Roy ("Add repair intake to Property Administration", "Teach the
+# Compliance agent to take in repairs"), and it fired on the bare word "agent" or a one-word
+# roster name, so "Create letting agent access for the boiler repair at 5 Dalham Place" never
+# reached him. Both halves are the same mistake: reading the shape of the sentence instead of
+# asking who the work is on.
 #
-# Narrow on purpose: the name must START with a build verb AND name an agent,
-# so "Repair the smoke alarm" and "Add a smoke alarm at 55 Elmdon" are
-# untouched. A vetoed task is not lost — it falls through to the ordinary lane
-# exactly as a money or legal veto does.
-ROY_BUILD_VERB_RE = re.compile(
-    r"^\s*(?:extend|build|re-?build|wire(?:\s+up)?|create|automate|"
-    r"implement|integrate)\b", re.I)
+# So: the name must name one of OUR agents, and the work must be work on it.
+#   * One of ours is a roster identity of TWO OR MORE words — every ALL_AGENTS display name
+#     (without the "AI " prefix and any bracketed method) and every agent FILE id with its
+#     hyphens as spaces — or the word "agent" that is not somebody else's agent. One-word
+#     identities ("compliance", "ceo") are deliberately NOT tokens: they are ordinary words on a
+#     property task, and "Create a compliance folder for the EICRs" is Roy's.
+#   * Somebody else's agent is a letting, lettings, estate, managing, management, sales, buying,
+#     insurance or travel agent, which is who he deals with all day.
+#   * Work on it is a build or teach verb ANYWHERE in the name, or the agent's name used as a
+#     heading ("Property Administration: ..."). A complaint that merely mentions one of our lanes
+#     ("Repair: tenant unhappy with customer service") carries no such verb and stays Roy's.
+#
+# A vetoed task is not lost: it falls through to the ordinary lane exactly as a money or legal
+# veto does. The asymmetry is the lane's own — missing one costs Kevin a decision he is already
+# making, and a wide veto keeps a repair from reaching Roy, which is the expensive direction.
+ROY_BUILD_WORK_RE = re.compile(
+    r"\b(?:builds?|building|rebuilds?|rebuilt|extends?|extended|extending|wires?|wiring|wired|"
+    r"creates?|created|creating|automates?|automated|automating|implements?|implementing|"
+    r"integrates?|integrating|teach(?:es|ing)?|taught|trains?|training|adds?|adding|gives?|"
+    r"giving|makes?|making|enables?|enabling|configures?|configuring|scripts?|scripting|"
+    r"rolls?\s+out)\b", re.I)
+
+# Somebody else's agent, which is who the head of property deals with all day.
+OTHER_AGENT_RE = re.compile(
+    r"\b(?:letting|lettings|estate|managing|management|sales|selling|buying|insurance|travel|"
+    r"booking|recovery|enforcement)\s+agent", re.I)
+OUR_AGENT_WORD_RE = re.compile(r"\bagents?\b", re.I)
 
 
 def _agent_lane_words():
-    """Every way an agent of ours is named, lower-cased. Read from the roster."""
+    """Every way an agent of OURS is named, lower-cased, read from the roster.
+
+    Two or more words only. A one-word identity is an ordinary word on a property task.
+    """
     words = set()
     for meta in ALL_AGENTS.values():
         name = re.sub(r"\s*\(.*?\)", "", str(meta.get("name") or ""))
         name = re.sub(r"^\s*ai\s+", "", name, flags=re.I)
-        name = re.sub(r"\s*[—-]\s*", " ", name).strip()
-        if len(name) > 3:
+        name = re.sub(r"[^0-9a-zA-Z]+", " ", name).strip()
+        if len(name.split()) >= 2:
             words.add(name.lower())
-        file_id = str(meta.get("agent") or "").replace("-", " ").strip()
-        if len(file_id) > 3:
+        file_id = re.sub(r"[^0-9a-zA-Z]+", " ", str(meta.get("agent") or "")).strip()
+        if len(file_id.split()) >= 2:
             words.add(file_id.lower())
     return words
 
 
 def roy_build_veto(name):
-    """Why this build is not Roy's, or "". Reads the NAME only."""
+    """Why this is work on one of our agents rather than Roy's, or "". Reads the NAME only."""
     text = str(name or "")
-    if not ROY_BUILD_VERB_RE.search(text):
+    if not text.strip():
         return ""
-    low = re.sub(r"\s+", " ", text.lower())
-    if re.search(r"\bagents?\b", low):
-        return "a build of one of our own agents, not a job for the head of property"
-    for word in _agent_lane_words():
-        if re.search(r"\b" + re.escape(word) + r"\b", low):
-            return f"a build of the {word} agent, not a job for the head of property"
-    return ""
+    # Punctuation to spaces, so "content-engine" and "Property Administration:" both read.
+    flat = re.sub(r"[^0-9a-zA-Z:]+", " ", text.lower()).strip()
+    flat = re.sub(r"\s+", " ", flat)
+    named, heading = "", False
+    for word in sorted(_agent_lane_words(), key=len, reverse=True):
+        if re.search(r"\b" + re.escape(word) + r"\b", flat):
+            named = word
+            heading = bool(re.search(r"\b" + re.escape(word) + r"\s*:", flat))
+            break
+    if not named:
+        # The bare word "agent", but never somebody else's agent.
+        without_others = OTHER_AGENT_RE.sub(" ", flat)
+        if OUR_AGENT_WORD_RE.search(without_others):
+            named = "agent"
+    if not named:
+        return ""
+    if not heading and not ROY_BUILD_WORK_RE.search(flat):
+        return ""
+    return (f"work on the {named} agent" if named != "agent" else "work on one of our own agents") \
+        + ", not a job for the head of property"
 
 
 def roy_match(name, description="", notes=""):

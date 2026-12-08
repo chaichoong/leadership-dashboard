@@ -132,31 +132,45 @@ describe('the lane is wired so nothing has to remember to use it', () => {
   });
 });
 
-describe('a build of one of our own agents is never Roy’s (finding 20261207-agent-dispatch-1615)', () => {
-  // rec4GVYmkN2njXcBB, created 24 Sep 2026, sat on Roy for 65 days: it matched
-  // `\brepair` and nothing asked what the task WAS. Roy instructs contractors;
-  // he cannot build software, so the task had no door at all. Back-tested
-  // read-only on all 178 tasks ever handed over by `handover-property`: this
-  // one name changes verdict and nothing else does.
+describe('work on one of our own agents is never Roy’s (finding 20261207-agent-dispatch-1615)', () => {
+  // rec4GVYmkN2njXcBB, created 24 Sep 2026, sat on Roy for 65 days: it matched `\brepair` and
+  // nothing asked who the work was ON. Roy instructs contractors; he cannot build software, so the
+  // task had no door at all. Back-tested read-only on all 178 tasks ever handed over by
+  // `handover-property`: this one name changes verdict and nothing else does.
   it('the stuck task leaves the lane', () => {
     expect(roy('Extend Property Administration: finish the compliance book and take in repairs')).toBeFalsy();
   });
 
-  it('a build named any way we name an agent leaves it too', () => {
-    ['Build the Customer Service agent a pricing step',
+  it('the same task worded another way leaves it too — the test is the object, not the first word', () => {
+    // Both of these were found by the review of PR 1100: the first draft fired only when the NAME
+    // STARTED with one of eight verbs, so either wording still reached Roy on `\brepair`.
+    ['Add repair intake to Property Administration',
+     'Teach the Compliance agent to take in repairs',
      'Wire up Inbox Triage to the new label',
      'Rebuild content-engine thumbnails',
-     'Create a Compliance chase for the certificate book',
      'Extend Accounts Receivable: second-stage rent chasing',
     ].forEach((n) => expect(roy(n), n).toBeFalsy());
   });
 
-  it('REAL building work still reaches Roy — the veto is a build verb AND an agent', () => {
-    // The cost of a wide veto is a repair that never reaches him, which is the
-    // expensive direction. Each of these starts with a build verb and names no
-    // agent of ours.
+  it('SOMEBODY ELSE’S agent is still Roy’s, which is who he deals with all day', () => {
+    // Also from the review of PR 1100: the first draft fired on the bare word "agent", so this
+    // real job never reached him.
+    ['Create letting agent access for the boiler repair at 5 Dalham Place',
+     'Chase the managing agent for the EICR repair at Duckworth',
+     'Estate agent wants access for the roof repair at 57a West Street',
+    ].forEach((n) => expect(roy(n), n).toBeTruthy());
+  });
+
+  it('a one-word lane name is an ordinary word on a property task', () => {
+    // "compliance" and "ceo" are NOT tokens: a roster identity must be two or more words.
+    expect(roy('Create a compliance folder for the EICRs at Duckworth')).toBeFalsy();  // matches no pattern either
+    expect(roy('MAINTENANCE: tenant unhappy with customer service after the leak repair')).toBeTruthy();
+  });
+
+  it('REAL building work still reaches Roy — naming one of our agents is the whole test', () => {
     ['Build a new boiler cupboard door at 5 Dalham Place',
      'Extend the gas safety certificate cover at Duckworth',
+     'Add a smoke alarm at 55 Elmdon',
      'Create an inspection visit slot for the HMO licence',
      'Repair front room window that won’t open',
     ].forEach((n) => expect(roy(n), n).toBeTruthy());
@@ -168,5 +182,7 @@ describe('a build of one of our own agents is never Roy’s (finding 20261207-ag
     expect(src).toMatch(/def _agent_lane_words/);
     expect(src).toMatch(/for meta in ALL_AGENTS\.values\(\)/);
     expect(src).toMatch(/if roy_build_veto\(name\)/);
+    // Two or more words only, so a one-word identity is not a token.
+    expect(src).toMatch(/len\(name\.split\(\)\) >= 2/);
   });
 });
