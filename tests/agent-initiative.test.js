@@ -123,9 +123,12 @@ describe('robot-only deny list (scripts/agent-settings.json)', () => {
   // there is readable by anything running on the machine, and agent runs handle
   // tenant records, creditor letters and Kevin's legal matter. The runner's prompt
   // asked agents not to; this makes the harness refuse. The list is exact, so the
-  // two guards below stay as strict as they were for everything else.
+  // two guards below stay as strict as they were for everything else. The Write and
+  // Edit rules carry the same // absolute anchor as every other path rule here: a
+  // single slash is read relative to the settings file and never reaches the system
+  // /tmp (second reviewer, PR #1101 round 1).
   const TEMP_DENIES = [
-    'Write(/tmp/**)', 'Write(/private/tmp/**)', 'Edit(/tmp/**)', 'Edit(/private/tmp/**)',
+    'Write(//tmp/**)', 'Write(//private/tmp/**)', 'Edit(//tmp/**)', 'Edit(//private/tmp/**)',
     'Bash(*>/tmp/*)', 'Bash(*> /tmp/*)', 'Bash(*>>/tmp/*)', 'Bash(*>> /tmp/*)',
     'Bash(*>/private/tmp/*)', 'Bash(*> /private/tmp/*)',
     'Bash(*>>/private/tmp/*)', 'Bash(*>> /private/tmp/*)',
@@ -206,7 +209,9 @@ describe('robot-only deny list (scripts/agent-settings.json)', () => {
   it('every Edit rule is one of the three proven shapes, anchored at the repo or ~/.claude', () => {
     for (const r of editRules()) {
       if (r.startsWith('~/.claude/')) continue;
-      if (TEMP_DENIES.includes(`Edit(${r})`)) continue; // the shared-temp writes, listed above
+      // The shared-temp denies, and only in their // absolute form. A one-slash
+      // Edit(/tmp/**) is not exempt: it falls through and fails the anchor check.
+      if (r === '//tmp/**' || r === '//private/tmp/**') continue;
       expect(r.startsWith(`/${REPO}/`), `${r} must be anchored with // at ${REPO}`).toBe(true);
       const rest = r.slice(REPO.length + 2);
       expect(rest, r).toMatch(/^([A-Za-z0-9._-]+\/\*\*|\*\.[a-z]+|[A-Za-z0-9._-]+)$/);
