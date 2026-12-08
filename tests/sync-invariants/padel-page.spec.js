@@ -130,7 +130,8 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
     if (path === '/api/score') {
       const body = req.postDataJSON();
       store.scoreBodies.push(body);
-      store.levels.scores.unshift({ id: 900 + store.scoreBodies.length, on: body.played_on, a: body.team_a, b: body.team_b, sets: body.sets, rated: body.rated, kind: 'match', winner: 'a', finished: true, changes: {}, feedback: {}, enteredBy: body.entered_by, feedbackOpen: body.rated, voted: [] });
+      const game = !!body.points;                                       // a single game (8 Dec 2026): its points, no feedback
+      store.levels.scores.unshift({ id: 900 + store.scoreBodies.length, on: body.played_on, a: body.team_a, b: body.team_b, sets: game ? [body.points] : body.sets, rated: body.rated, kind: body.kind || 'match', winner: 'a', finished: true, changes: {}, feedback: {}, enteredBy: body.entered_by, feedbackOpen: !game && body.rated, voted: [] });
       return reply(route, 200, { ...state(), admin });
     }
     if (path === '/api/matchday') {                                      // Stage 3: each POST shows the next state the test lined up
@@ -1109,6 +1110,54 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await page.locator('#score-form button[type="submit"]').click();
       await expect(page.locator('#toast')).toContainText('four different players');
       expect(store.scoreBodies).toHaveLength(1);
+    });
+
+    // Kevin, 8 Dec 2026: 8-point games (and first to 3) put in one game at a time from his scoring app.
+    test('single games: the points and start time go in one body, the form stays open for the next game, and the same game asks first', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="kind"]').selectOption('p8');
+      await expect(page.locator('[data-sf="s0a"]')).toHaveCount(0);              // points, not sets
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="pa"]').fill('6');
+      await page.locator('[data-sf="pb"]').fill('2');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#toast')).toContainText('time the game started');   // never the phone's clock
+      expect(store.scoreBodies).toEqual([]);
+      await page.locator('[data-sf="at"]').fill('19:41');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#scores li').first()).toContainText('Test Ann + Test Bob 8-point game 6-2 Test Cat + Test Dan');
+      expect(store.scoreBodies[0]).toEqual({ key: expect.stringMatching(/^[A-Za-z0-9-]{8,64}$/), entered_by: 1, played_on: today(), kind: 'p8', team_a: [1, 2], team_b: [3, 4], points: [6, 2], at: '19:41', rated: true });
+      // Open for the next game: same kind and players, points and time cleared, a new id.
+      await expect(page.locator('#score-form')).toHaveCount(1);
+      await expect(page.locator('[data-sf="kind"]')).toHaveValue('p8');
+      await expect(page.locator('[data-sf="pa"]')).toHaveValue('');
+      await expect(page.locator('[data-sf="at"]')).toHaveValue('');
+      // The same game from the other pair at another time: asked first; No sends nothing.
+      await page.locator('[data-sf="a0"]').selectOption('3');
+      await page.locator('[data-sf="a1"]').selectOption('4');
+      await page.locator('[data-sf="b0"]').selectOption('1');
+      await page.locator('[data-sf="b1"]').selectOption('2');
+      await page.locator('[data-sf="pa"]').fill('2');
+      await page.locator('[data-sf="pb"]').fill('6');
+      await page.locator('[data-sf="at"]').fill('19:43');
+      let asked = '';
+      page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => asked).toContain('is already in that day');
+      expect(store.scoreBodies).toHaveLength(1);
+      // Different pairs with the same points is another game: no question, it goes in.
+      await page.locator('[data-sf="a1"]').selectOption('1');
+      await page.locator('[data-sf="b0"]').selectOption('4');
+      await page.locator('[data-sf="b1"]').selectOption('2');
+      page.once('dialog', (d) => { asked = 'ASKED AGAIN'; d.dismiss(); });
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(2);
+      expect(asked).not.toBe('ASKED AGAIN');
+      expect(store.scoreBodies[1]).toMatchObject({ kind: 'p8', team_a: [3, 1], team_b: [4, 2], points: [2, 6], at: '19:43' });
     });
 
     test('a set with one pair\'s games left blank is refused before anything is sent, and the form is gone for the next person on the phone', async ({ page }) => {
