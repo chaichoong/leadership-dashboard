@@ -167,6 +167,35 @@ test('Undo takes the hand-over back: the date is cleared and the card is back', 
   await expect(page.locator('[data-apv-card="recApvA2"] [data-apv-instinct-back]')).toHaveCount(0);
 });
 
+test('Undo puts back only what Instinct said on this round', async ({ page }) => {
+  const fx = defaultFixtures();
+  fx.approvals.push(
+    // Showing: Instinct sent it back blocked. Handed over again and undone, its reason comes back.
+    card('recUndoShown', 'Pay the example council fee', 'Draft: pay the fee.', {
+      [TF.feedbackHistory]: `[2026-12-07 10:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+      [INSTINCT_NOTE]: 'BLOCKED: it needs a payment.',
+    }),
+    // Not showing: the note is from an earlier round. Undone, it stays cleared.
+    card('recUndoOld', 'Chase the example supplier', 'Draft: chase again.', {
+      [TF.notes]: '[5 Dec 2026 09:00 — agent-dispatch] SUBMITTED (round 1)\n\n[7 Dec 2026 11:30 — agent-dispatch] SUBMITTED (round 2)',
+      [TF.feedbackHistory]: `[2026-12-05 10:00] Knocked back to 2026-12-07: WITH INSTINCT`,
+      [INSTINCT_NOTE]: 'BLOCKED: old',
+    }),
+  );
+  const { patches } = await openQueue(page, fx);
+  await expect(page.locator('[data-apv-card="recUndoShown"] [data-apv-instinct-back]')).toHaveCount(1);
+  await expect(page.locator('[data-apv-card="recUndoOld"] [data-apv-instinct-back]')).toHaveCount(0);
+  for (const [id, back] of [['recUndoShown', 'BLOCKED: it needs a payment.'], ['recUndoOld', null]]) {
+    const c = page.locator(`[data-apv-card="${id}"]`);
+    await c.locator('[data-apv-instinct]').click();
+    await expect.poll(() => patches.filter((p) => p.id === id).length).toBe(1);
+    expect(patches.find((p) => p.id === id).fields[INSTINCT_NOTE]).toBeNull();
+    await c.locator('[data-apv-undo]').click();
+    await expect.poll(() => patches.filter((p) => p.id === id).length).toBe(2);
+    expect(patches.filter((p) => p.id === id)[1].fields[INSTINCT_NOTE]).toBe(back);
+  }
+});
+
 test('a card back from Instinct says so; one undone, one brought back early, one decided since and an ordinary knock-back say nothing', async ({ page }) => {
   const fx = defaultFixtures();
   const set = (id, history, until) => {

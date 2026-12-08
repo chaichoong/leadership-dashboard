@@ -4798,7 +4798,9 @@ function apvInstinctBack(t){
     const l = apvInstinctLine(t && t.feedbackHistory);
     if(!l) return null;
     const handed = Date.parse(l.stamp || ''), round = Date.parse(t.roundAt || '');
-    if(!isNaN(handed) && !isNaN(round) && round > handed) return null;
+    // A minute's grace: the hand-over is stamped to the minute by the browser's clock, the round by
+    // the Mac mini's, and no new round can follow a hand-over within a minute.
+    if(!isNaN(handed) && !isNaN(round) && round > handed + 60000) return null;
     const said = String(t.instinctNote||'').trim();
     if(!said && (!t.deferredUntil || t.deferredUntil !== l.until)) return null;
     const since = l.stamp ? new Date(l.stamp) : null;
@@ -5034,9 +5036,11 @@ async function apvDeferNow(taskId, until, instinct){
         apvShowSaved(taskId, t, instinct
                 ? `With Instinct. If it cannot do it, the card comes back with its reason. If nothing happens, it is back here on ${apvDeferWhenLabel(until)}.`
                 : `Knocked back to ${apvDeferWhenLabel(until)}. It comes back on its own ${later ? 'then' : 'that day'}.`,
-            // Undo puts back what Instinct last said too, which the hand-over cleared.
+            // Undo puts back what Instinct last said too, which the hand-over cleared, but only words the
+            // card was showing: a note from an earlier round stays cleared, or the undone hand-over line
+            // would make it this round's (second review of PR 1097).
             Object.assign({ [later ? TF.backAt : TF.deferredUntil]: null },
-                instinct ? { [TF.instinctNote]: t.instinctNote || null } : {}), 'defer');
+                instinct ? { [TF.instinctNote]: (apvInstinctBack(t) || {}).said || null } : {}), 'defer');
         apvSyncCountsInPlace(taskId);
         postApprovalBadge();
         loadChecksAndRender();
