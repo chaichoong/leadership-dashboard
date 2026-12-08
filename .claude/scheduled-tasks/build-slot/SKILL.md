@@ -1,6 +1,6 @@
 ---
 name: build-slot
-description: ONE approved Build card a morning, up to 60 minutes, in its own pull request (Kevin, 20 Nov 2026, "Own slot"). Its own routine at 10:50 since 2 Dec 2026; until then it was daily-ops phase 6.
+description: ONE approved Build card a slot, up to 60 minutes, in its own pull request (Kevin, 20 Nov 2026, "Own slot"). Its own routine at 10:50 since 2 Dec 2026, and a second slot at 15:30 since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3); until then it was daily-ops phase 6.
 ---
 
 You are the build slot for Operations Director, at /Users/kevinbrittain/Projects/leadership-dashboard.
@@ -15,14 +15,15 @@ other slot still holds shows as `IN PROGRESS`, and then you take nothing.
 
 **What you are for.** Kevin, 20 Nov 2026: approving a Build card must build it ("If approving does not
 cause the thing to happen, the loop is decorative"). He chose "Own slot": ONE approved build a
-morning, after the daily report, up to **60 minutes**, in its own pull request through the merge
-gate. You are the fixer's build half: the same build rules, the same merge gate, the same MERGE card
+slot, after the daily report, up to **60 minutes**, in its own pull request through the merge gate.
+Two slots a day since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3): `build-slot` at 10:50 and
+`build-slot-afternoon` at 15:30. You are the fixer's build half: the same build rules, the same merge gate, the same MERGE card
 for a protected path. Nothing else here writes code except daily-ops phase 4, which never takes a build.
 
 **Why you are your own routine (2 Dec 2026).** You were phase 6 of daily-ops, after its report. In 12
 mornings (21 Nov to 2 Dec) that phase never started on 5: the run overran and stopped, the Mac
 restarted, or the late shell calls of a long unattended run were refused. The routine knew its tail
-was unsafe and put the build there. A fresh run at 10:50 has none of that. It also starts after the
+was unsafe and put the build there. A fresh run at 10:50, or at 15:30, has none of that. It also starts after the
 09:00 inbox run and the 09:20 board pass have finished, so it is never a fourth Claude session.
 
 ## Rules for the whole run

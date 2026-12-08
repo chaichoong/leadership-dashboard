@@ -84,7 +84,7 @@ report. It should take minutes.
 
 09:00  inbound-triage    slot  ┐  (the lock serialises these two)
 09:00  task-manager      slot  ┘  board pass; field hygiene at 09:00 only
-10:50  build-slot        routine  ONE approved Build card → its own pull request (Kevin, 20 Nov 2026;
+10:50  build-slot        routine  ONE approved Build card a slot → its own pull request (Kevin, 20 Nov 2026;
                                   its own routine since 2 Dec 2026, never holds the lock)
 15:30  build-slot-afternoon routine ONE more approved Build card, the same way (Kevin, 4 Dec 2026,
                                   throughput fix 3; live 6 Dec 2026, two builds a day)

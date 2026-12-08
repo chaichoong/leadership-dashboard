@@ -316,7 +316,7 @@ Do NOT DM Kevin (Slack contract, 21 Aug 2026). Return to daily-ops: how many fin
 
 Approving a Build card built nothing: the build waited in this fault queue and was never reached
 (10 approved builds open on 20 Nov 2026, the oldest from 30 Sep, one ranked 347th of 378). Kevin
-chose "Own slot": ONE approved build a morning, after the report, up to 60 minutes, so the fault
+chose "Own slot": ONE approved build a slot, after the report, up to 60 minutes (10:50, and 15:30 since 6 Dec 2026), so the fault
 steps above keep their 90 minutes. The fault steps never claim a finding listed under APPROVED
 BUILDS, and this slot never takes a fault. Do not take the queue lock. Until 2 Dec 2026 this ran as
 daily-ops phase 6 and never started on 5 of 12 mornings; it is now its own routine

@@ -41,7 +41,7 @@ You MAY NOT, for any reason: edit a file in the repo, `git add`, `git commit`,
 `git push`, create a branch, or open a pull request. Even a one-line change. Even
 an obvious one. Even a report you have always committed. The code fixer is the only thing
 permitted to write code: phase 4 of `daily-ops` (faults) and the `build-slot` routines at 10:50 and 15:30 (one approved
-build a morning, 10:50), each through a pull request and the merge gate.
+build each, two a day since 6 Dec 2026), each through a pull request and the merge gate.
 
 An approved Build card is never carried out by filing a finding by hand: it goes through
 `scripts/build-lane.py request` (step 4, "An approved Build card").
