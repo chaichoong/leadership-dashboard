@@ -696,6 +696,9 @@ const TF = {
     // js/config.js for why this is a date on the task rather than a queue
     // somewhere else.
     deferredUntil:    'fldJ9IHS1yxwYzYSN',
+    // Instinct does this (8 Dec 2026): written only by Instinct, "DONE: ..." or "BLOCKED: ...". The
+    // hand-over clears it, so whatever it holds belongs to the newest hand-over. See apvInstinctBack.
+    instinctNote:     'fldgVzejJt2mLrdrh',
     // Later today (28 Oct 2026): the moment a same-day knock-back ends. A date
     // and time, because Deferred Until is a day and about fifteen scripts read
     // it as one. See APV_LATER_SLOTS.
@@ -1261,7 +1264,9 @@ const APV_QUEUE_FIELDS = () => [
     // Your step (7 Oct 2026): an approved card back in his lane, and the proof he gave.
     TF.approvalOutcome, TF.approvalFeedback,
     // When a Your step card came back to him (apvArrivedFromNotes).
-    TF.approvedAt];
+    TF.approvedAt,
+    // What Instinct said when it handed a card back (apvInstinctBack).
+    TF.instinctNote];
 
 // Bumped by an answer or an Undo on this page: a read that started before it carries the record as it
 // was, so it is dropped rather than put back over the answer (review, 9 Oct 2026).
@@ -1297,6 +1302,12 @@ async function loadApprovals(){
             description: gf(r,TF.description)||'',
             notes: gf(r,TF.notes)||'',
             feedbackHistory: gf(r,TF.feedbackHistory)||'',
+            instinctNote: String(gf(r,TF.instinctNote)||'').trim(),
+            // When this round of the card reached him: its newest SUBMITTED, escalation or KEVIN wall stamp
+            // (Approved At too on a Your step card). A hand-over older than this was an earlier round's, so
+            // what Instinct said then is not about this card (apvInstinctBack; review of this change).
+            roundAt: apvArrivedFromNotes(gf(r,TF.notes), String(gf(r,TF.agentOutput)||'').trimStart().startsWith(APV_STEP_MARK),
+                gf(r,TF.approvedAt)),
             outcome: selName(gf(r,TF.approvalOutcome)),
             feedback: gf(r,TF.approvalFeedback)||'',
             created: r.createdTime||'',
@@ -2903,7 +2914,7 @@ function apvCardHtml(t){
             ${then ? `<span class="apv-plain-label apv-plain-then">Then your step</span><span class="apv-plain-text" data-apv-then-step="${esc(then.kind)}">${esc(then.text)}</span>` : ''}
         </div>
         ${tier1 ? `<div class="apv-tier1">TIER 1. This touches your private legal and financial matter. An AI agent prepared it. Nothing has been sent, filed, paid or changed anywhere. Read it before you approve.</div>` : ''}
-        ${(()=>{ const b = apvInstinctBack(t); return b ? `<div class="apv-instinct-back" data-apv-instinct-back>Back from Instinct. You handed this over${b.since ? ' on ' + esc(b.since) : ''} and Instinct has not closed it. Decide it here, or hand it over again.</div>` : ''; })()}
+        ${apvInstinctBackHtml(t)}
         <div data-apv-cross-slot="${t.id}">${apvCrossStripHtml(t.id)}</div>
         ${(()=>{
             const r = apvReceipt(t.notes);
@@ -2974,7 +2985,7 @@ function apvCardHtml(t){
             </div>
             <div id="apvFiles-${t.id}" class="apv-file-list">${apvFileChipsHtml(t.id)}</div>
             ${apvReasonChips(t.id)}`}
-            ${apvDeferRow(t.id, !tier1 && !signIn)}
+            ${apvDeferRow(t.id)}
         </div>
         </div>
     </div>`;
@@ -3090,6 +3101,7 @@ function apvStepCardHtml(t, ys){
             <span class="apv-plain-label">The task</span><span class="apv-plain-text" data-apv-plain-task>${esc(plain.task)}</span>
         </div>
         ${t.tier1 ? `<div class="apv-tier1">TIER 1. This touches your private legal and financial matter. An AI agent prepared it. Read it before you act.</div>` : ''}
+        ${apvInstinctBackHtml(t)}
         <div class="apv-step" data-apv-step>
             <div class="apv-step-head">${ys.robot
                 ? (ys.robot.kind === 'SITE' ? 'A robot needs a site added to its list. Nothing else is asked of you.' : 'A robot needs you to sign it in. Nothing else is asked of you.')
@@ -3479,8 +3491,8 @@ function apvReasonChips(taskId){
 // because Kevin often knows the actual day something lands (a hearing, a
 // renewal, a code in the post) and rounding that to "a week" just means
 // deciding it twice.
-// `instinct`: the card may be handed to Instinct (an ordinary card, not tier 1, not a sign-in).
-function apvDeferRow(taskId, instinct){
+// Every card offers Instinct (Kevin, 8 Dec 2026).
+function apvDeferRow(taskId){
     return `<div class="apv-defer" role="group" aria-label="Knock this back to a date">
         <span class="apv-defer-label" title="It leaves every approval surface until the date, then comes back on its own with the agent&apos;s work untouched.">Not yet &mdash; bring it back in&hellip;</span>
         ${apvLaterTodayBtn(`agLaterToday('${taskId}')`, 'data-apv-btn')}
@@ -3493,11 +3505,11 @@ function apvDeferRow(taskId, instinct){
                    onkeydown="if(event.key==='Enter'){event.preventDefault();agDeferOnDate('${taskId}')}">
             <button class="apv-defer-btn" data-apv-btn onclick="agDeferOnDate('${taskId}')">Go</button>
         </span>
-        ${instinct ? `<span class="apv-instinct">
+        <span class="apv-instinct">
             <span class="apv-defer-label">or</span>
             <button class="apv-defer-btn apv-instinct-btn" data-apv-btn data-apv-instinct onclick="agInstinct('${taskId}')"
-                title="Hands it to Instinct, your WhatsApp assistant. Instinct finds it within 30 minutes, does it and closes the task. Anything in the box goes to Instinct as your instruction. If Instinct has not closed it, it comes back here on ${esc(apvDeferDateLabel(apvDatePlus(APV_INSTINCT_DAYS)))}.">Instinct does this</button>
-        </span>` : ''}
+                title="Hands it to Instinct, your WhatsApp assistant. Instinct finds it within 30 minutes and does it. Anything in the box goes to Instinct as your instruction. If it cannot do it, it sends the card back here with its reason. If nothing happens, it comes back here on ${esc(apvDeferDateLabel(apvDatePlus(APV_INSTINCT_DAYS)))}.">Instinct does this</button>
+        </span>
     </div>`;
 }
 
@@ -4741,14 +4753,18 @@ const APV_DEFER_OPTIONS = [
     { days: 30, label: 'A month' },
 ];
 
-// INSTINCT DOES THIS (Kevin, 7 Dec 2026). Instinct is Kevin's WhatsApp assistant: it holds his Gmail,
-// calendars and Drive and does much of his sign-in work. The button hands a card to it. It is a
-// knock-back with a mark, not a new state, so everything that already honours a knock-back honours
-// it: the queue, Slack, Home, the badge, agent-dispatch's kevin_park, and the first-time figure reads
-// it as a snooze. Instinct finds its own list every 30 minutes (Status Approval, Deferred Until after
-// today, the newest line of Feedback History the hand-over), does the job, comments INSTINCT DONE on
-// the task and closes it. Not closed when the date comes: the card is back here with
-// apvInstinctBack's line. No robot messages Instinct: Kevin gave it one standing message.
+// INSTINCT DOES THIS (Kevin, 7 Dec 2026; on every card since 8 Dec 2026, tier 1, sign-in and Your step
+// included: "Instinct has the same permissions as you do ... if it can't do it, it will let me know").
+// Instinct is Kevin's WhatsApp assistant: it holds his Gmail, calendars and Drive, has its own cloud
+// browser and does much of his sign-in work. The button hands a card to it. It is a knock-back with a
+// mark, not a new state, so everything that already honours a knock-back honours it: the queue, Slack,
+// Home, the badge, agent-dispatch's kevin_park, and the first-time figure reads it as a snooze. Instinct
+// finds its own list every 30 minutes (Status Approval, Deferred Until after today, the newest line of
+// Feedback History the hand-over) and does the job. Done: it closes the task (a Your step card: it
+// writes the proof box's own KEVIN STEP DONE line, and the sweep hands the rest back to the agent) and
+// writes "DONE: ..." in Instinct Note. Can't: it writes "BLOCKED: <why>" there and moves Deferred Until
+// to today, so the card is back at once with its reason (apvInstinctBack). Neither by the date: the
+// card is back then. No robot messages Instinct: Kevin gave it one standing message.
 // Two days, because a knock-back is a whole day: it is back on the second morning, 24 to 48 hours on.
 const APV_INSTINCT_MARK = 'WITH INSTINCT';
 const APV_INSTINCT_DAYS = 2;
@@ -4769,15 +4785,40 @@ function apvInstinctLine(history){
 }
 
 // A hand-over that came back: the hand-over is still the newest line (nothing written since, no
-// verdict, no other knock-back) AND the card's own Deferred Until is still that line's date, so it
-// ran its course. An Undo blanks the date and Bring back now moves it to the day he pressed it, so
-// neither reads as Instinct's (review of PR 1096, finding 1).
+// verdict, no other knock-back) AND either Instinct wrote in Instinct Note (the hand-over cleared it,
+// so the words are about this hand-over: Instinct sent it back) or the card's own Deferred Until is
+// still that line's date (it ran its course). An Undo blanks the date and Bring back now moves it to
+// the day he pressed it, and neither writes the note, so neither reads as Instinct's (review of PR
+// 1096, finding 1). And never on a later round: an approval with an empty box, Instinct's own
+// KEVIN STEP DONE line and the sweep's hand-back write no Feedback History line, so the hand-over can
+// still be the newest line when the agent's next card arrives. A card that arrived after the
+// hand-over (t.roundAt) is a new round, and says nothing about Instinct (review of PR 1097, finding 1).
+// Returns { since, said } or null; `said` is Instinct's own words, or ''.
 function apvInstinctBack(t){
     const l = apvInstinctLine(t && t.feedbackHistory);
-    if(!l || !t.deferredUntil || t.deferredUntil !== l.until) return null;
+    if(!l) return null;
+    const handed = Date.parse(l.stamp || ''), round = Date.parse(t.roundAt || '');
+    // A minute's grace: the hand-over is stamped to the minute by the browser's clock, the round by
+    // the Mac mini's, and no new round can follow a hand-over within a minute.
+    if(!isNaN(handed) && !isNaN(round) && round > handed + 60000) return null;
+    const said = String(t.instinctNote||'').trim();
+    if(!said && (!t.deferredUntil || t.deferredUntil !== l.until)) return null;
     const since = l.stamp ? new Date(l.stamp) : null;
-    return { since: since && !isNaN(since)
+    return { said, since: since && !isNaN(since)
         ? since.toLocaleDateString('en-GB', { weekday:'short', day:'numeric', month:'short', timeZone:'Europe/London' }) : '' };
+}
+// The line itself, on an ordinary card and a Your step card alike.
+function apvInstinctBackHtml(t){
+    const b = apvInstinctBack(t);
+    if(!b) return '';
+    const on = b.since ? ' on ' + esc(b.since) : '';
+    const blocked = /^\s*BLOCKED\s*:?\s*/i;
+    const text = !b.said
+        ? `Back from Instinct. You handed this over${on} and Instinct has not closed it. Decide it here, or hand it over again.`
+        : blocked.test(b.said)
+            ? `Back from Instinct: it could not do this. Instinct says: ${esc(b.said.replace(blocked, '') || 'no reason given')}`
+            : `Back from Instinct. You handed this over${on}. Instinct says: ${esc(b.said)}`;
+    return `<div class="apv-instinct-back" data-apv-instinct-back="${b.said ? 'said' : 'date'}">${text}</div>`;
 }
 
 // A typed note never makes an ordinary knock-back a hand-over: a leading "with instinct", in any case
@@ -4889,10 +4930,8 @@ function agDefer(taskId, days){
 }
 window.agDefer = agDefer;
 
-// Instinct does this. Tier 1 stays with Kevin: the button is not drawn on it, and this says no too.
+// Instinct does this, on any card (Kevin, 8 Dec 2026). Instinct says itself when it cannot do one.
 function agInstinct(taskId){
-    const t = allApprovals.find(x=>x.id===taskId);
-    if(t && t.tier1){ toast('Tier 1 stays with you. It is not handed to Instinct.'); return; }
     apvDeferNow(taskId, apvDatePlus(APV_INSTINCT_DAYS), true);
 }
 window.agInstinct = agInstinct;
@@ -4934,6 +4973,8 @@ async function apvDeferWrite(taskId, until, why, instinct){
     // Later today writes the moment and leaves the day alone, so the fifteen
     // scripts that read Deferred Until as a day never see a time in it.
     payload[later ? TF.backAt : TF.deferredUntil] = until;
+    // A hand-over starts with an empty Instinct Note, so whatever is in it later is about this one.
+    if(instinct) payload[TF.instinctNote] = null;
     // The Slack fields are deliberately NOT touched here. The worker's
     // reconcile phase picks the deferral up within the minute, replies in
     // the existing thread with the return date, and clears the timestamp
@@ -4993,9 +5034,13 @@ async function apvDeferNow(taskId, until, instinct){
         }]).sort(apvReturnOrder);
         apvRefreshDeferredLane();
         apvShowSaved(taskId, t, instinct
-                ? `With Instinct. It closes the task when it is done. If it has not, the card is back here on ${apvDeferWhenLabel(until)}.`
+                ? `With Instinct. If it cannot do it, the card comes back with its reason. If nothing happens, it is back here on ${apvDeferWhenLabel(until)}.`
                 : `Knocked back to ${apvDeferWhenLabel(until)}. It comes back on its own ${later ? 'then' : 'that day'}.`,
-            { [later ? TF.backAt : TF.deferredUntil]: null }, 'defer');
+            // Undo puts back what Instinct last said too, which the hand-over cleared, but only words the
+            // card was showing: a note from an earlier round stays cleared, or the undone hand-over line
+            // would make it this round's (second review of PR 1097).
+            Object.assign({ [later ? TF.backAt : TF.deferredUntil]: null },
+                instinct ? { [TF.instinctNote]: (apvInstinctBack(t) || {}).said || null } : {}), 'defer');
         apvSyncCountsInPlace(taskId);
         postApprovalBadge();
         loadChecksAndRender();
