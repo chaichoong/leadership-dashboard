@@ -101,7 +101,7 @@ li { margin-bottom:0.2rem; font-size:0.9rem; } hr { border:none; border-top:1px 
     <a href="../../index.html#sitemap" class="header-back">&#x2190; Back to Site Map</a>
     <h1>&#x2705; Tasks &amp; Projects</h1>
     <div class="subtitle">Standard Operating Procedure &mdash; Team task management, smart daily planning, calendar integration, and project tracking synced with Airtable</div>
-    <div class="version">Version 1.5 &bull; 3 Sep 2026 &bull; Owner: Kevin Brittain</div>
+    <div class="version">Version 1.6 &bull; 9 Dec 2026 &bull; Owner: Kevin Brittain</div>
   </div>
 </div>
 
@@ -194,7 +194,7 @@ li { margin-bottom:0.2rem; font-size:0.9rem; } hr { border:none; border-top:1px 
       <p><strong>Start on My Day.</strong> It opens by default and answers the only question most days need: what am I doing now. Every other tab is there when you want a different slice of the same tasks.</p>
       <h4 style="margin-top:1rem;font-size:0.95rem;font-weight:700;">Key capabilities</h4>
       <ul>
-        <li>Ten views: My Day, Approvals, Task List, Kanban (by week), Projects, Capacity, Recurring, Contractor Tasks, Meetings, and AI Agents</li>
+        <li>Eight views on show: My Day, Task List, Kanban (by week), Projects, Capacity, Recurring, Contractor Tasks and AI Agents. Approvals and Meetings are hidden, not deleted</li>
         <li>Smart Daily Planner that slots tasks around calendar events and personal routines</li>
         <li>Google Calendar integration via a Google Apps Script proxy</li>
         <li>Automatic rescheduling of Kevin's overdue tasks to today on every load</li>
@@ -674,9 +674,9 @@ li { margin-bottom:0.2rem; font-size:0.9rem; } hr { border:none; border-top:1px 
             <td>Calls <code>setTeam(key)</code>. Filters all views to the selected person. Badge shows count of active non-someday tasks.</td>
           </tr>
           <tr>
-            <td>View tabs &mdash; all ten: My Day, Approvals, Task List, Kanban, Projects, Capacity, Recurring, Contractor Tasks, Meetings, AI Agents</td>
+            <td>View tabs &mdash; eight on show: My Day, Task List, Kanban, Projects, Capacity, Recurring, Contractor Tasks, AI Agents. Two more are hidden: Approvals and Meetings</td>
             <td>View tab bar</td>
-            <td>Calls <code>switchView(view)</code> to show the selected view and hide all others. <strong>My Day</strong> is the one to start on. <strong>Approvals</strong> carries a count badge when the AI agents are waiting on a decision. <strong>Contractor Tasks</strong> is section 8. <strong>Meetings</strong> lists meetings pulled in from the calendar feed. <strong>AI Agents</strong> shows what each agent is waiting on and how accurate it has been.</td>
+            <td>Calls <code>switchView(view)</code> to show the selected view and hide all others. <strong>My Day</strong> is the one to start on. <strong>Approvals</strong> carries a count badge when the AI agents are waiting on a decision. <strong>Contractor Tasks</strong> is section 8. <strong>Meetings</strong> is hidden since 9 Dec 2026: the Meetings Intake script that filled it is retired and there are no meetings at the moment. <code>switchView('meetings')</code> still opens it, and it no longer shows a Fix button. To bring it back, remove the <code>display:none</code> on its tab and put the script address back in <code>MEETINGS_SCRIPT_URL</code> (the address is kept in a comment beside it). <strong>AI Agents</strong> shows what each agent is waiting on and how accurate it has been.</td>
           </tr>
         </tbody>
       </table>
@@ -1112,6 +1112,11 @@ li { margin-bottom:0.2rem; font-size:0.9rem; } hr { border:none; border-top:1px 
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <td><strong>1.6</strong></td>
+            <td>9 Dec 2026</td>
+            <td>Approved build rectLeK7A7ezANQje (Kevin, 1 Oct 2026): the <strong>Meetings</strong> tab is hidden, not deleted, and its Fix button no longer calls the retired Meetings Intake script. The view list now says which tabs are on show: Approvals was hidden on 30 Sep 2026 and this guide still listed it.</td>
+          </tr>
           <tr>
             <td><strong>1.5</strong></td>
             <td>3 Sep 2026</td>

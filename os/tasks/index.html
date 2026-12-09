@@ -531,7 +531,8 @@ body.app-busy,body.app-busy *{cursor:progress!important}
     <button class="view-tab" data-view="capacity" onclick="switchView('capacity')">Capacity</button>
     <button class="view-tab" data-view="recurring" onclick="switchView('recurring')">Recurring</button>
     <button class="view-tab" data-view="jobs" onclick="switchView('jobs')">Contractor Tasks</button>
-    <button class="view-tab" data-view="meetings" onclick="switchView('meetings')">Meetings</button>
+    <!-- Hidden 9 Dec 2026 (approved build rectLeK7A7ezANQje, Kevin approved 1 Oct 2026): no meetings at the moment and the Meetings Intake script is retired. Hidden, not deleted. Restore: remove the display:none. switchView('meetings') still opens it. -->
+    <button class="view-tab" data-view="meetings" style="display:none" onclick="switchView('meetings')">Meetings</button>
     <button class="view-tab" data-view="agents" onclick="switchView('agents')" title="What the AI agents are waiting on you for, and how accurate each one has been">AI Agents</button>
   </div>
 
@@ -1198,7 +1199,10 @@ const SLACK_NOTIFY_URL='https://slack-notify.kevinbrittain.workers.dev/';
 // meeting stuck at "Summarised" (creates + links its missing tasks, sets Done).
 // Paste the deployed /exec URL of the MEETINGS project here (this is a separate
 // Apps Script project from the invoice script). Leave '' to disable the button.
-const MEETINGS_SCRIPT_URL='https://script.google.com/macros/s/AKfycbz370Y29A3Wcak9GenyVHdCQRsqbmgK503qSaucQ2vi4NlWqE0FewIURKpxq8o2dPIWHw/exec';
+// EMPTIED 9 Dec 2026 (approved build rectLeK7A7ezANQje): the Meetings Intake script is retired, so the
+// Fix button is not drawn and nothing on this page calls the script. Restore by putting this URL back:
+// https://script.google.com/macros/s/AKfycbz370Y29A3Wcak9GenyVHdCQRsqbmgK503qSaucQ2vi4NlWqE0FewIURKpxq8o2dPIWHw/exec
+const MEETINGS_SCRIPT_URL='';
 // Translate the Airtable collaborator email to the Slack-registered email
 // for any team member whose two emails differ. Falls through unchanged
 // when the team member has the same email on both sides.
@@ -9286,7 +9290,7 @@ async function renderMeetings(){
     m.status==='Summarised'||m.status==='Tasks Created'||
     (m.status==='Done'&&(String(m.actionPoints||'').trim()||String(m.summary||'').trim())));
   const stuckCount=allMeetings.filter(isIncomplete).length;
-  const fixBtn=stuckCount?`<button class="btn btn-sm" style="background:var(--accent-gold);border-color:var(--accent-gold);color:#fff${_meetingsRepairing?';opacity:.6;cursor:default':''}" ${_meetingsRepairing?'disabled':''} onclick="repairStuckMeetings()" title="Finish ${stuckCount} incomplete meeting${stuckCount===1?'':'s'}: create &amp; link their missing tasks and set them to Done">${_meetingsRepairing?'Fixing…':'⚠ Fix '+stuckCount+' incomplete'}</button>`:'';
+  const fixBtn=(stuckCount&&MEETINGS_SCRIPT_URL)?`<button class="btn btn-sm" style="background:var(--accent-gold);border-color:var(--accent-gold);color:#fff${_meetingsRepairing?';opacity:.6;cursor:default':''}" ${_meetingsRepairing?'disabled':''} onclick="repairStuckMeetings()" title="Finish ${stuckCount} incomplete meeting${stuckCount===1?'':'s'}: create &amp; link their missing tasks and set them to Done">${_meetingsRepairing?'Fixing…':'⚠ Fix '+stuckCount+' incomplete'}</button>`:'';
 
   const header=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap">
       <div>
