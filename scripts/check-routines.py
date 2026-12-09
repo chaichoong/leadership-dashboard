@@ -132,10 +132,12 @@ APPROVED_SLOTS = {
     "payment-run": "Weekly payment list, Fridays 21:00 (Kevin, 18 Sep 2026)",
 }
 
-# ─── THE ONE OTHER CLAUDE ROUTINE ────────────────────────────────────
+# ─── THE OTHER CLAUDE ROUTINES ───────────────────────────────────────
 #
 # 2 Dec 2026 (fix 4 of the estate review). Kevin's 20 Nov ruling gave approved builds their own
-# slot: ONE build a morning, up to 60 minutes. It ran as daily-ops phase 6, at the tail of a long
+# slot: ONE build a morning, up to 60 minutes. His 4 Dec 2026 throughput fix 3 added a SECOND,
+# build-slot-afternoon at 15:30, on the same terms; it was registered and installed without being
+# named here, so this guard called it stacking every day until 9 Dec (finding 20261209-phase-1-1633). It ran as daily-ops phase 6, at the tail of a long
 # run, and never started on 5 of 12 mornings (the run overran, stopped, or had its late shell calls
 # refused). It is a Claude scheduled routine, not a launchd slot, because it writes code: a launchd
 # slot runs headless with the agents' read-only tool list (agent-tools.sh), and widening that list
