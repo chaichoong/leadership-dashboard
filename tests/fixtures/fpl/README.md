@@ -16,6 +16,7 @@ Every file is trimmed to the fields the script reads.
 | `fail-no-draft-fixtures/` | `edge/` with the draft site's fixture list empty. With nothing to compare the control cannot run, and a control that cannot run is NOT CHECKED, never a pass. |
 | `waivers-moved/` | `gw11-expected/` after waivers: in `element-status.json` Kevin owns N.Jackson and no longer owns McBurnie, while `picks-11.json` still lists the pre-waiver squad. The card must work from the squad he owns now and never recommend a waiver he already made. Added 7 Dec 2026 after the build review of 6 Dec. |
 | `fail-owns-nobody/` | `edge/` with Kevin's 15 rows given to another entry, so the ownership read finds nobody. A squad that cannot be read whole is NOT CHECKED, never an empty squad. |
+| `waivers-false/` | `edge/` with `waivers_processed` false, the shape the site gives between the deadline and the waiver run. Every read succeeds and the deadline is inside the window, so only the waiver check can keep the hour quiet: no card, and the create call is never reached. Added 9 Dec 2026 after the build review of that day (plan item 2). |
 
 ## What `gw11-expected` proves, and what it found
 

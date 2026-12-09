@@ -109,6 +109,34 @@ describe('the swaps the five rules give (gw11-expected)', () => {
   });
 });
 
+describe('waivers not yet processed (waivers-false)', () => {
+  // Build review, 9 Dec 2026: plan item 2 asked for a waivers-false recording. Every read
+  // here succeeds and the deadline is 9.5 hours off, so the waiver check alone is what
+  // keeps the hour quiet.
+  it('the gate is quiet until waivers are processed, even inside the deadline window', () => {
+    expect(plan('waivers-false').gate).toBe('waivers for GW11 are not processed yet');
+    expect(plan('edge').gate).toBeNull();
+  });
+
+  it('a card run before waivers writes nothing (the create call is never reached)', () => {
+    const py = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('m', ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+def boom(*a, **k):
+    raise AssertionError('a card was raised before waivers were processed')
+m.create_task = boom
+m.existing_card = boom
+code = m.main(['card', '--fixtures', sys.argv[1], '--now', '2026-11-20T09:00:00+00:00'])
+print('exit %d' % code)
+`;
+    const r = spawnSync('python3', ['-c', py, join(FIXTURES, 'waivers-false')], { encoding: 'utf8' });
+    expect(r.stderr).not.toMatch(/AssertionError/);
+    expect(r.stdout).toMatch(/quiet: waivers for GW11 are not processed yet\. No card\./);
+    expect(r.stdout.trim().split('\n').pop()).toBe('exit 0');
+  });
+});
+
 describe('the rule edges (edge)', () => {
   it('keeps an A-grade through one bad week (rule 3)', () => {
     const p = plan('edge');
