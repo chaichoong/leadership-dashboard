@@ -15,7 +15,7 @@ The version-controlled original of these instructions is docs/daily-ops-routine.
 
 - **Run every phase, in order, even if an earlier one failed.** Record the failure and continue.
 - **Run phases 2 and 4 as subagents** using the Agent tool. Ask each to return at most ten lines: what it did, what it found, what it could not do.
-- **Only phase 4 may change code**, and only through a pull request. Phases 1, 2, 3 and 5 are read-only with respect to the repo: no edits, no `git add`, no commit, no push, no branch, no PR. Approved builds are not yours: the `build-slot` routine builds one at 10:50 (see the end of phase 5).
+- **Only phase 4 may change code**, and only through a pull request. Phases 1, 2, 3 and 5 are read-only with respect to the repo: no edits, no `git add`, no commit, no push, no branch, no PR. Approved builds are not yours: the `build-slot` routine builds one at 10:50 and `build-slot-afternoon` a second at 15:30 (see the end of phase 5).
 - **When a phase finds something needing a code change**, it files a finding:
   `python3 scripts/findings.py add --routine <phase> --severity <level> --title "..." --where "..." --detail "..." --fix "..." --touches-code`
   The queue now dedupes: a repeat of something already open is folded in as a recurrence and returns the ORIGINAL id, so do not worry about filing a duplicate. Each routine is capped at 15 open findings; past that the add is REFUSED with the names of its own oldest three to close first, and the refused finding is kept in the overflow log rather than lost. Critical and high are never refused.
@@ -243,7 +243,7 @@ bottom before anything else: those findings hold robots' tasks behind TOOL walls
 not reproduce (reject it), is NOT CODE (say so in the report, with the tasks it blocks), or the
 time budget ends. If the first line reads `BLOCKING: NOT CHECKED`, work the rest in order and
 put that line in the report. Copy the BLOCKED BUT NOT IN THE QUEUE section into the report.
-The APPROVED BUILDS section near its end is the build slot's (its own routine at 10:50): never claim one of those here.
+The APPROVED BUILDS section near its end is the build slots' (their own routines at 10:50 and 15:30): never claim one of those here.
 
 Keep claiming while the 90-minute budget and the 08:20 ceiling allow and open findings remain.
 "Neither cap bound" is not a reason to stop: it means take the next one.
@@ -342,7 +342,9 @@ Rules for the summary block:
 **Say what the build slot did (2 Dec 2026).** Approved builds left this routine: until 2 Dec 2026 they
 were phase 6, at the tail of this run, and the slot never started on 5 of 12 mornings (the run overran,
 stopped, or had its late shell calls refused). They are now the `build-slot` routine, ONE build at 10:50
-(Kevin's 20 Nov 2026 ruling, unchanged). You never build one. Before writing the report run:
+(Kevin's 20 Nov 2026 ruling), and since 4 Dec 2026 `build-slot-afternoon`, a SECOND build at 15:30
+(Kevin, throughput fix 3). Two approved builds a day, and you never build either. Before writing the
+report run:
 
 ```
 python3 scripts/build-lane.py report
