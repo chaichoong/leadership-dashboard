@@ -30,6 +30,7 @@ which is how the tests run with no network.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -307,14 +308,45 @@ def horizon_score(player, gw, fixtures_by_gw):
     return total
 
 
+_MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+_RETURN_IN_NEWS = re.compile(r"\b(?:expected back|until)\s+(\d{1,2})\s+([a-z]{3})", re.I)
+
+
+def return_date(player, ref):
+    """When an out player is due back. The site's news_return field is null for every player
+    in the live recording (27 Nov 2026), so the date is read from the news line itself:
+    'Expected back 2 Dec', 'Suspended until 5 Dec'. The news gives no year, so it is the
+    first such date on or after 60 days before ref (a December run reading '2 Jan' means
+    next January). None when neither gives a date ('Unknown return date')."""
+    if player.get("news_return"):
+        back = parse_utc(player["news_return"])
+        if back:
+            return back
+    m = _RETURN_IN_NEWS.search(player.get("news") or "")
+    if not m or m.group(2).lower() not in _MONTHS or ref is None:
+        return None
+    day, month = int(m.group(1)), _MONTHS[m.group(2).lower()]
+    for year in (ref.year - 1, ref.year, ref.year + 1):
+        try:
+            back = datetime(year, month, day, tzinfo=timezone.utc)
+        except ValueError:
+            return None
+        if back >= ref - timedelta(days=60):
+            return back
+    return None
+
+
 def long_out(player, gw, deadlines):
-    """Rule 3's escape hatch: a long injury or leaving the league is not a bad week."""
+    """Rule 3's escape hatch: a long injury or leaving the league is not a bad week.
+    Long = left the league (status u), or out with no return date, or due back on or after
+    the deadline of the last gameweek in rule 2's five (so he misses all five)."""
     status = (player.get("status") or "a").lower()
     if status not in OUT_STATUSES:
         return False
-    if status in ("u", "n"):
-        return True                                    # unavailable or no longer in the league
-    back = parse_utc(player.get("news_return")) if player.get("news_return") else None
+    if status == "u":
+        return True                                    # left the league (loan or transfer)
+    back = return_date(player, deadlines.get(gw))
     if back is None:
         return True                                    # out with no return date given
     edge = deadlines.get(gw + HORIZON - 1)
@@ -736,7 +768,10 @@ def main(argv=None):
                     help="read from a recorded fixture directory instead of the live sites")
     ap.add_argument("--dry-run", action="store_true", help="card: build the card but write nothing")
     ap.add_argument("--force", action="store_true", help="card: skip the deadline-window gate")
+    ap.add_argument("--now", default=None,
+                    help="ISO time to run as (tests replay a recorded week); default the real clock")
     args = ap.parse_args(argv)
+    when = datetime.fromisoformat(args.now) if args.now else None
 
     if args.command == "selftest":
         failed = selftest(args.fixtures)
@@ -744,7 +779,7 @@ def main(argv=None):
         return 0 if not failed else 2
 
     try:
-        plan = build_plan(Reader(fixtures=args.fixtures))
+        plan = build_plan(Reader(fixtures=args.fixtures), when=when)
     except FplReadError as exc:
         print("NOT CHECKED: %s" % exc, file=sys.stderr)
         return 2
@@ -753,7 +788,7 @@ def main(argv=None):
         print_plan(plan)
         return 0
 
-    quiet = None if args.force else gate(plan)
+    quiet = None if args.force else gate(plan, when=when)
     if quiet:
         print("quiet: %s. No card." % quiet)
         return 0
