@@ -123,8 +123,11 @@ beforeEach(() => {
   // payment-run added 19 Sep 2026 (finding 20260919-daily-ops-551). Every name
   // in cr.APPROVED_SLOTS must be here, or the guard's registration control fires
   // (exit 2, "cannot verify") before any test reaches the behaviour it is about.
+  // The two build slots joined it on 9 Dec 2026 (finding 20261209-phase-1-1633),
+  // when that control was widened to cover cr.APPROVED_ROUTINES as well.
   writeSchedule(['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
-                 'uc-check', 'prod-sweep-weekly', 'payment-run']);
+                 'uc-check', 'prod-sweep-weekly', 'payment-run',
+                 'build-slot', 'build-slot-afternoon']);
 });
 
 // 4 Sep 2026 (finding 20260905-exceptions-464): four role-agent slot runs never
@@ -144,6 +147,10 @@ describe('slot attendance', () => {
       // A daily cron in the fixture on purpose: the live one is Friday-only, and
       // a weekday-dependent expectation would pass or fail by the day of the week.
       'payment-run': { cron: '0 21 * * *', mode: 'wrapped' },
+      // Registered so the widened register control (9 Dec 2026) passes, disabled
+      // so this test still grades the role-agent slots alone.
+      'build-slot': { cron: '50 10 * * *', mode: 'cooperative', enabled: false },
+      'build-slot-afternoon': { cron: '30 15 * * *', mode: 'cooperative', enabled: false },
     }, null, 2));
     writeEvents([{ job: 'daily-ops', state: 'mark' }, { job: 'inbound-triage' }]);
     const { code, res } = guard();
@@ -168,6 +175,10 @@ describe('slot attendance', () => {
       // A daily cron in the fixture on purpose: the live one is Friday-only, and
       // a weekday-dependent expectation would pass or fail by the day of the week.
       'payment-run': { cron: '0 21 * * *', mode: 'wrapped' },
+      // Registered so the widened register control (9 Dec 2026) passes, disabled
+      // so this test still grades the role-agent slots alone.
+      'build-slot': { cron: '50 10 * * *', mode: 'cooperative', enabled: false },
+      'build-slot-afternoon': { cron: '30 15 * * *', mode: 'cooperative', enabled: false },
     }, null, 2));
     const rows = [{ job: 'daily-ops', state: 'mark' }];
     for (const n of ['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
@@ -424,7 +435,8 @@ describe('approved role-agent slots run beside daily-ops', () => {
     // run a day read as two and one missed morning in two read as none missed.
     writeRoutines(['daily-ops', 'build-slot']);
     writeSchedule(['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
-                   'uc-check', 'prod-sweep-weekly', 'payment-run', 'build-slot']);
+                   'uc-check', 'prod-sweep-weekly', 'payment-run', 'build-slot',
+                   'build-slot-afternoon']);
     writeEvents([
       { job: 'daily-ops', state: 'mark' },
       { job: 'build-slot', state: 'mark', note: '', ts: hoursAgo(3) },
@@ -438,6 +450,46 @@ describe('approved role-agent slots run beside daily-ops', () => {
     ]);
     // An end mark alone is not a run that started in the window.
     expect(guard().res.slot_attendance['build-slot'].ran).toBe(0);
+  });
+
+  it('the SECOND approved build slot (15:30, Kevin 4 Dec 2026) runs beside daily-ops without stacking', () => {
+    // Finding 20261209-phase-1-1633. build-slot-afternoon was registered and installed but never
+    // named in the allowlist, so from its first run the guard reported ROUTINE STACKING on a job
+    // Kevin had approved. An alarm that is wrong every afternoon is an alarm nobody reads.
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.code).toBe(0);
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+    // A routine still NOT on the allowlist is still the alarm.
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    expect(guard().res.extras).toEqual(['drift-monitor']);
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot-afternoon']).toMatchObject({ cron: '30 15 * * *' });
+  });
+
+  it('CANNOT VERIFY when an approved ROUTINE is missing from the register', () => {
+    // The control used to read APPROVED_SLOTS only, so a routine could be added to one list and
+    // not the other with nothing said — which is how 1633 stayed open. Same reason, same verdict.
+    writeRoutines(['daily-ops']);
+    writeEvents([{ job: 'daily-ops', state: 'mark' }]);
+    writeSchedule(['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
+                   'uc-check', 'prod-sweep-weekly', 'payment-run']);   // both build slots missing
+    const { code, res } = guard();
+    expect(code).toBe(2);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toMatch(/missing from the job register/);
+    expect(res.reason).toMatch(/build-slot-afternoon/);
   });
 
   it('names the slots that ran, so a clean run still shows its working', () => {
@@ -554,7 +606,8 @@ describe('lock-exempt checks still count as having run', () => {
 
   it('treats ran-unlocked as evidence the job got going', () => {
     writeSchedule(['inbound-triage', 'task-manager', 'ceo-agent', 'prospecting',
-                   'prod-sweep-weekly', 'payment-run']);
+                   'prod-sweep-weekly', 'payment-run',
+                   'build-slot', 'build-slot-afternoon']);
     writeEvents([
       { job: 'daily-ops', state: 'mark' },
       { job: 'drift-scan', state: 'ran-unlocked' },
@@ -581,6 +634,10 @@ describe('a slot that died is not a slot that ran', () => {
       prospecting: { cron: '15 9 * * *', mode: 'wrapped', enabled: false },
       'prod-sweep-weekly': { cron: '0 11 * * *', mode: 'wrapped', enabled: false },
       'payment-run': { cron: '0 21 * * *', mode: 'wrapped', enabled: false },
+      // Registered so the widened control (9 Dec 2026) passes, disabled so these
+      // tests still grade task-manager alone.
+      'build-slot': { cron: '50 10 * * *', mode: 'cooperative', enabled: false },
+      'build-slot-afternoon': { cron: '30 15 * * *', mode: 'cooperative', enabled: false },
     }, null, 2));
   }
 

@@ -142,8 +142,15 @@ APPROVED_SLOTS = {
 # is a safety change of its own. Like daily-ops it never holds the queue lock and leaves start and
 # end marks. Sanctioned here by name, so it is not ROUTINE STACKING; anything else still is. Not in
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
+# build-slot-afternoon added 9 Dec 2026 (finding 20261209-phase-1-1633). It is Kevin's
+# 4 Dec 2026 throughput fix 3 — a SECOND approved build a day at 15:30 — and it was entered in
+# job-schedule.json and installed without being named here, so from its first run this guard
+# reported ROUTINE STACKING on a job Kevin had approved. That is the same allowlist-vs-register
+# disagreement as findings 20261015-phase-1-896 and 20261025-phase-1-1078, in the other
+# direction: a legitimate job shouted about every morning trains the reader to ignore the alarm.
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    "build-slot-afternoon": "A second approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody
@@ -675,7 +682,12 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
                    "detail": "%s is unreadable, so an approved slot cannot be "
                              "told from an unregistered one. Cannot verify, so "
                              "treat as broken rather than clean." % SCHEDULE_FILE}
-    unregistered = sorted(n for n in APPROVED_SLOTS if n not in registered)
+    # Routines are checked here too (9 Dec 2026, finding 20261209-phase-1-1633). The reason
+    # the two lists must agree is the same for a routine as for a slot: an allowlist entry for
+    # a job nobody registered is waved through here AND invisible to the digest that notices a
+    # job has stopped. Leaving routines out meant one list could be edited without the other.
+    unregistered = sorted(n for n in (set(APPROVED_SLOTS) | set(APPROVED_ROUTINES))
+                          if n not in registered)
     if unregistered:
         return 2, {"ok": False,
                    "reason": "approved slot(s) missing from the job register: %s"
@@ -683,8 +695,8 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
                    "detail": "An allowlist entry for a job nobody registered "
                              "would be waved through here AND be invisible to "
                              "the digest that notices a job has stopped. Add it "
-                             "to %s or remove it from APPROVED_SLOTS."
-                             % SCHEDULE_FILE}
+                             "to %s or remove it from APPROVED_SLOTS / "
+                             "APPROVED_ROUTINES." % SCHEDULE_FILE}
 
     rows, err = read_events(window_hours)
     if err:
