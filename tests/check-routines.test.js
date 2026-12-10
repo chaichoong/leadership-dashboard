@@ -419,6 +419,35 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
+  it('THE REGRESSION: the 15:30 afternoon build is approved, not stacking (finding 20261208-phase-1-1624)', () => {
+    // Kevin's throughput fix 3 of 4 Dec 2026 added a SECOND approved build at 15:30. It landed in
+    // job-schedule.json and as com.kevinbrittain.build-slot-afternoon, but not in APPROVED_ROUTINES,
+    // so for six mornings the guard exited 1 with "ROUTINE STACKING: build-slot-afternoon" and told
+    // daily-ops to disable an approved job. An exit 1 that is wrong every day also hides a real one.
+    // Back-tested by taking the entry back out, which fails here.
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.code).toBe(0);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect((sched.jobs || sched)['build-slot-afternoon'])
+      .toMatchObject({ cron: '30 15 * * *', mode: 'cooperative', queued: false });
+    // The control: an unnamed routine beside them is still the alarm.
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    expect(guard().res.extras).toEqual(['drift-monitor']);
+  });
+
   it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
     // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
     // run a day read as two and one missed morning in two read as none missed.
@@ -705,8 +734,8 @@ describe('the clock in an allowlist label agrees with the job\'s own cron', () =
 import importlib.util, json
 spec = importlib.util.spec_from_file_location('cr', ${JSON.stringify(GUARD)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-print(json.dumps({"slots": m.APPROVED_SLOTS, "sched": m.read_schedule()
-                  if hasattr(m, "read_schedule") else {}}))
+print(json.dumps({"slots": dict(m.APPROVED_SLOTS, **getattr(m, "APPROVED_ROUTINES", {})),
+                  "sched": m.read_schedule() if hasattr(m, "read_schedule") else {}}))
 `;
     const { slots } = JSON.parse(execFileSync('python3', ['-c', src], { encoding: 'utf8' }).trim());
     const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
@@ -724,8 +753,11 @@ print(json.dumps({"slots": m.APPROVED_SLOTS, "sched": m.read_schedule()
     }
     // The control: a label with no clock in it, or a cron this test cannot read,
     // would make the loop above vacuous and read as a pass for ever.
-    expect(checked.length).toBeGreaterThanOrEqual(3);   // 3 on 23 Oct 2026
+    expect(checked.length).toBeGreaterThanOrEqual(4);   // 3 on 23 Oct 2026, 5 on 10 Dec 2026
     expect(checked).toContain('prod-sweep-weekly');
+    // APPROVED_ROUTINES carries clocks too, and until 10 Dec 2026 this test could not see it.
+    expect(checked).toContain('build-slot');
+    expect(checked).toContain('build-slot-afternoon');
   });
 });
 
