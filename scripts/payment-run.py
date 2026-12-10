@@ -2254,6 +2254,8 @@ OFF_LIST_CHECK_DAYS = 14
 HAND_PAID_TWIN_DAYS = 14
 # The shortest --bank-line-names-other reason taken as a reason.
 OTHER_NAME_MIN = 15
+# The shortest --not-that-bill reason taken as a reason (finding 20261208-agent-dispatch-1631).
+NOT_THAT_BILL_MIN = 20
 
 
 class Refused(Exception):
@@ -2273,7 +2275,8 @@ def one_record(table, rec_id, what, fields=None):
     return rows[0] if rows else None
 
 
-def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(), other_name=None):
+def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(), other_name=None,
+                 not_that_bill=None):
     """'' when bank line `tx` may be recorded as paying row `row_id` (or a new
     row for `payee`), else the plain reason it may not. Pure, so the dry run and
     the write cannot disagree. `rows` is the WHOLE Payment Run, every page, and
@@ -2315,7 +2318,7 @@ def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(),
                 "counts as on the list, and each part pays its own bill" % who)
     if row_id:
         return row_problem(tx, rows, amount, row_id, other_name)
-    return twin_problem(tx, rows, amount, day, payee)
+    return twin_problem(tx, rows, amount, day, payee, not_that_bill=not_that_bill)
 
 
 def same_size(fields, amount):
@@ -2366,14 +2369,23 @@ def row_problem(tx, rows, amount, row_id, other_name=None):
     return ""
 
 
-def twin_problem(tx, rows, amount, day, payee):
+def twin_problem(tx, rows, amount, day, payee, not_that_bill=None):
     """'' when a NEW Paid row for this payment counts nothing twice, else the row
     it should be instead. An open bill of the same payee and size is left owed by
     a second row and paid twice; a row marked Paid by hand with no bank line, near
     the payment, is probably this payment already; a Historic row is the creditor
     lane's, so it comes back to the list first (review of PR #982). A Paid row
     linked to ANOTHER bank line is another payment: a contractor paid the same sum
-    every week is not one bill."""
+    every week is not one bill.
+
+    `not_that_bill` is the ONE open row the caller has declared, with a reason, to
+    be a different bill (finding 20261208-agent-dispatch-1631: an unrelated open
+    bill of the same payee and size refused a real payment and the door had no
+    route out but a card). It clears that row's refusal and NOTHING else: a second
+    colliding row still refuses and is named, a row Kevin rejected the match on
+    stays his decision, and a row marked Paid by hand or Historic is untouched.
+    Same shape as --bank-line-names-other: declared out loud, one row at a time,
+    with its reason written on the row that is written."""
     for r in rows:
         rf = r.get("fields", {})
         tokens = payee_tokens(rf.get("Payee"))
@@ -2388,9 +2400,12 @@ def twin_problem(tx, rows, amount, day, payee):
                 return ("an open bill for the same payee and amount is on the list (row %s) and Kevin rejected "
                         "the suggested payment on it: whether this payment is that bill is his decision, on a "
                         "card" % label)
+            if not_that_bill == r["id"]:
+                continue        # the caller has declared this row a different bill, with a reason
             return ("an open bill for the same payee and amount is on the list (row %s): if this payment is "
-                    "that bill, link it with --row %s; a second row would leave that bill owed and paid twice"
-                    % (label, r["id"]))
+                    "that bill, link it with --row %s; a second row would leave that bill owed and paid twice. "
+                    "If it is genuinely a DIFFERENT bill, say so with "
+                    "--not-that-bill %s --why \"<why>\"" % (label, r["id"], r["id"]))
         if status == "Paid" and not rf.get("Matched Transaction"):
             when = (rf.get("Paid Date") or rf.get("Email Date") or "")[:10]
             if not when or days_between(when, day) <= HAND_PAID_TWIN_DAYS:
@@ -2496,6 +2511,21 @@ def run_paid(args):
         raise Refused("a new row needs --payee (who was paid); to settle a row already on the list, give --row")
     if args.row and not REC_ID_RE.fullmatch(args.row):
         raise Refused("--row %r is not a record id" % args.row)
+    # --not-that-bill: the ONE open row declared a different bill, with its reason. Checked here
+    # so a declaration can never arrive without a reason, or name something that is not a row.
+    not_that_bill = str(getattr(args, "not_that_bill", "") or "").strip()
+    why = " ".join(str(getattr(args, "why", "") or "").split())
+    if not_that_bill and not REC_ID_RE.fullmatch(not_that_bill):
+        raise Refused("--not-that-bill %r is not a record id" % not_that_bill)
+    if not_that_bill and args.row:
+        raise Refused("--not-that-bill is for a NEW row (--payee): it clears the open bill of the same "
+                      "size that would otherwise refuse one. With --row you are linking that bill.")
+    if not_that_bill and len(why) < NOT_THAT_BILL_MIN:
+        raise Refused("--not-that-bill %s needs --why \"<why this is a different bill>\" in a sentence of at "
+                      "least %d characters: it goes on the row, because it is the only record that this "
+                      "payment was not the open bill's" % (not_that_bill, NOT_THAT_BILL_MIN))
+    if why and not not_that_bill:
+        raise Refused("--why only goes with --not-that-bill <row>")
     if not one_record(T_TASKS, args.task, "the task that asked"):
         raise Refused("--task %s is not a task (no row with that id in the Tasks table)" % args.task)
     tx = one_record(T_TRANSACTIONS, args.transaction, "the bank line", fields=OUTFLOW_FIELDS)
@@ -2520,13 +2550,37 @@ def run_paid(args):
         return dict(out, row=row["id"], unchanged=True,
                     note="row %s already records this payment; nothing written" % row["id"])
     other_name = " ".join(str(args.bank_line_names_other or "").split())
+    # A declaration may only name a row that is really on the list and really open: naming a
+    # Paid, Historic or absent row would clear nothing and read as though it had.
+    other_bill = ""
+    if not_that_bill:
+        named = next((r for r in rows if r["id"] == not_that_bill), None)
+        if named is None:
+            raise Refused("--not-that-bill %s is not a row on the Payment Run (Dashboard Invoices)"
+                          % not_that_bill)
+        if status_of(named) not in ("Unpaid", ""):
+            raise Refused("--not-that-bill %s is %s, not an open bill, so it is not what refuses a new row "
+                          "here; nothing was written" % (not_that_bill, status_of(named) or "blank"))
+        # The natural check, stated either way (never a word check on the reason): a bill whose own
+        # date falls AFTER the money left cannot be the bill that payment paid.
+        emailed = (named.get("fields", {}).get("Email Date") or "")[:10]
+        if emailed and emailed > day:
+            dates = ("Checked by code: that bill is dated %s, after this payment of %s, so it cannot be the "
+                     "bill this payment paid." % (emailed, day))
+        else:
+            dates = ("NOT CHECKED BY CODE: the two dates (%s and this payment of %s) do not themselves "
+                     "separate them, so this rests on the reason above."
+                     % (emailed or "no date on that bill", day))
+        other_bill = " Open bill %s is a different bill: %s %s" % (not_that_bill, why, dates)
     problem = paid_problem(tx, rows, amount, day, row_id=args.row, payee=payee,
-                           split_parts=split_siblings(tx), other_name=other_name)
+                           split_parts=split_siblings(tx), other_name=other_name,
+                           not_that_bill=not_that_bill or None)
     if problem:
         raise Refused(problem)
-    note = "%s: %s (%s).%s Recorded for task %s.%s%s" % (
+    note = "%s: %s (%s).%s Recorded for task %s.%s%s%s" % (
         OFF_LIST_NOTE, tx_line(tx), tx["id"], "" if row is not None else " %s." % OFF_LIST_NEW, args.task,
         (" The bank line names someone else: %s" % other_name) if row is not None and other_name else "",
+        other_bill,
         (" " + " ".join(args.note.split())) if args.note else "")
     if row is not None:
         # Appended, never replaced: a link already on the row stays.
@@ -3446,6 +3500,11 @@ def main(argv=None):
     p.add_argument("--note", help="one sentence added to the row's dated note")
     p.add_argument("--bank-line-names-other",
                    help="with --row: why this payment is that bill although the bank line names someone else")
+    p.add_argument("--not-that-bill", metavar="ROW",
+                   help="with --payee: the ONE open bill of the same payee and amount that is a DIFFERENT "
+                        "bill, so a new row for this payment is right. Needs --why.")
+    p.add_argument("--why", help="with --not-that-bill: why that open bill is a different bill. Written "
+                                 "on the row.")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(fn=cmd_paid)
 

@@ -705,3 +705,76 @@ describe('cost-record.py accepts "Approved with minor edits", for the lines Kevi
     expect(weeklyLine.out.refused).toMatch(/has no line/);
   });
 });
+
+// A DIFFERENT BILL OF THE SAME SIZE IS NOT A DUPLICATE (10 Dec 2026, finding
+// 20261208-agent-dispatch-1631). An open bill of the same payee and amount refused a real
+// second payment outright, and the only route out was a card for Kevin. The door now takes
+// --not-that-bill <row> --why "<why>": the ONE open row declared a different bill, with its
+// reason written on the row that is written. Nothing else is cleared.
+describe('an open bill declared a different bill lets the real second payment on the list', () => {
+  const open = (fields = {}) => row(ROW_OPEN, { Status: 'Unpaid', Payee: 'Oakline Limited', Amount: 63.4,
+    'Email Date': '2021-03-09', ...fields });
+  const DECLARE = (id = ROW_OPEN, why = 'that bill is the November clearance at 4 Ash Road, this payment is '
+    + 'the December one at 18 Birch Row') => ['--not-that-bill', id, '--why', why];
+
+  it('THE REGRESSION: with the declaration the row is written, and the reason is on it', () => {
+    const { ok } = paid({ ok: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE(), '--apply']) } });
+    expect(ok.code).toBe(0);
+    expect(ok.out.written).toBe(true);
+    expect(ok.writes).toHaveLength(1);
+    expect(ok.writes[0].method).toBe('POST');
+    const f = ok.writes[0].records[0].fields;
+    expect(f.Notes).toMatch(new RegExp(`Open bill ${ROW_OPEN} is a different bill`));
+    expect(f.Notes).toMatch(/December one at 18 Birch Row/);
+    // The open bill is left exactly as it was: nothing marks it paid.
+    expect(byId(ok, ROW_OPEN).fields.Status).toBe('Unpaid');
+    expect(ok.owed).toContain(ROW_OPEN);
+  });
+
+  it('a bill dated after the money left is said to be checked by code; otherwise the note says it is not', () => {
+    const r = paid({
+      later: { db: DB({ rows: [OTHER, open({ 'Email Date': '2021-03-20' })] }),
+        argv: NEW([...DECLARE(), '--apply']) },
+      before: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE(), '--apply']) },
+    });
+    expect(r.later.writes[0].records[0].fields.Notes)
+      .toMatch(/Checked by code: that bill is dated 2021-03-20, after this payment of 2021-03-11/);
+    expect(r.before.writes[0].records[0].fields.Notes)
+      .toMatch(/NOT CHECKED BY CODE: the two dates .* do not themselves separate them/);
+  });
+
+  it('THE CONTROLS: the declaration clears that row and nothing else', () => {
+    const second = row(ROW_RIVAL, { Status: 'Unpaid', Payee: 'Oakline Ltd', Amount: 63.4,
+      'Email Date': '2021-03-08' });
+    const r = paid({
+      // No reason: refused, because the reason is the only record of the judgement.
+      noWhy: { db: DB({ rows: [OTHER, open()] }), argv: NEW(['--not-that-bill', ROW_OPEN, '--apply']) },
+      thin: { db: DB({ rows: [OTHER, open()] }),
+        argv: NEW(['--not-that-bill', ROW_OPEN, '--why', 'different', '--apply']) },
+      // A SECOND colliding open bill still refuses, and is named.
+      twoOpen: { db: DB({ rows: [OTHER, open(), second] }), argv: NEW([...DECLARE(), '--apply']) },
+      // Kevin rejected the match on it: his decision, never a declaration's.
+      rejected: { db: DB({ rows: [OTHER, open({ 'AI Match Rejected': true })] }),
+        argv: NEW([...DECLARE(), '--apply']) },
+      // A row that is not open, and a row that is not on the list at all.
+      notOpen: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE(ROW_OTHER), '--apply']) },
+      absent: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE(ROW_CLAIM), '--apply']) },
+      notAnId: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE('ROW_OPEN'), '--apply']) },
+      // It is for a NEW row; with --row you are linking that bill, not setting it aside.
+      withRow: { db: DB({ rows: [OTHER, OPEN_LAB()] }), argv: LINK([...DECLARE(), '--apply']) },
+      // And the plain refusal still stands with no declaration at all.
+      none: { db: DB({ rows: [OTHER, open()] }), argv: NEW(['--apply']) },
+    });
+    expect(refused(r.noWhy)).toMatch(/needs --why/);
+    expect(refused(r.thin)).toMatch(/at least 20 characters/);
+    expect(refused(r.twoOpen)).toMatch(new RegExp(`--not-that-bill ${ROW_RIVAL}`));
+    expect(refused(r.rejected)).toMatch(/Kevin rejected the suggested payment/);
+    expect(refused(r.notOpen)).toMatch(/is Paid, not an open bill/);
+    expect(refused(r.absent)).toMatch(/is not a row on the Payment Run/);
+    expect(refused(r.notAnId)).toMatch(/is not a record id/);
+    expect(refused(r.withRow)).toMatch(/--not-that-bill is for a NEW row/);
+    expect(refused(r.none)).toMatch(new RegExp(`link it with --row ${ROW_OPEN}`));
+    ['noWhy', 'thin', 'twoOpen', 'rejected', 'notOpen', 'absent', 'notAnId', 'withRow', 'none']
+      .forEach((k) => expect(r[k].writes, k).toEqual([]));
+  });
+});
