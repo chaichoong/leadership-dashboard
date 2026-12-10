@@ -128,6 +128,27 @@ describe('agent-estate-drift', () => {
     expect(r.json.hits[0].fix).toMatch(/read-only drift report/);
   });
 
+  it('contractors reply by email (9 Dec 2026): telling anyone to give out Roy\'s mobile fires', () => {
+    // Finding 20261210-ceo-memory-sweep-1641. The Compliance agent's file held the retired
+    // 22 Oct lesson and Kevin's 9 Dec ruling at once, so an agent reading both could follow
+    // the old one. KNOWN LIMIT, stated on purpose: a `- YYYY-MM-DD:` Lessons line is exempt
+    // from this scan by design, so this pattern guards the prose surfaces (ESTATE.md, the
+    // department heads, CLAUDE.md, memory, the skills), NOT an agent's own lessons list. The
+    // lessons line itself was marked RETIRED in place by hand.
+    const e = estate();
+    writeFileSync(join(e.agents, 'dept-5.md'),
+      '# dept\nWhen access is the sticking point, ask the contractor to ring Roy to agree a date.\n'
+      + 'That rule is retired: we no longer give Roy mobile to contractors.\n'
+      + 'Contractors reply to us by email; we copy the agent who holds the keys.\n');
+    const r = run(e);
+    expect(r.code).toBe(1);
+    // Only the stale line: the history line and the correct line are the controls, and
+    // without them a pattern that matched everything would read as a pass.
+    expect(r.json.hits.map((h) => h.line)).toEqual([2]);
+    expect(r.json.hits[0].retired).toBe('2026-12-09');
+    expect(r.json.hits[0].fix).toMatch(/replies to us by email/);
+  });
+
   it('the worker prompt is scanned too: a numbered Mica destination fires', () => {
     const e = estate();
     writeFileSync(join(e.repo, 'scripts/slack-automation/money-daily-worker.js'),

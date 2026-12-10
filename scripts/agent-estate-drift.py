@@ -256,6 +256,15 @@ RETIRED = [
     # info@ assistant is paused): a line telling anyone Roy works by forwarding FROM info@.
     (r"(?i)Roy forwards? (a message |the message |a tenant'?s? \w+ |it )?FROM info@", "2026-10-06",
      "Roy emails info@ from his own Gmail and Inbox Triage works it; the info@-to-info@ door is paused"),
+    # Contractors reply by email (Kevin, 9 Dec 2026, task recUDSarmLNqypaLG: "Don't provide
+    # Roy's email/mobile number. They can just respond by email"; Decisions/2026-12-09
+    # Contractors reply by email, Roy's email and mobile are not given out). The Compliance
+    # agent's file carried the retired 22 Oct lesson and the new ruling at once (finding
+    # 20261210-ceo-memory-sweep-1641), so an agent reading both could follow the old one.
+    (r"(?i)give (Roy'?s?|his) mobile( number)?|ask the contractor to ring Roy|"
+     r"ring Roy to agree a date", "2026-12-09",
+     "a contractor replies to us by email: Roy's mobile and email are never given out, and the "
+     "agent who holds the keys for that house is copied in"),
     # Every wall gets a door (Kevin, 7 Oct 2026): a protected-file fix is no longer a session
     # Kevin has to open. 19 TOOL walls sat behind this wording for up to twelve days.
     (r"(?i)a fix to a protected file needs a Claude Code session|needs? a Claude Code session to fix the robot",
