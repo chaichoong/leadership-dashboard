@@ -1038,6 +1038,81 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
     const scored = (extra = {}) => ({ id: 7, on: today(), a: [1, 2], b: [3, 4], sets: [[6, 4], [6, 3]], rated: true, kind: 'match', winner: 'a', finished: true,
       changes: { 1: 0.177, 2: 0.186, 3: -0.177, 4: -0.177 }, feedback: {}, enteredBy: 1, feedbackOpen: true, voted: [], ...extra });
 
+    // Score history (Kevin, 10 Dec 2026), shaped from the two real nights: 8-point games with a 4-4, and a
+    // match the week before. Ids put in out of time order, so the games must come back in the order played.
+    const night = [
+      scored({ id: 2, on: '2026-12-08', kind: 'p8', at: '19:09', a: [5, 4], b: [6, 1], sets: [[3, 5]], winner: 'b', changes: { 1: 0.01, 4: -0.011, 5: -0.011, 6: 0.011 }, feedbackOpen: false }),
+      scored({ id: 3, on: '2026-12-08', kind: 'p8', at: '19:19', a: [1, 7], b: [4, 6], sets: [[4, 4]], winner: null, changes: {}, feedbackOpen: false }),
+      scored({ id: 4, on: '2026-12-08', kind: 'p8', at: '19:12', a: [1, 6], b: [4, 7], sets: [[6, 2]], winner: 'a', changes: { 1: 0.012, 6: 0.012, 4: -0.012, 7: -0.012 }, feedbackOpen: false }),
+      scored({ id: 1, on: '2026-11-29', a: [1, 8], b: [6, 3], sets: [[6, 1], [6, 1]], changes: { 1: 0.26, 8: 0.26, 6: -0.26, 3: -0.26 }, feedbackOpen: false }),
+    ];
+    const isOpen = (loc) => loc.evaluate((d) => d.open);
+
+    test('score history: a night a line, the newest open, with its table and its games in the order played', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night } });
+      await openAsTestAnn(page);
+      const nights = page.locator('#scores details.night');
+      await expect(nights).toHaveCount(2);
+      await expect(nights.nth(0).locator('summary')).toHaveText('Tue 8 Dec · 3 games · Top: Test Fay, 2 won, 0 lost, 1 no result');
+      expect(await isOpen(nights.nth(0))).toBe(true);
+      await expect(nights.nth(0).locator('tbody tr')).toHaveText([/Test Fay\s*2\s*0\s*\+0\.023/, /Test Ann\s*2\s*0\s*\+0\.022/, /Test Eve\s*0\s*1\s*−0\.011/, /Test Gus\s*0\s*1\s*−0\.012/, /Test Dan\s*0\s*2\s*−0\.023/]);
+      await expect(nights.nth(0).locator('li')).toHaveText([/^19:09 Test Eve \+ Test Dan 8-point game 3-5 Test Fay \+ Test Ann/, /^19:12 /, /^19:19 Test Ann \+ Test Gus 8-point game 4-4 Test Dan \+ Test Fay[\s\S]*No winner: no level change\./]);
+      await expect(nights.nth(1).locator('summary')).toHaveText('Sun 29 Nov · 1 match');
+      expect(await isOpen(nights.nth(1))).toBe(false);
+      await nights.nth(1).locator('summary').click();
+      await expect(nights.nth(1).locator('li')).toContainText('Test Ann + Test Hal 6-1 6-1 Test Fay + Test Cat');
+      // Opened by hand, closed by hand: both survive the page reading the state again.
+      await nights.nth(0).locator('summary').click();
+      const reads = (await page.evaluate(() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/state')).length));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect.poll(() => page.evaluate(() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/state')).length)).toBeGreaterThan(reads);
+      expect(await isOpen(nights.nth(0))).toBe(false);
+      expect(await isOpen(nights.nth(1))).toBe(true);
+    });
+
+    test('score history: Whose scores keeps one player\'s nights and games, with their record for the night', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night } });
+      await openAsTestAnn(page);
+      const nights = page.locator('#scores details.night');
+      await expect(nights).toHaveCount(2);
+      await page.locator('#hist-who').selectOption('5');                 // Test Eve: one game, on 8 Dec
+      await expect(nights).toHaveCount(1);
+      await expect(nights.nth(0).locator('summary')).toHaveText('Tue 8 Dec · 1 game · Test Eve: 0 won, 1 lost −0.011');
+      await expect(nights.nth(0).locator('li')).toHaveCount(1);
+      await expect(nights.nth(0).locator('tbody tr')).toHaveCount(5);    // the night's table stays whole
+      await expect(nights.nth(0).locator('tr.me')).toContainText('Test Eve');
+      await page.locator('#hist-who').selectOption('0');
+      await expect(nights).toHaveCount(2);
+    });
+
+    test('score history: Show <month> adds the next older month with scores, then the one before; a failed read says so; a delete takes it off', async ({ page }) => {
+      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night.slice(0, 3), older: '2026-11' } });
+      const asked = [];
+      await page.route(/\/api\/scores\?/, (route) => {
+        const m = new URL(route.request().url()).searchParams.get('month');
+        asked.push(m);
+        if (m === '2026-11') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, month: m, scores: [night[3]], older: '2026-09' }) });
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Scores are down' }) });
+      });
+      await page.addInitScript((k) => { localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
+      await openAsTestAnn(page);
+      const nights = page.locator('#scores details.night');
+      await expect(nights).toHaveCount(1);
+      await expect(page.locator('[data-older]')).toHaveText('Show November 2026');
+      await page.locator('[data-older]').click();
+      await expect(nights).toHaveCount(2);
+      await expect(nights.nth(1).locator('summary')).toHaveText('Sun 29 Nov · 1 match');
+      await expect(page.locator('[data-older]')).toHaveText('Show September 2026');
+      await page.locator('[data-older]').click();
+      await expect(page.locator('#toast')).toContainText("Couldn't load the older scores: Scores are down");
+      await expect(page.locator('[data-older]')).toHaveText('Show September 2026');
+      expect(asked).toEqual(['2026-11', '2026-09']);
+      await nights.nth(1).locator('summary').click();
+      page.once('dialog', (d) => d.accept());
+      await page.locator('[data-score-delete="1"]').click();
+      await expect(nights).toHaveCount(1);
+    });
+
     // Kevin, 28 Nov 2026: "start everyone at 2.5"; no picker, so nobody low-balls their own start.
     test('Your level shows the 2.5 start with its Playtomic band and no picker', async ({ page }) => {
       await mockPadel(page, { siClosedFrom: 7, levels: { players: [{ id: 1, level: 2.5, matches: 0, reliability: 0, last: null }], scores: [] } });

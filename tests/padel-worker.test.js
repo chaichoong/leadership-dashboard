@@ -23,7 +23,7 @@ import {
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
   pointsResult, pointsChanges, POINTS_PER_MATCH, KC_WEIGHT, isPointsGame,
-  monthBoards, awardsText, monthBefore, monthLabel, computeLevels,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -388,6 +388,8 @@ function mapRepo() {
       // Levels and scores are tested on the real SQL (makeRepo over SQLite) below; this copy only answers the reads.
       async listLevels() { return [...people.values()].map((p) => ({ id: p.id, level: null, level_matches: 0, level_active_at: null })); },
       async listMatches() { return []; },
+      async listMatchesIn() { return []; },
+      async lastScoreBefore() { return null; },
       async listFeedback() { return []; },
       async listSessions() { return []; },
       async listSessionsFrom() { return []; },
@@ -523,6 +525,7 @@ function sqlRepo() {
     },
     putAlert: (row) => db.prepare('INSERT INTO alerts (slot, sent_at, names, venues, relay_reply) VALUES (?, ?, ?, ?, ?)').run(row.slot, row.sent_at, row.names || '', row.venues || '', row.relay_reply ?? null),
     repo: makeRepo(d1),
+    exec: (sql) => db.exec(sql),
   };
 }
 
@@ -2796,3 +2799,96 @@ describe('league boards on the live database shape (makeRepo SQL on SQLite)', ()
   });
 });
 
+
+// Score history (Kevin, 8 Dec 2026: "Is there a way for the historical games to be able to be seen so players
+// can look back over the historical scores?"; built 10 Dec 2026). Shaped from the two real nights, a match
+// on 29 Nov and 8-point games on 8 Dec with a 4-4 and an unfinished game; every name here is invented.
+describe('scoreView (pure)', () => {
+  const m = { id: 3, playedOn: '2026-12-08', a: [1, 2], b: [3, 4], sets: [[5, 3]], rated: true, kind: 'p8', enteredBy: 1, enteredAt: '2026-12-08T20:00:00Z', changes: { 1: 0.01 }, feedback: {}, fingerprint: '1,2|3,4|5-3@p8@19:09' };
+  it('a single game carries the time it started; a match, or a game with no time on record, carries none', () => {
+    expect(scoreView(m, [], 0)).toMatchObject({ id: 3, on: '2026-12-08', at: '19:09', winner: 'a', finished: true, feedbackOpen: false });
+    expect(scoreView({ ...m, kind: 'p3', sets: [[3, 1]], fingerprint: '1,2|3,4|3-1@p3@20:41' }, [], 0).at).toBe('20:41');
+    expect(scoreView({ ...m, kind: 'match', sets: [[6, 1], [6, 1]], fingerprint: '1,2|3,4|6-1 6-1#99' }, [], 0)).toMatchObject({ at: null, winner: 'a' });
+    expect(scoreView({ ...m, fingerprint: null }, [], 0).at).toBeNull();
+  });
+  it('feedback is open only on a rated match with a winner, inside a day of it going in', () => {
+    const match = { ...m, kind: 'match', sets: [[6, 1], [6, 1]] };
+    const at = Date.parse(match.enteredAt);
+    expect(scoreView(match, [7], at + 1000)).toMatchObject({ feedbackOpen: true, voted: [7] });
+    expect(scoreView(match, [], at + FEEDBACK_MS + 1).feedbackOpen).toBe(false);
+    expect(scoreView({ ...match, rated: false }, [], at + 1000).feedbackOpen).toBe(false);
+    expect(scoreView(m, [], at + 1000).feedbackOpen).toBe(false);                 // a single game never asks
+  });
+});
+
+describe('score history: older months on request (makeRepo SQL on SQLite)', () => {
+  let t;
+  let ids;
+  let n = 0;
+  const match = (on, extra = {}) => t.call('/api/score', { key: `key-hist-${++n}-0000`, entered_by: ids[0], played_on: on, team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], sets: [[6, 1], [6, 1]], rated: true, ...extra });
+  const game = (at, points, extra = {}) => t.call('/api/score', { key: `key-hist-${++n}-0000`, entered_by: ids[0], played_on: '2026-12-08', kind: 'p8', team_a: [ids[0], ids[1]], team_b: [ids[2], ids[3]], points, at, ...extra });
+  const month = (m) => t.call(`/api/scores?month=${m}`);
+  beforeEach(async () => {
+    t = harness(sqlRepo);
+    t.setNow(Date.parse('2026-10-20T19:00:00Z'));
+    ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five']);
+    expect((await match('2026-10-20')).status).toBe(200);
+    t.setNow(Date.parse('2026-11-29T18:00:00Z'));
+    expect((await match('2026-11-29', { team_b: [ids[2], ids[4]] })).status).toBe(200);
+    t.setNow(Date.parse('2026-12-08T20:30:00Z'));
+    expect((await game('19:09', [5, 3])).status).toBe(200);
+    expect((await game('19:19', [4, 4], { team_b: [ids[2], ids[4]] })).status).toBe(200);
+    expect((await game('20:00', [3, 1], { team_b: [ids[3], ids[4]] })).status).toBe(200);
+    t.setNow(Date.parse('2026-12-10T08:00:00Z'));
+  });
+
+  it('the page carries the last 30 days with start times, and the month the history loads first', async () => {
+    const lv = (await t.call('/api/state')).json.levels;
+    expect(lv.scores.map((x) => x.on)).toEqual(['2026-12-08', '2026-12-08', '2026-12-08', '2026-11-29']);
+    expect(lv.scores.map((x) => x.at)).toEqual(['20:00', '19:19', '19:09', null]);
+    expect(lv.older).toBe('2026-10');                                    // 20 Oct is before the 30 days
+  });
+
+  it('a month is read on its own, newest first, feedback closed, and names the next older month with scores', async () => {
+    const dec = await month('2026-12');                                  // December's end is 1 Jan of the next year
+    expect(dec.status).toBe(200);
+    expect(dec.json).toMatchObject({ ok: true, month: '2026-12', older: '2026-11' });
+    expect(dec.json.scores.map((x) => x.at)).toEqual(['20:00', '19:19', '19:09']);
+    expect(dec.json.scores[0]).toMatchObject({ sets: [[3, 1]], winner: null, finished: false, changes: {} });
+    expect(dec.json.scores[1]).toMatchObject({ sets: [[4, 4]], winner: null, finished: true, changes: {} });
+    expect(dec.json.scores[2]).toMatchObject({ kind: 'p8', sets: [[5, 3]], winner: 'a', finished: true, feedbackOpen: false, voted: [] });
+    const nov = await month('2026-11');
+    expect(nov.json.scores).toHaveLength(1);
+    expect(nov.json.scores[0]).toMatchObject({ on: '2026-11-29', kind: 'match', sets: [[6, 1], [6, 1]], at: null, winner: 'a', feedbackOpen: false });
+    expect(nov.json.older).toBe('2026-10');
+    const oct = await month('2026-10');
+    expect(oct.json.scores.map((x) => x.on)).toEqual(['2026-10-20']);
+    expect(oct.json.older).toBeNull();
+    expect((await month('2026-09')).json).toMatchObject({ ok: true, scores: [], older: null });
+  });
+
+  it('a fresh match has its feedback in the 30-day list, never in a month read', async () => {
+    expect((await match('2026-12-10', { team_b: [ids[3], ids[4]] })).status).toBe(200);
+    expect((await t.call('/api/state')).json.levels.scores[0]).toMatchObject({ on: '2026-12-10', feedbackOpen: true });
+    expect((await month('2026-12')).json.scores[0]).toMatchObject({ on: '2026-12-10', feedbackOpen: false });
+  });
+
+  it('a deleted score and a tapped Kings and challengers game are in no month and lead the history nowhere', async () => {
+    const oct = (await month('2026-10')).json.scores[0];
+    expect((await t.call('/api/admin', { action: 'score-delete', id: oct.id }, { admin: ADMIN })).status).toBe(200);
+    expect((await month('2026-10')).json.scores).toEqual([]);
+    expect((await t.call('/api/state')).json.levels.older).toBeNull();
+    expect((await month('2026-11')).json.older).toBeNull();
+    t.exec("INSERT INTO matches (key, played_on, team_a, team_b, sets, kind, entered_by, entered_at, fingerprint) VALUES ('key-kc-tap-0000', '2026-09-15', '[1,2]', '[3,4]', '[[1,0]]', 'kc', 1, '2026-09-15T19:00:00Z', 'kc-tap-1')");
+    expect((await month('2026-11')).json.older).toBeNull();
+    expect((await month('2026-09')).json.scores).toEqual([]);
+  });
+
+  it('a month that is not written like 2026-11 is refused', async () => {
+    for (const m of ['2026-13', '2026-00', '26-11', '2026-1', '', '2026-11-01', '2026-11%27']) {
+      const r = await t.call(`/api/scores?month=${m}`);
+      expect(r.status, m).toBe(400);
+      expect(r.json.error).toBe('Pick a month like 2026-11');
+    }
+  });
+});

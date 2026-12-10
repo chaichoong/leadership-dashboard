@@ -180,6 +180,18 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 .scores { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .scores > li { padding: var(--space-2) 0; border-bottom: 1px solid var(--border-subtle); }
 .scores .won { font-weight: var(--fw-semibold); }
+/* Score history (Kevin, 10 Dec 2026): a night a line, opened for its table and its games. */
+.hist-who select { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
+.night { border-bottom: 1px solid var(--border-subtle); }
+.night > summary { cursor: pointer; padding: var(--space-3) 0; overflow-wrap: anywhere; }
+.night > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.night .scores { margin-top: 0; }
+.night-table { width: 100%; border-collapse: collapse; margin: 0 0 var(--space-2); font-size: var(--fs-sm); }
+.night-table th, .night-table td { padding: 2px var(--space-2) 2px 0; border-bottom: 1px solid var(--border-subtle); text-align: left; font-weight: var(--fw-regular); }
+.night-table thead th { color: var(--text-secondary); }
+.night-table td, .night-table thead th + th { text-align: right; font-variant-numeric: tabular-nums; }
+.night-table tr.me th, .night-table tr.me td { font-weight: var(--fw-semibold); }
+.history > .btn { margin-top: var(--space-3); }
 .score-form { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
 .score-form select, .score-form .sets input, .fb select, .people .lvl-in { min-height: var(--tap); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-surface); font-size: var(--fs-md); }
 .score-form .pair { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
@@ -269,7 +281,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         <p id="no-level" class="note" hidden></p>
         <h3 class="sub">Scores</h3>
         <div id="score-box"></div>
-        <ul id="scores" class="scores"></ul>
+        <div id="scores" class="history"></div>
       </section>
       <section id="boards-card" class="card" aria-labelledby="boards-h">
         <h2 id="boards-h">League</h2>
@@ -483,7 +495,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!el || el === document.body || !el.dataset) return null;
     if (el.dataset.bookSlot) return '[data-book-slot="' + CSS.escape(el.dataset.bookSlot) + '"][data-book-venue="' + CSS.escape(el.dataset.bookVenue || '') + '"]';
     for (const k of ['slot', 'day', 'venue', 'person', 'goto', 'unbook', 'mark', 'bookSecond', 'bookCancel', 'bookField', 'bookPlayer', 'bookPrice', 'paidOpen', 'paidPlayer', 'paidPrice', 'retry', 'rename', 'realName',
-      'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel',
+      'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel', 'older', 'nightHead',
       'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB', 'mdTallyOpen', 'mdTallyPt', 'mdTallySave', 'mdTallyCancel']) {
       if (el.dataset[k]) return '[data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) + '="' + CSS.escape(el.dataset[k]) + '"]';
     }
@@ -592,8 +604,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     [7, 'Elite', 'Professional: the top of the world tour'],
   ];
   const lvlText = (x) => (x == null ? 'no level' : x.toFixed(2));
-  const signed = (d) => (d > 0 ? '+' : d < 0 ? '−' : '±') + Math.abs(d).toFixed(2);
-  const changeSpan = (d) => (d == null ? '' : `<span class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${signed(d)}</span>`);
+  const signed = (d, dp = 2) => (d > 0 ? '+' : d < 0 ? '−' : '±') + Math.abs(d).toFixed(dp);
+  // A night's total uses three places: single games move levels by about 0.01 (score history, 10 Dec 2026).
+  const changeSpan = (d, dp = 2) => (d == null ? '' : `<span class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${signed(d, dp)}</span>`);
   const levelOf = (id) => ((S.levels && S.levels.players) || []).find((x) => x.id === id) || null;
   const initialsOf = (id) => { const p = anyone(id); return p ? initials(p.name) : '?'; };   // two players can share a first name
   const fullName = (id) => { const p = anyone(id); return p ? p.name : 'someone'; };
@@ -704,13 +717,91 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       }
     }
     const del = isAdmin() ? ` <button type="button" class="btn small" data-score-delete="${esc(sc.id)}"${busy ? ' disabled' : ''}>Delete</button>` : '';
-    return `<li><small>${esc(dayLong(sc.on))}</small><br>${a} <strong>${esc(games)}</strong> ${b}${del}
+    return `<li>${sc.at ? `<small>${esc(sc.at)}</small> ` : ''}${a} <strong>${esc(games)}</strong> ${b}${del}
       ${moved ? `<br><small>${moved}</small>` : ''}${how ? `<br><small>${esc(how)}</small>` : ''}${fb}</li>`;
+  }
+  // Score history (Kevin, 10 Dec 2026): the scores a night a line, newest first, each opening to the night's
+  // table and its games in the order played; "Whose scores" keeps one player's nights and games; "Show
+  // <month>" adds the next older month that has scores. The last 30 days come with the page; older months
+  // are read only when asked for.
+  const older = new Map();             // id -> score, from the months loaded with "Show <month>"
+  let olderNext;                       // the next month to load, once one has been loaded
+  let olderBusy = false;
+  let histWho = 0;                     // 0: everyone, else a player's id
+  const openNights = new Set();
+  let nightsOpened = false;            // the newest night starts open, once
+  const playedIn = (sc, id) => sc.a.includes(id) || sc.b.includes(id);
+  function allScores() {
+    const byId = new Map(older);
+    for (const sc of (S.levels && S.levels.scores) || []) byId.set(sc.id, sc);   // the last 30 days' copy carries the feedback
+    return [...byId.values()];
+  }
+  function countText(list) {
+    const m = list.filter((sc) => !GAME_KINDS[sc.kind]).length;
+    const g = list.length - m;
+    return [m ? m + (m === 1 ? ' match' : ' matches') : '', g ? g + (g === 1 ? ' game' : ' games') : ''].filter(Boolean).join(', ');
+  }
+  // Each player's night: won and lost by the same result the levels use (no winner: no result), and the
+  // level changes added up. Most wins first, then the biggest rise.
+  function nightTally(list) {
+    const rows = new Map();
+    for (const sc of list) {
+      for (const [side, ids] of [['a', sc.a], ['b', sc.b]]) {
+        for (const id of ids) {
+          const r = rows.get(id) || { id, won: 0, lost: 0, none: 0, change: 0 };
+          if (!sc.winner) r.none += 1; else if (sc.winner === side) r.won += 1; else r.lost += 1;
+          r.change += (sc.changes[id] || 0) + (sc.feedback[id] || 0);
+          rows.set(id, r);
+        }
+      }
+    }
+    return [...rows.values()].map((r) => ({ ...r, change: Math.round(r.change * 1000) / 1000 }))
+      .sort((x, y) => y.won - x.won || y.change - x.change || fullName(x.id).localeCompare(fullName(y.id)));
+  }
+  const record = (r) => `${r.won} won, ${r.lost} lost${r.none ? `, ${r.none} no result` : ''}`;
+  function nightHtml(on, list) {
+    const tally = nightTally(list);
+    const games = (histWho ? list.filter((sc) => playedIn(sc, histWho)) : list)
+      .sort((x, y) => (x.at || '').localeCompare(y.at || '') || x.id - y.id);
+    let head = `<strong>${esc(dayLong(on))}</strong> · ${esc(countText(games))}`;
+    const mine = histWho ? tally.find((r) => r.id === histWho) : null;
+    if (mine) head += ` · ${esc(fullName(histWho))}: ${esc(record(mine))}${mine.change ? ' ' + changeSpan(mine.change, 3) : ''}`;
+    else if (list.length > 1 && tally[0].won) head += ` · Top: ${esc(fullName(tally[0].id))}, ${esc(record(tally[0]))}`;
+    const table = `<table class="night-table"><thead><tr><th scope="col">Player</th><th scope="col">Won</th><th scope="col">Lost</th><th scope="col">Level</th></tr></thead><tbody>${tally.map((r) =>
+      `<tr${r.id === histWho ? ' class="me"' : ''}><th scope="row">${esc(fullName(r.id))}</th><td>${esc(r.won)}</td><td>${esc(r.lost)}</td><td>${r.change ? changeSpan(r.change, 3) : ''}</td></tr>`).join('')}</tbody></table>`;
+    return `<details class="night" data-night="${esc(on)}"${openNights.has(on) ? ' open' : ''}><summary data-night-head="${esc(on)}">${head}</summary>${table}<ul class="scores">${games.map(scoreLine).join('')}</ul></details>`;
   }
   function renderScores() {
     $('score-box').innerHTML = scoreForm ? scoreFormHtml() : `<button type="button" class="btn" data-score-open="1"${busy ? ' disabled' : ''}>Add a score</button>`;
-    const list = (S.levels && S.levels.scores) || [];
-    $('scores').innerHTML = list.length ? list.map(scoreLine).join('') : '<li class="note">No scores in the last month.</li>';
+    const all = allScores();
+    const ids = [...new Set(all.flatMap((sc) => [...sc.a, ...sc.b]))].sort((x, y) => fullName(x).localeCompare(fullName(y)));
+    if (!ids.includes(histWho)) histWho = 0;
+    const byNight = new Map();
+    for (const sc of all) { if (!byNight.has(sc.on)) byNight.set(sc.on, []); byNight.get(sc.on).push(sc); }
+    const nights = [...byNight.keys()].sort().reverse();
+    if (!nightsOpened && nights.length) { openNights.add(nights[0]); nightsOpened = true; }
+    const shown = nights.filter((on) => !histWho || byNight.get(on).some((sc) => playedIn(sc, histWho)));
+    const next = olderNext === undefined ? (S.levels && S.levels.older) || null : olderNext;
+    const pick = ids.length > 1 ? `<label class="sf-row hist-who">Whose scores <select id="hist-who">${[[0, 'Everyone'], ...ids.map((id) => [id, fullName(id)])]
+      .map(([v, l]) => `<option value="${esc(v)}"${v === histWho ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : '';
+    const empty = older.size ? 'No scores in these months.' : 'No scores in the last month.';
+    const more = next ? `<button type="button" class="btn small" data-older="${esc(next)}"${olderBusy ? ' disabled' : ''}>${olderBusy ? 'Loading...' : 'Show ' + esc(monthName(next))}</button>` : '';
+    $('scores').innerHTML = pick + (shown.length ? shown.map((on) => nightHtml(on, byNight.get(on))).join('') : `<p class="note">${esc(empty)}</p>`) + more;
+  }
+  async function loadOlder(month) {
+    if (olderBusy) return;
+    olderBusy = true;
+    keepFocus(renderScores);
+    try {
+      const { data } = await api('/api/scores?month=' + encodeURIComponent(month));
+      for (const sc of data.scores || []) older.set(sc.id, sc);
+      olderNext = data.older || null;
+    } catch (e) {
+      toast("Couldn't load the older scores: " + e.message);
+    } finally {
+      olderBusy = false;
+      if (S) keepFocus(renderScores);
+    }
   }
   function openScoreForm() {
     scoreForm = { key: newKey(), on: S.today, kind: 'match', a: [me, null], b: [null, null], sets: [['', ''], ['', ''], ['', '']], pts: ['', ''], at: '', friendly: false };
@@ -1498,7 +1589,13 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     else if (t.dataset.scoreOpen) openScoreForm();
     else if (t.dataset.scoreCancel) { scoreForm = null; keepFocus(renderScores); }
     else if (t.dataset.fbSend) sendFeedback(Number(t.dataset.fbSend));
-    else if (t.dataset.scoreDelete) { if (window.confirm('Delete this score? Every level change it made is reversed.')) postAndApply('/api/admin', { action: 'score-delete', id: Number(t.dataset.scoreDelete) }, 'Score deleted: levels put back.'); }
+    else if (t.dataset.scoreDelete) {
+      const id = Number(t.dataset.scoreDelete);
+      if (window.confirm('Delete this score? Every level change it made is reversed.')) {
+        postAndApply('/api/admin', { action: 'score-delete', id }, 'Score deleted: levels put back.').then((ok) => { if (ok && older.delete(id) && S) renderScores(); });
+      }
+    }
+    else if (t.dataset.older) loadOlder(t.dataset.older);
     else if (t.dataset.setLevel) {
       const id = Number(t.dataset.setLevel);
       const input = document.querySelector('[data-level-id="' + CSS.escape(t.dataset.setLevel) + '"]');
@@ -1615,6 +1712,17 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (f.dataset.bookField === 'venue' && bookForm.players && !bookForm.picked) bookForm.players = defaultPlayers(bookForm.slot, bookForm.venue, me);
     if (!['minutes', 'courts'].includes(f.dataset.bookField)) keepFocus(renderGrid);
   });
+  document.addEventListener('change', (ev) => {
+    if (ev.target.id !== 'hist-who') return;
+    histWho = Number(ev.target.value) || 0;
+    keepFocus(renderScores);
+  });
+  // A night opened or closed by hand stays that way when the page refreshes ('toggle' does not bubble).
+  $('scores').addEventListener('toggle', (ev) => {
+    const d = ev.target;
+    if (!d.dataset || !d.dataset.night) return;
+    if (d.open) openNights.add(d.dataset.night); else openNights.delete(d.dataset.night);
+  }, true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { sendNow(); return; }
     if (!S) return;
