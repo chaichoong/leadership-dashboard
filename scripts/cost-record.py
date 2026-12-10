@@ -129,6 +129,50 @@ COST_DUE_DATE = "fldmAaI8NSpBUjYQi"          # Due Date: the first payment (the 
 # The live select options, read from the Airtable schema on 14 Oct 2026. No typecast, so a value outside these is
 # refused by Airtable rather than added as a new option.
 FREQUENCIES = ("Daily", "Weekly", "Monthly", "4-Weekly", "Fortnightly", "Quarterly", "Annually")
+
+# THE SPELLINGS PEOPLE WRITE (10 Dec 2026, finding 20261204-agent-dispatch-1576). A card Kevin
+# approved read "| 18.00 | Annual |". "Annual" is not "Annually", so `owed` called the approved line
+# itself unreadable and `new` refused the cost with nothing anyone could do but re-approve the card:
+# the one word was the whole wall. Only unambiguous spellings are read, and ONLY on the way IN: every
+# value WRITTEN is still one of FREQUENCIES, so Airtable still refuses anything outside its options.
+# Deliberately NOT here: "biweekly", "bimonthly" and "semi-annual" each mean two different periods in
+# ordinary English, and a frequency read wrong silently changes the monthly figure the cash flow
+# forecast pays out (a Weekly 150 read as Monthly is 34.62 a week).
+FREQUENCY_ALIASES = {
+    "annual": "Annually", "annually": "Annually", "yearly": "Annually", "per year": "Annually",
+    "a year": "Annually", "every year": "Annually", "pa": "Annually", "p.a.": "Annually",
+    "month": "Monthly", "per month": "Monthly", "a month": "Monthly", "every month": "Monthly",
+    "pm": "Monthly", "p.m.": "Monthly",
+    "week": "Weekly", "per week": "Weekly", "a week": "Weekly", "every week": "Weekly",
+    "quarter": "Quarterly", "per quarter": "Quarterly", "a quarter": "Quarterly",
+    "every quarter": "Quarterly", "quarterly": "Quarterly",
+    "day": "Daily", "per day": "Daily", "a day": "Daily", "every day": "Daily",
+    "fortnight": "Fortnightly", "per fortnight": "Fortnightly", "a fortnight": "Fortnightly",
+    "every fortnight": "Fortnightly", "every 2 weeks": "Fortnightly",
+    "every two weeks": "Fortnightly", "2 weekly": "Fortnightly", "two weekly": "Fortnightly",
+    "4 weekly": "4-Weekly", "four weekly": "4-Weekly", "every 4 weeks": "4-Weekly",
+    "every four weeks": "4-Weekly",
+}
+
+
+def canonical_frequency(text):
+    """One of FREQUENCIES for anything a person or an agent writes for it, else None.
+
+    Read-only: nothing here widens what is WRITTEN. Decoration (`Annual`, **Annual**) is stripped by
+    the callers; this also takes a hyphen or an underscore as a space so "4-weekly" and "4 weekly"
+    are one spelling, and drops a trailing full stop."""
+    t = squash(str(text or "")).strip("`*_ ").rstrip(".").strip()
+    if not t:
+        return None
+    for f in FREQUENCIES:
+        if f.casefold() == t.casefold():
+            return f
+    flat = re.sub(r"[\s_-]+", " ", t.casefold()).strip()
+    hit = FREQUENCY_ALIASES.get(flat)
+    if hit:
+        return hit
+    # "p.a." loses its stops to the rstrip above, so try the undotted form too.
+    return FREQUENCY_ALIASES.get(flat.replace(".", ""))
 # EXPECTED COST IS A MONTHLY FIGURE (2 Dec 2026, finding 20261201-agent-dispatch-1517). Every cost holds a
 # MONTHLY-equivalent Expected Cost whatever its frequency; the cash flow forecast turns it back into the real
 # payment. A RECORD NEW COST line carries the amount PER PAYMENT, as Kevin reads it ("150 | weekly" is 150 a week).
@@ -473,7 +517,7 @@ def parse_new_line(body):
     parts = [squash(p).strip("`*_ ") for p in body.split("|")]
     if len(parts) != 6 or not parts[0]:
         return None
-    freq = next((f for f in FREQUENCIES if f.casefold() == parts[2].casefold()), None)
+    freq = canonical_frequency(parts[2])
     due = re.fullmatch(r"due[ \t]+(.+)", parts[3], re.I)
     first = re.fullmatch(r"first[ \t]+(\S+)", parts[4], re.I)
     if parts[5].casefold() == "no end date":
@@ -564,7 +608,7 @@ def owed_new_costs(task_id, output, notes, live_costs, ledger_rows):
         body = squash(m.group("body"))
         parts = body.split("|")
         key, price = name_key(parts[0]), amount(parts[1]) if len(parts) > 1 else None
-        freq = next((f for f in FREQUENCIES if len(parts) > 2 and f.casefold() == squash(parts[2]).strip("`*_ ").casefold()), None)
+        freq = canonical_frequency(parts[2]) if len(parts) > 2 else None
         # The row holds the MONTHLY figure (monthly_equivalent), and for a cost that is not Monthly ONLY that
         # figure answers the line (2 Dec 2026, finding 20261201-agent-dispatch-1517). A Weekly 150 row is not
         # this line written: the forecast reads it as 34.62 a week. Such a row is reported with both figures,
@@ -866,7 +910,7 @@ def cmd_new(a):
     expected = amount(a.expected)
     if expected is None or expected <= 0:
         raise Refused(f"--expected must be a pounds amount above zero, like 31.27, not {a.expected!r}")
-    freq = next((f for f in FREQUENCIES if f.casefold() == str(a.frequency).casefold()), None)
+    freq = canonical_frequency(a.frequency)
     if not freq:
         raise Refused(f"--frequency must be one of {', '.join(FREQUENCIES)}, not {a.frequency!r}")
     first = day(a.first_payment)

@@ -643,3 +643,66 @@ describe('cost-record.py property: the houses a cost belongs to', () => {
     expect(r.writes).toEqual([]);
   });
 });
+
+// ONE WORD WAS THE WHOLE WALL (10 Dec 2026, finding 20261204-agent-dispatch-1576).
+// A card Kevin approved read "| 18.00 | Annual |". The three frequency readers matched the
+// Airtable option values exactly, case ignored, so "Annual" was not "Annually": `owed` reported
+// the approved line itself as unreadable and `new` refused the cost, with nothing anyone could do
+// but send the card back to Kevin for one word. canonical_frequency reads the unambiguous
+// spellings on the way IN; every value WRITTEN is still one of FREQUENCIES.
+describe('a frequency a person would write is read, and an ambiguous one never is', () => {
+  const freq = (text) => {
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('c', ${JSON.stringify(DOOR)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(json.dumps(m.canonical_frequency(sys.argv[1])))`, text], { encoding: 'utf8' });
+    return JSON.parse(out.trim());
+  };
+
+  it('THE REGRESSION: the incident line\'s "Annual" reads as Annually', () => {
+    expect(freq('Annual')).toBe('Annually');
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('c', ${JSON.stringify(DOOR)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+got = m.parse_new_line('GoDaddy domain renewal (Amex 19) | 18.00 | Annual | due 30 '
+                       '| first 2026-11-30 | ends 2026-11-30')
+print(json.dumps(None if got is None else {k: str(v) for k, v in got.items()}))`], { encoding: 'utf8' });
+    const parsed = JSON.parse(out.trim());
+    expect(parsed).not.toBeNull();            // the whole line was unreadable before this fix
+    expect(parsed.frequency).toBe('Annually');
+    expect(parsed.expected).toBe('18.00');    // the amount is untouched: that half is Kevin's
+  });
+
+  it('reads the spellings people write, decoration and hyphens and all', () => {
+    expect(['Annually', 'yearly', 'p.a.', '`Annual`', 'every year'].map(freq))
+      .toEqual(['Annually', 'Annually', 'Annually', 'Annually', 'Annually']);
+    expect(['**Monthly**', 'per month', 'a month'].map(freq))
+      .toEqual(['Monthly', 'Monthly', 'Monthly']);
+    expect(['4-weekly', '4 Weekly', 'every four weeks'].map(freq))
+      .toEqual(['4-Weekly', '4-Weekly', '4-Weekly']);
+    expect(['Quarter', 'per quarter'].map(freq)).toEqual(['Quarterly', 'Quarterly']);
+    expect(['every 2 weeks', 'fortnight'].map(freq)).toEqual(['Fortnightly', 'Fortnightly']);
+  });
+
+  it('THE CONTROL: a word that means two periods in English is refused, not guessed', () => {
+    // A frequency read wrong silently changes the monthly figure the cash flow forecast pays out,
+    // so "biweekly" (twice a week, or every two weeks) is never resolved. Without this the test
+    // above would pass on a reader that said yes to anything.
+    expect(['biweekly', 'bimonthly', 'semi-annual', 'nonsense', ''].map(freq))
+      .toEqual([null, null, null, null, null]);
+  });
+
+  it('every alias resolves to a real Airtable option, so nothing it reads can be written back', () => {
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('c', ${JSON.stringify(DOOR)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(json.dumps({"aliases": sorted(set(m.FREQUENCY_ALIASES.values())),
+                  "options": list(m.FREQUENCIES)}))`], { encoding: 'utf8' });
+    const { aliases, options } = JSON.parse(out.trim());
+    expect(aliases.length).toBeGreaterThanOrEqual(6);
+    aliases.forEach((a) => expect(options).toContain(a));
+  });
+});
