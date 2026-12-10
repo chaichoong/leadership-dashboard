@@ -68,6 +68,7 @@ Do not move skills between tiers without reason: project skills travel with the 
 | `About Me/` | Kevin's profile, style and decision documents | Update in place |
 | `Templates/` | Document templates (ASTs, loan agreements) | One copy per template, no "(1)" duplicates |
 | `Projects/<name>/` | Per-project context for Cowork sessions. Contains a pointer CLAUDE.md only | No source code |
+| `Backups/` | `claude-setup.bundle`: the whole saved history of Claude's memory and `~/.claude` setup (10 Dec 2026). Written nightly at 05:45 by the `claude-setup-backup` job from `~/.claude/backup/claude-setup-backup.sh`; the history itself lives in `~/.claude-history.git` | Never edit by hand. Restore with `git clone <bundle>`. Holds no keys: the script refuses a save that carries one |
 
 ## 5. Data: files vs database
 

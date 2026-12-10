@@ -110,6 +110,26 @@ Run `report` first if you need to see the list. The same invoice number, or the
 same payee and amount as an open row (a `Payment card` row included), is the
 same bill: leave it off, and name it in your report.
 
+**Unless it is genuinely a different bill of the same size** (10 Dec 2026,
+finding 20261208-agent-dispatch-1631). One payee billing the same amount twice
+is ordinary: a monthly clearance, next week's visit, the same job at two houses.
+Until today `paid-off-list` refused the second payment outright and the only way
+through was a card for Kevin, so real payments never reached the list. When you
+have read both and they are different jobs, say so and it goes on:
+
+```
+paid-off-list ... --payee "<who>" --not-that-bill <the open row> \
+  --why "<why that one is a different bill>"
+```
+
+It clears the ONE row you name and nothing else. A second open bill of the same
+size still refuses and names itself, a row Kevin rejected the match on stays his
+decision, and the open bill is never touched, so it stays owed. Your reason goes
+on the new row, because it is the only record that this payment was not that
+bill: write what the two jobs are, not "different". Where the open bill is dated
+after the money left, code adds that to the note as its own evidence; where the
+dates do not separate them, the note says so and the reason carries it alone.
+
 When you genuinely cannot tell, put it on the list with a one-line note saying
 what you could not resolve. A payable Kevin can dismiss in two seconds costs
 less than an invoice he never sees.
