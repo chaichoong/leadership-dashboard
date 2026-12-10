@@ -181,8 +181,14 @@ def read_may_be_stale(now=None, status_path=None, env=None):
 # (regex, retired on, what replaced it). Keep each pattern specific enough that
 # it cannot match a sentence describing the rule as history. Add a line here in
 # the same change that retires the rule; that is the whole protocol.
+# "the contact for access" became "the person who gives access" on 10 Dec 2026 (the second reviewer on
+# PR 1106, finding 20261210-ceo-memory-sweep-1641, sent back twice and right both times). Calling him the
+# CONTACT invites the reading that produced the original bug: an agent reads "he is the contact" and supplies
+# a way of contacting him. Kevin's 9 Dec ruling (task recUDSarmLNqypaLG) is that nobody is given his mobile
+# or his email and the reply comes back to us. Naming him is still right; calling him the contact is not.
 SIGNOFF_FIX = ("property mail and texts from info@ are written as \"we\" and signed Agile Lets alone; the head "
-               "of property may be named in the body, in the third person, as the contact for access")
+               "of property may be named in the body, in the third person, as the person who gives access, "
+               "never with his mobile number or his email address")
 
 RETIRED = [
     # The certificate price cap (Decisions/2026-10-19 Delete the certificate booking price cap;

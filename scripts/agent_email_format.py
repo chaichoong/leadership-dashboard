@@ -1079,7 +1079,8 @@ def signoff_problem(body):
 #   - (retired 26 Nov 2026) mail signed Roy Lavin is written AS Roy (22 Oct 2026). Kevin approved
 #     decision card recVkxhoYY0BrTSJU as it was: mail from info@ is signed "Agile Lets" and written as
 #     "we", so nothing is signed by Roy and the first-person check went with it. Roy may still be named
-#     in the body, in the third person, as the contact for access (property_signoff_problem below);
+#     in the body, in the third person, as the person who gives access (property_signoff_problem below),
+#     never with his mobile number or his email address (Kevin, 9 Dec 2026, task recUDSarmLNqypaLG);
 #   - a tenant mail-out never shows its recipients each other (30 Sep 2026: "It's critical that these
 #     emails are put in the BCC section so that they can't see each other's email addresses").
 # Submit only, like the rest of validate_submission: an email Kevin already approved still goes out.
