@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
+import { readFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -239,5 +240,49 @@ print(json.dumps({"missed": [v for v in d.SIGNOFF_VARIANTS if not d.scan_text(v,
   it('stays quiet on the new rule, history, a dated log line, Adobe and naming him for access', () => {
     expect(r.exempt).toBeGreaterThanOrEqual(12);
     expect(r.fired).toEqual([]);
+  });
+});
+
+// THE LINE EVERY AGENT READS (10 Dec 2026, finding 20261210-ceo-memory-sweep-1641, sent back once
+// by the second reviewer on PR 1106). The first fix mended the Compliance agent's own lesson file
+// and the drift patterns, and left the instruction agents actually read: SIGNOFF_HOW's example said
+// "For access, please contact Roy Lavin", and the comment above SIGNOFF_RULING said "for access,
+// please call Roy Lavin" — a contractor sent to his phone, which is the one thing Kevin's 9 Dec
+// ruling forbids. Naming him in the third person as the person who gives access is still right
+// (26 Nov 2026, card recVkxhoYY0BrTSJU); giving a route to him is not.
+describe('the sign-off guidance names the head of property without giving a route to him', () => {
+  const src = readFileSync(resolve(ROOT, 'scripts/agent_email_format.py'), 'utf8');
+  const how = (() => {
+    const out = execFileSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('f', ${JSON.stringify(resolve(ROOT, 'scripts/agent_email_format.py'))})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(json.dumps(m.SIGNOFF_HOW))`], { encoding: 'utf8' });
+    return JSON.parse(out.trim());
+  })();
+
+  it('THE REGRESSION: it never tells an agent to send anyone to his phone', () => {
+    expect(how).not.toMatch(/please call Roy/i);
+    expect(how).not.toMatch(/\bring Roy\b/i);
+    expect(how).not.toMatch(/Roy'?s (mobile|number|email)/i);
+    // And nowhere in the file outside a dated history comment.
+    src.split('\n').forEach((line, i) => {
+      if (/^\s*#/.test(line)) return;                       // a comment recording what was retired
+      expect(line, `line ${i + 1}`).not.toMatch(/please call Roy|\bring Roy\b|Roy'?s mobile/i);
+    });
+  });
+
+  it('it still lets him be named in the body, and says where the reply goes', () => {
+    // The 26 Nov ruling is not undone: naming him in the third person is the point of the example.
+    expect(how).toMatch(/Roy Lavin/);
+    expect(how).toMatch(/comes back to us by email/i);
+    expect(how).toMatch(/copy them in/i);
+    expect(how).toMatch(/9 Dec 2026/);
+  });
+
+  it('THE CONTROL: the sign-off block itself is unchanged, so this did not loosen the real rule', () => {
+    expect(how).toMatch(/Kind regards/);
+    expect(how).toMatch(/Agile Lets/);
+    expect(how).toMatch(/never "I"/);
   });
 });

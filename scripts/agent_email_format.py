@@ -1348,9 +1348,19 @@ SIX_RULINGS = "Kevin, 16 Nov 2026, decision card recinoFWz6fQ6JVVB"
 # This replaces the 22 Oct 2026 rule (signed in his name, first person) and the 16 Nov rule (`Roy Lavin` then
 # `Agile Lets`), and folds in the narrower 24 Nov rule (PR 1045) that let contractor mail for two towns sign
 # `Agile Lets` alone: that is now the rule for all property mail. He may still be named in the body, in the
-# third person, as the contact for access ("for access, please call Roy Lavin"). Submit only: a card Kevin
-# approved before the change still goes out as he approved it.
+# third person, as the one who gives access. Submit only: a card Kevin approved before the change still goes
+# out as he approved it.
+#
+# NAMED, NOT CONTACTABLE (Kevin, 9 Dec 2026, task recUDSarmLNqypaLG: "Don't provide Roy's email/mobile number.
+# They can just respond by email, but you might want to copy in Sena from StayCay"; Decisions/2026-12-09
+# Contractors reply by email, Roy's email and mobile are not given out). Until 10 Dec 2026 the example on
+# this line and in SIGNOFF_HOW below read "for access, please call Roy Lavin", which is the one thing the
+# ruling forbids: it sends a contractor to his phone. Naming him in the third person as the person who gives
+# access is still right. The reply comes to us, and where a letting or management agent holds the keys we
+# copy them instead. Found by the second reviewer on PR 1106 (finding 20261210-ceo-memory-sweep-1641), which
+# sent the fix back for mending the agent's lesson file and not the line every agent reads here.
 SIGNOFF_RULING = "Kevin, 26 Nov 2026, decision card recVkxhoYY0BrTSJU"
+NO_ROY_CONTACT_RULING = "Kevin, 9 Dec 2026, task recUDSarmLNqypaLG"
 
 
 def every_recipient(parsed):
@@ -1368,8 +1378,11 @@ def outside_recipients(parsed, texts=True):
 SIGNOFF_HOW = ("End the email with these two lines and nothing under them:\n\n    Kind regards\n    Agile Lets\n\n"
                "`Agile Lets` is the last line, exactly those words, alone; the line above it is a closing phrase "
                "(Kind regards, Many thanks, Best wishes, Yours sincerely) or the end of a sentence, never a name or a "
-               "title. Write it as \"we\", never \"I\" (%s). The head of property may still be named in the body as "
-               "the contact for access, for example \"For access, please contact Roy Lavin.\"" % SIGNOFF_RULING)
+               "title. Write it as \"we\", never \"I\" (%s). The head of property may still be named in the body, in "
+               "the third person, as the person who gives access, for example \"Roy Lavin will meet you on site to "
+               "give access.\" Never give out his mobile number or his email address, and never ask anyone to ring "
+               "him: the reply comes back to us by email, and where a letting or management agent holds the keys for "
+               "that house, copy them in instead (%s)." % (SIGNOFF_RULING, NO_ROY_CONTACT_RULING))
 
 
 def readings(body):
