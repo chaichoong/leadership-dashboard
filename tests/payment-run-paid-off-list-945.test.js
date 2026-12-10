@@ -717,7 +717,7 @@ describe('an open bill declared a different bill lets the real second payment on
   const DECLARE = (id = ROW_OPEN, why = 'that bill is the November clearance at 4 Ash Road, this payment is '
     + 'the December one at 18 Birch Row') => ['--not-that-bill', id, '--why', why];
 
-  it('THE REGRESSION: with the declaration the row is written, and the reason is on it', () => {
+  it('THE REGRESSION: with the declaration the row is written, reason on it', () => {
     const { ok } = paid({ ok: { db: DB({ rows: [OTHER, open()] }), argv: NEW([...DECLARE(), '--apply']) } });
     expect(ok.code).toBe(0);
     expect(ok.out.written).toBe(true);
@@ -731,7 +731,7 @@ describe('an open bill declared a different bill lets the real second payment on
     expect(ok.owed).toContain(ROW_OPEN);
   });
 
-  it('a bill dated after the money left is said to be checked by code; otherwise the note says it is not', () => {
+  it('the note says whether the dates themselves separate the two bills', () => {
     const r = paid({
       later: { db: DB({ rows: [OTHER, open({ 'Email Date': '2021-03-20' })] }),
         argv: NEW([...DECLARE(), '--apply']) },
@@ -743,7 +743,7 @@ describe('an open bill declared a different bill lets the real second payment on
       .toMatch(/NOT CHECKED BY CODE: the two dates .* do not themselves separate them/);
   });
 
-  it('THE CONTROLS: the declaration clears that row and nothing else', () => {
+  it('THE CONTROLS: the declaration clears that row only', () => {
     const second = row(ROW_RIVAL, { Status: 'Unpaid', Payee: 'Oakline Ltd', Amount: 63.4,
       'Email Date': '2021-03-08' });
     const r = paid({

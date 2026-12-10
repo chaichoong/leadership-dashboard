@@ -660,7 +660,7 @@ print(json.dumps(m.canonical_frequency(sys.argv[1])))`, text], { encoding: 'utf8
     return JSON.parse(out.trim());
   };
 
-  it('THE REGRESSION: the incident line\'s "Annual" reads as Annually', () => {
+  it('THE REGRESSION: the incident line reads Annual as Annually', () => {
     expect(freq('Annual')).toBe('Annually');
     const out = execFileSync('python3', ['-c', `
 import importlib.util, json
@@ -686,7 +686,7 @@ print(json.dumps(None if got is None else {k: str(v) for k, v in got.items()}))`
     expect(['every 2 weeks', 'fortnight'].map(freq)).toEqual(['Fortnightly', 'Fortnightly']);
   });
 
-  it('THE CONTROL: a word that means two periods in English is refused, not guessed', () => {
+  it('THE CONTROL: an ambiguous word is refused, not guessed', () => {
     // A frequency read wrong silently changes the monthly figure the cash flow forecast pays out,
     // so "biweekly" (twice a week, or every two weeks) is never resolved. Without this the test
     // above would pass on a reader that said yes to anything.
@@ -694,7 +694,7 @@ print(json.dumps(None if got is None else {k: str(v) for k, v in got.items()}))`
       .toEqual([null, null, null, null, null]);
   });
 
-  it('every alias resolves to a real Airtable option, so nothing it reads can be written back', () => {
+  it('every alias resolves to a real Airtable option', () => {
     const out = execFileSync('python3', ['-c', `
 import importlib.util, json
 spec = importlib.util.spec_from_file_location('c', ${JSON.stringify(DOOR)})
