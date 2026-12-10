@@ -177,3 +177,30 @@ print(json.dumps(m.withdrawal_ruling_behind(sys.argv[2], sys.argv[3])))
     expect(r.status).toBe(1);
   });
 });
+
+// Round 1 send-back on PR #1109: the plan asked that with a ruling from another task the quote
+// ALWAYS names the new date's month or the date itself, not only past the 31-day limit.
+describe('due --approved-on: a ruling from another task must say when', () => {
+  const DISPATCH = resolve(ROOT, 'scripts/agent-dispatch.py');
+  const code = `
+import importlib.util, json, sys, datetime as dt
+sys.path.insert(0, sys.argv[2])
+spec = importlib.util.spec_from_file_location("d", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+today = dt.date(2026, 10, 20); new = dt.date(2026, 11, 16)
+f = {m.AF["status"]: "Upcoming"}
+print(json.dumps([
+  m.due_move_problem(f, new, today, "stay in Route away and move checkpoint 3 on", elsewhere="recRULING0000001"),
+  m.due_move_problem(f, new, today, "move checkpoint 3 from 2 November to 16 November", elsewhere="recRULING0000001"),
+  m.due_move_problem(f, new, today, "move recWaLzLuxyqWUmCk to 2026-11-16", elsewhere="recRULING0000001"),
+]))
+`;
+  it('a near date is refused when the quote names no date or month, and allowed when it does', () => {
+    const r = spawnSync('python3', ['-c', code, DISPATCH, resolve(ROOT, 'scripts')], { encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+    const [none, month, iso] = JSON.parse(r.stdout.trim().split('\n').pop());
+    expect(none).toMatch(/do not name 2026-11-16 or its month/);
+    expect(month).toBe('');
+    expect(iso).toBe('');
+  });
+});

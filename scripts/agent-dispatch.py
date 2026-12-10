@@ -9198,6 +9198,12 @@ def due_move_problem(fields, new_due, today, quote, elsewhere=""):
     if (new_due - today).days > DUE_FAR_DAYS and not quote_names_date(FEEDBACK_STAMP.sub(" ", quote), new_due):
         return (f"{new_due.isoformat()} is more than {DUE_FAR_DAYS} days out and Kevin's quoted words do not name its "
                 "month or date: quote the words that say when")
+    # A ruling given on ANOTHER task always names the new date or its month (approved build
+    # recmWkW7gAbJVQuQu, 10 Dec 2026): "stay in Route away" on a checkpoint card is a ruling, but
+    # only words that say WHEN may move a different task's date, however near the date is.
+    if elsewhere and not quote_names_date(FEEDBACK_STAMP.sub(" ", quote or ""), new_due):
+        return (f"Kevin's words approved on {elsewhere} do not name {new_due.isoformat()} or its month: a date "
+                "moves on a ruling given on another card only when his quoted words say when")
     return ""
 
 
