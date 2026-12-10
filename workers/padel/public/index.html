@@ -813,6 +813,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     } finally {
       olderBusy = false;
       if (S) keepFocus(renderScores);
+      // The oldest month is in, so the button has gone: the oldest night's heading takes the focus.
+      if (document.activeElement === document.body) { const h = [...document.querySelectorAll('[data-night-head]')].pop(); if (h) h.focus({ preventScroll: true }); }
     }
   }
   function openScoreForm() {
@@ -1607,7 +1609,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
         postAndApply('/api/admin', { action: 'score-delete', id }, 'Score deleted: levels put back.').then((ok) => {
           if (!ok) return;
           goneIds.add(id);
-          if (older.delete(id) && S) keepFocus(renderScores);
+          const on = (older.get(id) || {}).on;
+          if (older.delete(id) && S) renderScores();
+          // The Delete button has gone with its score: its night's heading takes the focus, if the night is still there.
+          const h = on && document.activeElement === document.body ? document.querySelector('[data-night-head="' + CSS.escape(on) + '"]') : null;
+          if (h) h.focus({ preventScroll: true });
         });
       }
     }
