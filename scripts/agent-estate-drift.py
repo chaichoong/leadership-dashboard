@@ -568,6 +568,44 @@ def rulings_after(stamp, decisions_dir, estate_text=""):
     return out
 
 
+# THE WITHDRAWAL PHASE FOLLOWS KEVIN'S RULINGS (approved build recmWkW7gAbJVQuQu, 10 Dec 2026).
+# The AI Agents page reads the phase from WITHDRAWAL_RULINGS in js/agent-accuracy.js, one dated
+# line per checkpoint ruling. A ruling filed in the brain but never added there would leave the
+# page showing a phase he did not choose, so the newest Decisions file whose title holds
+# "Gradual Withdrawal" must have a line with its date. None of it readable is NOT CHECKED.
+WITHDRAWAL_TITLE = "gradual withdrawal"
+_RULINGS_BLOCK = re.compile(r"WITHDRAWAL_RULINGS\s*=\s*\[(.*?)\];", re.S)
+_RULING_DATE = re.compile(r"date:\s*'(\d{4}-\d{2}-\d{2})'")
+
+
+def withdrawal_ruling_behind(decisions_dir, repo):
+    """(code, message): 0 with '' when the newest Gradual Withdrawal ruling has its line in
+    js/agent-accuracy.js, 1 naming the file when it has none, 2 when either side is unreadable."""
+    try:
+        names = sorted(n for n in os.listdir(decisions_dir)
+                       if n.endswith(".md") and WITHDRAWAL_TITLE in n.lower()
+                       and re.match(r"\d{4}-\d{2}-\d{2} ", n))
+    except OSError as exc:
+        return 2, "withdrawal rulings NOT CHECKED: Decisions folder unreadable (%s)" % exc
+    if not names:
+        # Nothing ruled yet in this folder (a fixture estate): nothing can be behind.
+        return 0, ""
+    newest = names[-1]
+    path = os.path.join(repo, "js", "agent-accuracy.js")
+    try:
+        with open(path) as f:
+            block = _RULINGS_BLOCK.search(f.read())
+    except OSError as exc:
+        return 2, "withdrawal rulings NOT CHECKED: %s unreadable (%s)" % (path, exc)
+    if not block:
+        return 2, "withdrawal rulings NOT CHECKED: no WITHDRAWAL_RULINGS list in %s" % path
+    if newest[:10] not in set(_RULING_DATE.findall(block.group(1))):
+        return 1, ("WITHDRAWAL BEHIND: Decisions/%s has no dated line in WITHDRAWAL_RULINGS "
+                   "(js/agent-accuracy.js), so the AI Agents page shows a phase Kevin did not rule"
+                   % newest)
+    return 0, ""
+
+
 def run(agents=AGENTS, skills=SKILLS, tasks=TASKS, brain=BRAIN, repo=REPO,
         claude_md=CLAUDE_MD, memory=MEMORY):
     res = {"hits": [], "stamp": None, "rulings_behind": [], "files_scanned": 0,
@@ -614,7 +652,11 @@ def run(agents=AGENTS, skills=SKILLS, tasks=TASKS, brain=BRAIN, repo=REPO,
         except OSError:
             estate_text = ""
         res["rulings_behind"] = rulings_after(res["stamp"], decisions, estate_text)
-    code = 1 if (res["hits"] or res["rulings_behind"]) else 0
+    wcode, wmsg = withdrawal_ruling_behind(decisions, repo)
+    res["withdrawal"] = {"code": wcode, "message": wmsg}
+    if wcode == 2:
+        return 2, dict(res, reason=wmsg)
+    code = 1 if (res["hits"] or res["rulings_behind"] or wcode == 1) else 0
     return code, res
 
 
@@ -853,6 +895,8 @@ def main(argv=None):
         for r in res["rulings_behind"]:
             print("BEHIND ESTATE.md (as at %s) has not absorbed: %s"
                   % (res["stamp"], r))
+        if res.get("withdrawal", {}).get("code") == 1:
+            print(res["withdrawal"]["message"])
     # CHECK 3 — DID THE NEW RULE ARRIVE? (Kevin, 7 Oct 2026)
     #
     # Checks 1 and 2 are both NEGATIVE: retired wording must be gone, and ESTATE.md must not be

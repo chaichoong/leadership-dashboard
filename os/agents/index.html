@@ -104,6 +104,8 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .f15-cand{font-size:var(--fs-sm);background:var(--success-bg);color:var(--success);border-radius:var(--radius-md);padding:6px 10px;margin-bottom:4px}
 .f15-flow{display:flex;gap:16px;flex-wrap:wrap;font-size:var(--fs-sm);color:var(--text-primary)}
 .f15-withdrawal{border-color:var(--accent);border-width:2px}
+.f15-ruling{font-size:var(--fs-sm);color:var(--text-secondary);margin-top:4px}
+.f15-overdue{font-size:var(--fs-sm);color:var(--warning);font-weight:var(--fw-semibold);margin-top:4px}
 .f15-ok b{color:var(--success)}
 .f15-over b{color:var(--danger)}
 
@@ -643,7 +645,7 @@ html.home-embed .main{max-width:none;margin:0;padding:0}
 <script src="../../js/ai-models.js?v=1"></script>
 <!-- Shared accuracy scoring (per agent PER TASK TYPE) — same maths as the
      Leadership Dashboard card. Pure IIFE, safe to load here. -->
-<script src="../../js/agent-accuracy.js?v=9"></script>
+<script src="../../js/agent-accuracy.js?v=10"></script>
 <script src="../../js/automations-data.js?v=31"></script>
 <script src="../../js/mcp-tools-data.js?v=1"></script>
 <script src="../../js/sync-bar.js?v=6"></script>
@@ -9101,22 +9103,17 @@ function fifteenStats(){
 }
 
 // THE GRADUAL WITHDRAWAL PROTOCOL (Chen Book 4 ch 8; started 7 Sep 2026).
-// Reduce Kevin's involvement by evidence, not willpower. The week number comes
-// from the start date; the targets are his (10 cards a day at 90 seconds was
-// the number he gave on 27 Aug); the actuals come from Approved At over the
-// last 7 days, sittings split on a 30-minute gap exactly as the 7 Sep
-// baseline was measured (260 decisions, 586 minutes, 135 s each).
-const WITHDRAWAL_START = '2026-09-07';
-const WITHDRAWAL_PHASES = [
-    { from:1, to:2,  name:'Measure',        cards:10, seconds:90,  cadence:'daily',             note:'Nothing changes. Measure which cards needed you specifically.' },
-    { from:3, to:4,  name:'Route away',     cards:8,  seconds:90,  cadence:'daily',             note:'Promote the first candidates. Attention-only items stop reaching you.' },
-    { from:5, to:8,  name:'Every other day',cards:5,  seconds:90,  cadence:'every other day',   note:'Open the queue every other day. Non-critical items are delegated.' },
-    { from:9, to:99, name:'Weekly review',  cards:5,  seconds:90,  cadence:'weekly',            note:'Strategic focus. One weekly review of the dashboard.' },
-];
+// Reduce Kevin's involvement by evidence, not willpower. The phase follows his
+// checkpoint rulings (WITHDRAWAL_RULINGS and withdrawalPhase in
+// js/agent-accuracy.js, approved build recmWkW7gAbJVQuQu); the week number is
+// the plan's calendar only. The actuals come from Approved At over the last 7
+// days, sittings split on a 30-minute gap exactly as the 7 Sep baseline was
+// measured (260 decisions, 586 minutes, 135 s each).
 function withdrawalStats(hist){
     const day = 86400000, now = Date.now();
-    const week = Math.max(1, Math.floor((now - Date.parse(WITHDRAWAL_START + 'T00:00:00')) / (7*day)) + 1);
-    const phase = WITHDRAWAL_PHASES.find(p=>week >= p.from && week <= p.to) || WITHDRAWAL_PHASES[WITHDRAWAL_PHASES.length-1];
+    const A = window.AgentAccuracy || {};
+    const wp = A.withdrawalPhase(new Date(now), A.WITHDRAWAL_RULINGS);
+    const week = wp.week, phase = wp.phase;
     const recent = hist.filter(h=>h.at && (now - Date.parse(h.at)) < 7*day).sort((a,b)=>String(a.at).localeCompare(String(b.at)));
     // Sittings: a gap over 30 minutes starts a new one; a sitting of 1 or 2
     // decisions has no measurable duration, so seconds per decision is taken
@@ -9134,7 +9131,7 @@ function withdrawalStats(hist){
     const days = new Set(recent.map(h=>String(h.at).slice(0,10))).size;
     const rejected = recent.filter(h=>h.outcome === 'Rejected').length;
     return {
-        week, phase, decisions7: recent.length,
+        week, phase, ruling: wp.ruling, overdue: wp.overdue, noRuling: wp.noRuling, decisions7: recent.length,
         perDay: recent.length / 7,
         perSitting: days ? recent.length / days : 0,
         sittingDays: days,
@@ -9163,13 +9160,19 @@ function renderFifteen(){
     // 0. Withdrawal: where Kevin is on the 12-week protocol, target against actual.
     const w = s.withdrawal;
     const okCards = w.perDay <= w.phase.cards, okSecs = w.secondsEach === null || w.secondsEach <= w.phase.seconds;
-    html += `<div class="f15-block f15-withdrawal" data-f15="withdrawal" data-f15-week="${w.week}"><div class="f15-head">Withdrawal: week ${w.week}, ${esc(w.phase.name)} <span class="f15-sub">${esc(w.phase.note)} Queue cadence for this phase: ${esc(w.phase.cadence)}.</span></div>
+    const dayMonth = iso => { const d = new Date(String(iso).slice(0,10) + 'T12:00:00Z'); return isNaN(d) ? String(iso) : d.getUTCDate() + ' ' + d.toLocaleString('en-GB', { month:'short', timeZone:'UTC' }); };
+    const rulingLine = w.ruling
+        ? `<div class="f15-ruling" data-f15-ruling>Your ruling ${esc(dayMonth(w.ruling.date))}: ${esc(w.ruling.said)}.${w.ruling.nextCheck ? ` Next check ${esc(dayMonth(w.ruling.nextCheck))}.` : ''}</div>`
+          + (w.overdue && w.ruling.nextCheck ? `<div class="f15-overdue" data-f15-overdue>The ${esc(dayMonth(w.ruling.nextCheck))} re-check has no ruling recorded yet.</div>` : '')
+        : (w.noRuling ? `<div class="f15-ruling" data-f15-ruling>No ruling recorded: the phase comes from the plan's calendar.</div>` : '');
+    html += `<div class="f15-block f15-withdrawal" data-f15="withdrawal" data-f15-week="${w.week}" data-f15-phase="${esc(w.phase.name)}"><div class="f15-head">Withdrawal: week ${w.week}, ${esc(w.phase.name)} <span class="f15-sub">${esc(w.phase.note)} Queue cadence for this phase: ${esc(w.phase.cadence)}.</span></div>
+        ${rulingLine}
         <div class="f15-flow">
             <span class="${okCards?'f15-ok':'f15-over'}">Cards a day: <b>${w.perDay.toFixed(1)}</b> against ${w.phase.cards} (${w.decisions7} decisions over 7 days, on ${w.sittingDays} day${w.sittingDays===1?'':'s'})</span>
             <span class="${okSecs?'f15-ok':'f15-over'}">Seconds each: <b>${w.secondsEach === null ? '—' : w.secondsEach}</b> against ${w.phase.seconds}${w.minutesPerDay !== null ? ` (about ${w.minutesPerDay} min a day)` : ' (no sitting of 3+ yet)'}</span>
             <span>Rejected: <b>${w.rejectRate === null ? '—' : Math.round(w.rejectRate*100)+'%'}</b> (baseline 26%)</span>
         </div>
-        <div class="f15-muted">Baseline on 7 Sep 2026: 26 arrivals a day, 135 seconds each, 26% rejected. The protocol has four phases: measure (weeks 1 to 2), route away (3 to 4), every other day (5 to 8), weekly (9 on).</div></div>`;
+        <div class="f15-muted">Baseline on 7 Sep 2026: 26 arrivals a day, 135 seconds each, 26% rejected. The plan's four phases by week: measure (1 to 2), route away (3 to 4), every other day (5 to 8), weekly (9 on). The weeks are the plan; only your checkpoint rulings move the phase.</div></div>`;
     // 1. Exception rates
     html += `<div class="f15-block" data-f15="exceptions"><div class="f15-head">1. Exception rate <span class="f15-big">${pct(overall)}</span><span class="f15-sub">of ${s.totalDone} tasks finished in 30 days ran without a card from you (${s.totalWithout}). Higher is the goal; every card you did not have to tap.</span></div>`;
     if(s.agents.length){
