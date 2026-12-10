@@ -812,5 +812,18 @@
   "retryWhenDeferred": false,
   "retryWhenDeferredNote": "Hourly: the next hour's run replaces a deferred one.",
   "note": "Kevin, 3 Nov 2026: scripts/sport-calendar.py reads today's diary (both Google accounts, through the drive-upload worker's read-only POST /calendar/day with the triage key) and writes ONE Estate Status row, key sport-day, with each padel or football session's option and start time, never the event's title. The What to wear card marks that option 'Today 19:30'. Hourly 06:05 to 22:05 so a session booked during the day shows within the hour. Outside the queue: a few seconds of reads and one Airtable write, nothing the other jobs wait on. Exits 1 when no account could be read; the row then says Failed."
+ },
+ "claude-setup-backup": {
+  "cron": "45 5 * * *",
+  "maxLateMinutes": 960,
+  "mode": "wrapped",
+  "lockExempt": true,
+  "retryWhenDeferred": true,
+  "needs": [
+   {
+    "drive": "~/Library/CloudStorage/GoogleDrive-kevin@runpreneur.org.uk/My Drive/Claude"
+   }
+  ],
+  "note": "10 Dec 2026 (guide review, Kevin: \"Build both\"). Nightly history of Claude's memory and setup in ~/.claude-history.git, plus one file holding that history in My Drive/Claude/Backups/claude-setup.bundle. Script and selftest live outside this public repo in ~/.claude/backup/. Lock-exempt: it reads files and writes only its own history, takes about 10 seconds, and must not wait behind the nightly render. Still worth doing at any hour, so maxLateMinutes is generous."
  }
 }
