@@ -2884,6 +2884,23 @@ describe('score history: older months on request (makeRepo SQL on SQLite)', () =
     expect((await month('2026-09')).json.scores).toEqual([]);
   });
 
+  // Review of PR #1107: the 30-day edge and the turn of the year, each score in exactly one place.
+  it('a score on the 30th day back is in the page\'s list, the day before is the history\'s; December ends on 31 Dec', async () => {
+    t.setNow(Date.parse('2026-12-03T20:00:00Z'));
+    expect((await match('2026-12-02', { team_b: [ids[3], ids[4]] })).status).toBe(200);
+    expect((await match('2026-12-03', { team_a: [ids[0], ids[2]], team_b: [ids[3], ids[4]] })).status).toBe(200);
+    t.setNow(Date.parse('2027-01-02T12:00:00Z'));
+    expect((await match('2026-12-31', { entered_by: ids[1], team_a: [ids[1], ids[2]], team_b: [ids[3], ids[4]] })).status).toBe(200);
+    expect((await match('2027-01-01', { team_a: [ids[0], ids[3]], team_b: [ids[2], ids[4]] })).status).toBe(200);
+    const lv = (await t.call('/api/state')).json.levels;               // 30 days back from 2 Jan is 3 Dec
+    expect(lv.scores.map((x) => x.on)).toEqual(['2027-01-01', '2026-12-31', '2026-12-08', '2026-12-08', '2026-12-08', '2026-12-03']);
+    expect(lv.older).toBe('2026-12');                                    // 2 Dec, the day before
+    const jan = (await month('2027-01')).json;
+    expect(jan.scores.map((x) => x.on)).toEqual(['2027-01-01']);
+    expect(jan.older).toBe('2026-12');
+    expect((await month('2026-12')).json.scores.map((x) => x.on)).toEqual(['2026-12-31', '2026-12-08', '2026-12-08', '2026-12-08', '2026-12-03', '2026-12-02']);
+  });
+
   it('a month that is not written like 2026-11 is refused', async () => {
     for (const m of ['2026-13', '2026-00', '26-11', '2026-1', '', '2026-11-01', '2026-11%27']) {
       const r = await t.call(`/api/scores?month=${m}`);

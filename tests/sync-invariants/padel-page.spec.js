@@ -1047,9 +1047,15 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       scored({ id: 1, on: '2026-11-29', a: [1, 8], b: [6, 3], sets: [[6, 1], [6, 1]], changes: { 1: 0.26, 8: 0.26, 6: -0.26, 3: -0.26 }, feedbackOpen: false }),
     ];
     const isOpen = (loc) => loc.evaluate((d) => d.open);
+    // The page reads the state again (as it does when a phone comes back to it); a marker night proves the redraw.
+    const redrawWith = async (page, store, nights, count, marker) => {
+      store.levels.scores.push(marker);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(nights).toHaveCount(count);
+    };
 
     test('score history: a night a line, the newest open, with its table and its games in the order played', async ({ page }) => {
-      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night } });
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night } });
       await openAsTestAnn(page);
       const nights = page.locator('#scores details.night');
       await expect(nights).toHaveCount(2);
@@ -1063,11 +1069,55 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(nights.nth(1).locator('li')).toContainText('Test Ann + Test Hal 6-1 6-1 Test Fay + Test Cat');
       // Opened by hand, closed by hand: both survive the page reading the state again.
       await nights.nth(0).locator('summary').click();
-      const reads = (await page.evaluate(() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/state')).length));
-      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-      await expect.poll(() => page.evaluate(() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/state')).length)).toBeGreaterThan(reads);
+      await redrawWith(page, store, nights, 3, { ...night[3], id: 30, on: '2025-01-15' });
       expect(await isOpen(nights.nth(0))).toBe(false);
       expect(await isOpen(nights.nth(1))).toBe(true);
+      expect(await isOpen(nights.nth(2))).toBe(false);
+    });
+
+    // Review of PR #1107: a night that first appears after the page opened (tonight's) opens, so its feedback shows.
+    test('score history: tonight\'s night opens when its first score goes in, with its feedback form showing; closed by hand it stays closed', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night } });
+      await openAsTestAnn(page);
+      const nights = page.locator('#scores details.night');
+      await expect(nights).toHaveCount(2);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('4');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(nights).toHaveCount(3);
+      expect(await isOpen(nights.nth(0))).toBe(true);
+      await expect(nights.nth(0).locator('[data-fb]').first()).toBeVisible();
+      await nights.nth(0).locator('summary').click();
+      await redrawWith(page, store, nights, 4, { ...night[3], id: 31, on: '2025-01-15' });
+      expect(await isOpen(nights.nth(0))).toBe(false);
+    });
+
+    // Review of PR #1107: a page left open past midnight is offered the month that slid out of the last 30 days.
+    test('score history: after midnight the month that left the 30 days is offered, even after an older one was loaded', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night.slice(0, 3), older: '2025-10' } });
+      await page.route(/\/api\/scores\?/, (route) => {
+        const m = new URL(route.request().url()).searchParams.get('month');
+        const scores = m === '2025-10' ? [{ ...night[3], id: 22, on: '2025-10-20' }] : [{ ...night[3], id: 23, on: '2025-11-10' }];
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, month: m, scores, older: m === '2025-10' ? null : '2025-10' }) });
+      });
+      await openAsTestAnn(page);
+      const nights = page.locator('#scores details.night');
+      await expect(page.locator('[data-older]')).toHaveText('Show October 2025');
+      await page.locator('[data-older]').click();
+      await expect(nights).toHaveCount(2);
+      await expect(page.locator('[data-older]')).toHaveCount(0);
+      store.levels.older = '2025-11';                                    // the next day: a November score left the 30 days
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(page.locator('[data-older]')).toHaveText('Show November 2025');
+      await page.locator('[data-older]').click();
+      await expect(nights).toHaveCount(3);
+      await expect(page.locator('[data-older]')).toHaveCount(0);
     });
 
     test('score history: Whose scores keeps one player\'s nights and games, with their record for the night', async ({ page }) => {
@@ -1086,30 +1136,34 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
     });
 
     test('score history: Show <month> adds the next older month with scores, then the one before; a failed read says so; a delete takes it off', async ({ page }) => {
-      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night.slice(0, 3), older: '2026-11' } });
+      const oldMatch = { ...night[3], id: 21, on: '2025-11-29' };
+      // A loaded month's copy of a score inside the last 30 days never shows: that window comes only from the page's own list.
+      const ghost = { ...night[0], id: 99, on: today(), a: [7, 8], b: [2, 3] };
+      await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night.slice(0, 3), older: '2025-11' } });
       const asked = [];
       await page.route(/\/api\/scores\?/, (route) => {
         const m = new URL(route.request().url()).searchParams.get('month');
         asked.push(m);
-        if (m === '2026-11') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, month: m, scores: [night[3]], older: '2026-09' }) });
+        if (m === '2025-11') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, month: m, scores: [ghost, oldMatch], older: '2025-09' }) });
         return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Scores are down' }) });
       });
       await page.addInitScript((k) => { localStorage.setItem('padel.admin', k); }, ADMIN_KEY);
       await openAsTestAnn(page);
       const nights = page.locator('#scores details.night');
       await expect(nights).toHaveCount(1);
-      await expect(page.locator('[data-older]')).toHaveText('Show November 2026');
+      await expect(page.locator('[data-older]')).toHaveText('Show November 2025');
       await page.locator('[data-older]').click();
       await expect(nights).toHaveCount(2);
-      await expect(nights.nth(1).locator('summary')).toHaveText('Sun 29 Nov · 1 match');
-      await expect(page.locator('[data-older]')).toHaveText('Show September 2026');
+      await expect(nights.nth(1).locator('summary')).toHaveText('Sat 29 Nov · 1 match');
+      await expect(page.locator('[data-older]')).toHaveText('Show September 2025');
+      await expect(page.locator('[data-older]')).toBeFocused();         // the button keeps the focus through the load
       await page.locator('[data-older]').click();
       await expect(page.locator('#toast')).toContainText("Couldn't load the older scores: Scores are down");
-      await expect(page.locator('[data-older]')).toHaveText('Show September 2026');
-      expect(asked).toEqual(['2026-11', '2026-09']);
+      await expect(page.locator('[data-older]')).toHaveText('Show September 2025');
+      expect(asked).toEqual(['2025-11', '2025-09']);
       await nights.nth(1).locator('summary').click();
       page.once('dialog', (d) => d.accept());
-      await page.locator('[data-score-delete="1"]').click();
+      await page.locator('[data-score-delete="21"]').click();
       await expect(nights).toHaveCount(1);
     });
 

@@ -725,15 +725,22 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   // <month>" adds the next older month that has scores. The last 30 days come with the page; older months
   // are read only when asked for.
   const older = new Map();             // id -> score, from the months loaded with "Show <month>"
-  let olderNext;                       // the next month to load, once one has been loaded
+  const loadedMonths = new Set();
+  let oldestLoaded = '';
+  let olderNext = null;                // the month before the oldest one loaded that has scores
   let olderBusy = false;
+  const goneIds = new Set();           // deleted from this phone: a month read landing later never brings one back
   let histWho = 0;                     // 0: everyone, else a player's id
   const openNights = new Set();
-  let nightsOpened = false;            // the newest night starts open, once
+  const closedNights = new Set();      // closed by hand: never opened again for you
+  let newestNight = '';                // a newer night opens the first time it appears (tonight's, say)
   const playedIn = (sc, id) => sc.a.includes(id) || sc.b.includes(id);
+  // The last 30 days come only from the page's own list, which carries the feedback and drops a deleted score;
+  // a loaded month adds only what is older (review of PR #1107).
   function allScores() {
-    const byId = new Map(older);
-    for (const sc of (S.levels && S.levels.scores) || []) byId.set(sc.id, sc);   // the last 30 days' copy carries the feedback
+    const from = isoAdd(S.today, -30);
+    const byId = new Map([...older].filter(([, sc]) => sc.on < from));
+    for (const sc of (S.levels && S.levels.scores) || []) byId.set(sc.id, sc);
     return [...byId.values()];
   }
   function countText(list) {
@@ -779,13 +786,17 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const byNight = new Map();
     for (const sc of all) { if (!byNight.has(sc.on)) byNight.set(sc.on, []); byNight.get(sc.on).push(sc); }
     const nights = [...byNight.keys()].sort().reverse();
-    if (!nightsOpened && nights.length) { openNights.add(nights[0]); nightsOpened = true; }
+    if (nights.length && nights[0] > newestNight) { openNights.add(nights[0]); newestNight = nights[0]; }
+    // A night holding feedback you still have to give opens, unless you closed it.
+    for (const on of nights) if (!closedNights.has(on) && byNight.get(on).some((sc) => sc.feedbackOpen && playedIn(sc, me) && !sc.voted.includes(me))) openNights.add(on);
     const shown = nights.filter((on) => !histWho || byNight.get(on).some((sc) => playedIn(sc, histWho)));
-    const next = olderNext === undefined ? (S.levels && S.levels.older) || null : olderNext;
+    // The newest month not loaded yet: the state's (it moves later at midnight) or the one before the oldest loaded.
+    const next = [S.levels && S.levels.older, olderNext].filter((m) => m && !loadedMonths.has(m)).sort().pop() || null;
     const pick = ids.length > 1 ? `<label class="sf-row hist-who">Whose scores <select id="hist-who">${[[0, 'Everyone'], ...ids.map((id) => [id, fullName(id)])]
       .map(([v, l]) => `<option value="${esc(v)}"${v === histWho ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : '';
     const empty = older.size ? 'No scores in these months.' : 'No scores in the last month.';
-    const more = next ? `<button type="button" class="btn small" data-older="${esc(next)}"${olderBusy ? ' disabled' : ''}>${olderBusy ? 'Loading...' : 'Show ' + esc(monthName(next))}</button>` : '';
+    // A steady data-older, and aria-disabled while loading, so the button keeps its focus (olderBusy blocks a second tap).
+    const more = next ? `<button type="button" class="btn small" data-older="1" data-month="${esc(next)}"${olderBusy ? ' aria-disabled="true"' : ''}>${olderBusy ? 'Loading...' : 'Show ' + esc(monthName(next))}</button>` : '';
     $('scores').innerHTML = pick + (shown.length ? shown.map((on) => nightHtml(on, byNight.get(on))).join('') : `<p class="note">${esc(empty)}</p>`) + more;
   }
   async function loadOlder(month) {
@@ -794,8 +805,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     keepFocus(renderScores);
     try {
       const { data } = await api('/api/scores?month=' + encodeURIComponent(month));
-      for (const sc of data.scores || []) older.set(sc.id, sc);
-      olderNext = data.older || null;
+      for (const sc of data.scores || []) if (!goneIds.has(sc.id)) older.set(sc.id, sc);
+      loadedMonths.add(month);
+      if (!oldestLoaded || month < oldestLoaded) { oldestLoaded = month; olderNext = data.older || null; }
     } catch (e) {
       toast("Couldn't load the older scores: " + e.message);
     } finally {
@@ -1592,10 +1604,14 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     else if (t.dataset.scoreDelete) {
       const id = Number(t.dataset.scoreDelete);
       if (window.confirm('Delete this score? Every level change it made is reversed.')) {
-        postAndApply('/api/admin', { action: 'score-delete', id }, 'Score deleted: levels put back.').then((ok) => { if (ok && older.delete(id) && S) renderScores(); });
+        postAndApply('/api/admin', { action: 'score-delete', id }, 'Score deleted: levels put back.').then((ok) => {
+          if (!ok) return;
+          goneIds.add(id);
+          if (older.delete(id) && S) keepFocus(renderScores);
+        });
       }
     }
-    else if (t.dataset.older) loadOlder(t.dataset.older);
+    else if (t.dataset.older) loadOlder(t.dataset.month);
     else if (t.dataset.setLevel) {
       const id = Number(t.dataset.setLevel);
       const input = document.querySelector('[data-level-id="' + CSS.escape(t.dataset.setLevel) + '"]');
@@ -1721,7 +1737,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   $('scores').addEventListener('toggle', (ev) => {
     const d = ev.target;
     if (!d.dataset || !d.dataset.night) return;
-    if (d.open) openNights.add(d.dataset.night); else openNights.delete(d.dataset.night);
+    if (d.open) { openNights.add(d.dataset.night); closedNights.delete(d.dataset.night); } else { openNights.delete(d.dataset.night); closedNights.add(d.dataset.night); }
   }, true);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { sendNow(); return; }
