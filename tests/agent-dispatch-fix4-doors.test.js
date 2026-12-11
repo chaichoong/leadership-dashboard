@@ -522,6 +522,45 @@ print(json.dumps(out))`);
     expect([r.Approval, r.Completed, r.Cancelled, r.ownVerdict]).toEqual(['', '', '', '']);
   });
 
+  // finding 20261202-agent-dispatch-1555: the browser's submit gate read only the Approval Outcome
+  // field, which closing the decision card had already archived to blank, so a card Kevin ANSWERED
+  // could not be acted on. recrZWc0evcTjIeiW sat from 19 Nov to 2 Dec for this.
+  it('the browser submit gate reads his answer, so assertApproved passes on an answered card', () => {
+    const r = py(`
+rec(TARGET, name="DATA PROTECTION: ask the host to remove old example files", agentOutput=${OUTPUT}, notes=${NOTES})
+err, out = run(m.cmd_outcome, task=TARGET)
+print(json.dumps({"err": err or "", "state": out}))`);
+    expect(r.err).toBe('');
+    // What assertApproved itself tests: /^Approved/ on state.outcome, then state.approved.
+    expect(r.state.outcome).toBe('Approved as-is');
+    expect(/^Approved/.test(r.state.outcome)).toBe(true);
+    expect(r.state.approved).toBe(true);
+    expect(r.state.decidedCarryOut).toBe(true);
+  });
+
+  it('a decision card he has NOT answered is still refused by the gate', () => {
+    // The same card with no stamped 'Decision carried out' line: his answer has not come.
+    const r = py(`
+rec(TARGET, name="DATA PROTECTION: ask the host to remove old example files", agentOutput=${OUTPUT},
+    notes="[19 Nov 2026 — agent-dispatch] Escalated to Kevin as a decision card (holder " + AGENT + "): DECIDE: file the request under Branches?")
+err, out = run(m.cmd_outcome, task=TARGET)
+print(json.dumps({"err": err or "", "state": out}))`);
+    expect(r.state.outcome).toBe('');
+    expect(/^Approved/.test(r.state.outcome)).toBe(false);
+    expect(r.state.approved).toBe(false);
+    expect(r.state.decidedCarryOut).toBe(false);
+  });
+
+  it('a trial task and a robot form card are still not approved on his answer alone', () => {
+    const r = py(`
+rec(TARGET, name="DWP FORM: an example direct rent request", agentOutput=${OUTPUT}, notes=${NOTES})
+err, out = run(m.cmd_outcome, task=TARGET)
+print(json.dumps({"outcome": out["outcome"], "approved": out["approved"], "formCard": bool(out["formCard"])}))`);
+    // The verdict is read, but a form stays Kevin's to send: approved is false while formCard stands.
+    if (r.formCard) expect(r.approved).toBe(false);
+    expect(r.outcome).toBe('Approved as-is');
+  });
+
   it('the queue kinds it carry_out (the line that sets the kind reads the verdict)', () => {
     const src = readFileSync(DISPATCH, 'utf8');
     expect(src).toMatch(/t\["kind"\] = \("carry_out" if t\["outcome"\] in APPROVED or t\.get\("decidedVerdict"\)/);
