@@ -414,8 +414,16 @@ def parse_deadline_line(text):
     body = str(text or "").replace("\r", "").replace("&gt;", ">")
     found = set()
     for m in POST_DEADLINE_LINE_RE.finditer(body):
-        value = m.group(1).strip()
-        if value.lower().strip(".,;") in DEADLINE_NO_DATE_WORDS:
+        # A Deadline line that ends a sentence carries its full stop into the
+        # captured value, and _iso_or_none is anchored at BOTH ends, so
+        # `Deadline: 2027-03-09.` returned None and a real hard deadline was
+        # never stamped (finding 20261210-agent-dispatch-1652). Only TRAILING
+        # sentence punctuation is taken off, and nothing inside the value is
+        # touched, so "2026-09-29/2026-10-02" still reads as None rather than
+        # inventing a hard date — the one date the rest of the system refuses
+        # to move.
+        value = m.group(1).strip().rstrip(".,;:")
+        if value.lower() in DEADLINE_NO_DATE_WORDS:
             continue
         parsed = _iso_or_none(value)
         if parsed:
@@ -3636,6 +3644,10 @@ def selftest():
           parse_deadline_line("Deadline: 29 Sept\n") is None)
     check("half a date range is never read as the deadline",
           parse_deadline_line("Deadline: 2026-09-29/2026-10-02\n") is None)
+    check("a Deadline line that ends a sentence still reads its date",
+          parse_deadline_line("Deadline: 2027-03-09.\n") == "2027-03-09" and
+          parse_deadline_line("Deadline: 2026-09-29,\n") == "2026-09-29" and
+          parse_deadline_line("Deadline: none.\n") is None)
     check("a missing zero is still an unambiguous date",
           parse_deadline_line("Deadline: 2026-9-5\n") == "2026-09-05")
     check("a date already passed is still returned — a closed window is the alarm",
