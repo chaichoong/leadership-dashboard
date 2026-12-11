@@ -9710,19 +9710,22 @@ def cmd_due(args):
             print(json.dumps({"refused": args.task, "why": blocked}))
             return 2
     problem = due_move_problem(fields, new_due, today, args.quote, elsewhere=elsewhere)
-    if not problem and elsewhere and new_due < today:
-        # A PAST date on another card's approval (attack on PR 1070): the quote must name the exact day
-        # (due_move_problem) AND the card's own approved words must carry this task's record id, so a
-        # task named only by words in its title is never moved backwards.
+    if not problem and elsewhere:
+        # A date on another card's approval, PAST OR FUTURE: the card's own approved words must carry this
+        # task's record id (approved build recmWkW7gAbJVQuQu, Fix 2: "that approved text names the task
+        # being moved by its id"; PR #1109 round 2). Four title words in the quote (quote_names_target) are
+        # enough for the other approved-elsewhere doors, never to move a due date. A past date also needs
+        # the exact day in the quote (due_move_problem; attack on PR 1070).
         try:
             ruling_text = approved_elsewhere_text(get_task(elsewhere).get("fields") or {})
         except (Exception, SystemExit) as exc:        # noqa: BLE001 — said, never swallowed
             ruling_text = ""
             problem = f"{elsewhere} could not be re-read ({str(exc)[:120]})"
         if not problem and args.task not in ruling_text:
-            problem = (f"{new_due.isoformat()} is in the past, and the card approved on {elsewhere} does not name "
-                       f"this task's record id ({args.task}): a past due date moves only on a card that names "
-                       "the task by its id and the exact day")
+            when = "in the past" if new_due < today else "on another card's approval"
+            problem = (f"{new_due.isoformat()} is {when}, and the card approved on {elsewhere} does not name "
+                       f"this task's record id ({args.task}): a due date moves on another card's approval only "
+                       "when that card names the task by its id")
     if problem:
         print(json.dumps({"refused": args.task, "why": problem}))
         return 2
@@ -19292,8 +19295,9 @@ def main():
                     help="the task Kevin's approval of THIS move is recorded on, when it is not this task "
                          "(an approved card that rules on others). That task must carry a real approval "
                          "(the gate, an Approved At after it existed, an approved verdict), --quote must be "
-                         "his words on it, and those words must name this task's record id or its name. A "
-                         "past date is allowed only here, and only when his words name that day.")
+                         "his words on it, and his approved words on that card must carry this task's record id "
+                         "(a name alone never moves a due date). A past date is allowed only here, and only "
+                         "when his words name that day.")
 
     mr = sub.add_parser("merge-received",
                         help="the only maker of a pack: join PDFs as received, unchanged and in order, into "
