@@ -106,6 +106,21 @@ print("---JSON---"); print(json.dumps(out))
   });
 });
 
+describe('key-register.py knows the reader\'s files', () => {
+  it('lists the super admin file as a setting and names the reader on the service account key', () => {
+    const r = py(`
+import importlib.util, json, os, sys
+S = sys.argv[1]; sys.path.insert(0, S)
+spec = importlib.util.spec_from_file_location("kr", os.path.join(S, "key-register.py"))
+kr = importlib.util.module_from_spec(spec); spec.loader.exec_module(kr)
+print("---JSON---"); print(json.dumps({"subject": kr.CATALOGUE.get("google_admin_subject"),
+      "sa": kr.CATALOGUE["gdrive_service_account.json"]["purpose"]}))
+`);
+    expect(r.subject).toMatchObject({ kind: 'setting', service: 'Google Workspace' });
+    expect(r.sa).toContain('google-admin-read.py');
+  });
+});
+
 // The morning keep-alive over two sites, with the browser and the Airtable reads stubbed. Returns which
 // sites the robot browser visited and what status.json recorded.
 const RUN_KEEPALIVE = `
