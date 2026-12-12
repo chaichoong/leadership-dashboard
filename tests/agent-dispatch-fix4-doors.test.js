@@ -354,8 +354,11 @@ print(json.dumps({"err": err, "out": out, "same": fields(TARGET).get(AF["descrip
     const r = py(`
 desc = ${DESC}
 rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat(), description=desc)
-ruling(f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong; move the Due Date to {FUTURE}.")
-err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the hearing date", quote=f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong", approved_on=RULING)
+import datetime as _d
+mon = _d.date.fromisoformat(FUTURE).strftime("%B")
+ruling(f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong; move the Due Date in {mon}, to {FUTURE}.")
+# Names the month (a ruling on another card must say when, PR #1109) but not the exact day.
+err, out = run(m.cmd_due, task=TARGET, date=FUTURE, why="the hearing date", quote=f"On {TARGET} the DEADLINE FROM THE LETTER: line is wrong; move the Due Date in {mon}", approved_on=RULING)
 print(json.dumps({"out": out, "same": fields(TARGET).get(AF["description"]) == desc}))`);
     expect(r.out.letterLineMoved).toBe(false);
     expect(r.same).toBe(true);
