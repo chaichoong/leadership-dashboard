@@ -8094,6 +8094,8 @@ const SIGNIN_STATE = {
     'unproven':      { order: 1, label: 'Cannot tell',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
     'you-signed-in': { order: 2, label: 'You signed in',   style: ['var(--info-bg)', 'var(--info)'] },
     'signed-in':     { order: 3, label: 'Signed in',       style: ['var(--success-bg)', 'var(--success)'] },
+    // Read through its own API, no browser sign-in at all (approved build recmhJvRbtFWBqKHn): no button.
+    'api':           { order: 3, label: 'Read by API',     style: ['var(--success-bg)', 'var(--success)'] },
     'on-demand':     { order: 4, label: 'When needed',     style: ['var(--bg-subtle)', 'var(--text-muted)'] },
 };
 let _signinsOpen = false, _signinsSaid = '';
@@ -8127,6 +8129,7 @@ function signinLineHtml(ln){
             : 'Short login: sign in when a task asks for it')
         : ln.state === 'you-signed-in' ? `You signed in ${estateAgo(ln.at)}. The robot confirms it at its next check.`
         : ln.state === 'bot-check' ? `Stops the robot with a "verify you are human" check (seen ${estateAgo(ln.at)}). Signing in will not help.`
+        : ln.state === 'api' ? `Read through the admin API ${estateAgo(ln.at)}. No sign-in needed.`
         : ln.state === 'unproven' ? `The page looks the same signed in or out, so this check cannot tell (seen ${estateAgo(ln.at)}). Sign in when a task asks for it.`
         : ln.at ? `Checked ${estateAgo(ln.at)} by the ${ln.how || 'robot'}` : 'Not checked yet';
     const act = (signinNeedsYou(ln) || ln.state === 'on-demand' || ln.state === 'unproven') ? signinButton(ln) : '';
@@ -8206,9 +8209,9 @@ function renderSignins(){
     const lines = p.lines.slice().sort((a, b) => order(a) - order(b) || String(a.label).localeCompare(String(b.label)));
     const pick = st => lines.filter(ln => ln.state === st);
     const needs = lines.filter(signinNeedsYou);
-    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check'), unsure = pick('unproven');
+    const mine = pick('you-signed-in'), ok = pick('signed-in'), od = pick('on-demand'), bot = pick('bot-check'), unsure = pick('unproven'), api = pick('api');
     // Never "All good" or a bare "signed in" count over sites the check cannot judge.
-    const cant = unsure.length ? `, ${unsure.length} the check cannot tell` : '';
+    const cant = (api.length ? `, ${api.length} read by API with no sign-in` : '') + (unsure.length ? `, ${unsure.length} the check cannot tell` : '');
     const needNames = needs.map(ln => ln.label);
     setCount(needNames.length, needNames.length > 0);
     const summary = needNames.length
@@ -8222,7 +8225,7 @@ function renderSignins(){
     const shown = needs.concat(bot, mine);
     let rest = '';
     if(_signinsOpen){
-        rest = ok.concat(unsure, od).map(signinLineHtml).join('');
+        rest = ok.concat(api, unsure, od).map(signinLineHtml).join('');
         if((p.unlisted || []).length) rest += `<div class="rs-note">No sign-in page on file yet, so not listed: ${esc(p.unlisted.join(', '))}. On your Mac, use + Add a new site with each one's sign-in page to add it here.</div>`;
         if((p.skipped || []).length) rest += `<div class="rs-note">Could not list: ${esc(p.skipped.join('; '))}.</div>`;
     }

@@ -1391,6 +1391,11 @@ def signin_payload(now, src):
             ks = keep_sites.get(host) or {}
             if keep_at and ks.get("state") in ("signed-in", "unproven", "signed-out", "bot-check"):
                 seen.append((keep_at, ks["state"], "06:40 check"))
+            elif keep_at and ks.get("state") == "api":
+                # Read through its own API (approved build recmhJvRbtFWBqKHn, 23 Oct 2026): the 06:40 run
+                # skipped the console because google-admin-read.py passed. No sign-in is needed, so the
+                # line carries no button; a failed read falls back to the console and its real state.
+                seen.append((keep_at, "api", "admin API read"))
             for e in ledger:
                 if e.get("cmd") == "session" and e.get("site") == host and (e.get("profile") or "default") == "default" \
                         and isinstance(e.get("signedIn"), bool):
@@ -1461,6 +1466,8 @@ def robot_signins_row(now, src=None):
     out = by.get("signed-out", [])
     detail = "%d sign-ins: %d signed in, %d signed out%s" % (
         len(lines), len(by.get("signed-in", [])), len(out), (" (%s)" % ", ".join(out[:6])) if out else "")
+    if by.get("api"):
+        detail += ", %d read through the API with no sign-in (%s)" % (len(by["api"]), ", ".join(by["api"][:4]))
     if by.get("on-demand"):
         detail += ", %d sign in when needed" % len(by["on-demand"])
     if by.get("you-signed-in"):

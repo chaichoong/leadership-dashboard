@@ -166,3 +166,38 @@ describe('session-keepalive.py and the Admin API route', () => {
     expect(r.sites['admin.google.com']).toMatchObject({ state: 'signed-in', apiFailed: 'no users came back' });
   });
 });
+
+// Round-2 send-back (12 Dec 2026): the keep-alive wrote state 'api', but estate-status.py's sign-ins
+// panel only took signed-in / unproven / signed-out / bot-check, fell back to the old robot checks and
+// left a Sign in button on Google Admin. An 'api' line must win, and say it needs no sign-in.
+describe('estate-status.py shows an API-read site as needing no sign-in', () => {
+  const run = (keepState) => py(`
+import importlib.util, json, os, sys
+from datetime import datetime, timezone
+S = sys.argv[1]
+spec = importlib.util.spec_from_file_location("es", os.path.join(S, "estate-status.py"))
+es = importlib.util.module_from_spec(spec); spec.loader.exec_module(es)
+host = "admin.google.com"
+src = {"targets": [{"label": "Google Admin", "host": host, "url": "https://admin.google.com/", "profile": "default"}],
+       "sites": {host: {"login": True, "loginUrl": "https://admin.google.com/"}},
+       "keepalive": {"at": "2026-12-12T06:40:00+00:00", "sites": {host: {"state": sys.argv[2]}}},
+       # An older robot check that found it signed out: the stale state the panel fell back to.
+       "ledger": [{"at": "2026-12-11T09:00:00Z", "cmd": "session", "site": host, "signedIn": False}]}
+now = datetime(2026, 12, 12, 8, 0, tzinfo=timezone.utc)
+p = es.signin_payload(now, src)
+row = es.robot_signins_row(now, src)
+print("---JSON---"); print(json.dumps({"line": p["lines"][0], "detail": row["detail"]}))`, [keepState]);
+
+  it('the keep-alive api state wins over an older signed-out check', () => {
+    const r = run('api');
+    expect(r.line.state).toBe('api');
+    expect(r.line.how).toBe('admin API read');
+    expect(r.line.at).toMatch(/^2026-12-12T06:40/);
+    expect(r.detail).toContain('0 signed out');
+    expect(r.detail).toContain('1 read through the API with no sign-in (Google Admin)');
+  });
+
+  it('control: a signed-out keep-alive still shows signed out', () => {
+    expect(run('signed-out').line.state).toBe('signed-out');
+  });
+});

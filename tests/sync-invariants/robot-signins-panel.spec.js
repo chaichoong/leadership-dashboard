@@ -118,6 +118,20 @@ test.describe('Robot sign-ins panel on a Mac', () => {
     await expect(panel.locator('[data-rs-signin="shop.test"]')).toHaveAttribute('href', 'robotsignin://site/shop.test');
   });
 
+  test('a site read through its own API needs no sign-in and carries no button (approved build recmhJvRbtFWBqKHn)', async ({ page }) => {
+    const panel = await open(page, [signinRow([line('Pingen (letters)', 'app.pingen.com', 'signed-in'),
+      line('Google Admin', 'admin.google.com', 'api', { how: 'admin API read' })])]);
+    await expect(panel).toContainText('All good. 1 signed in, 0 sign in when a task needs them, 1 read by API with no sign-in.');
+    await expect(page.locator('#signinsCount')).toHaveText('0');
+    await panel.locator('[data-rs-toggle]').click();
+    const ln = panel.locator('[data-rs-line="api"]');
+    await expect(ln).toContainText('Google Admin');
+    await expect(ln).toContainText('Read by API');
+    await expect(ln).toContainText('No sign-in needed.');
+    await expect(ln.locator('a')).toHaveCount(0);
+    await expect(panel.locator('[data-rs-signin="admin.google.com"]')).toHaveCount(0);
+  });
+
   test('a signed-out site nothing needs is not asked for, and says why (1 Dec 2026)', async ({ page }) => {
     const panel = await open(page, [signinRow([line('Pingen (letters)', 'app.pingen.com', 'signed-in'),
       line('Practice shop', 'shop.test', 'on-demand', { how: 'nothing needs it' })])]);
