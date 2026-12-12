@@ -127,6 +127,33 @@ def load_sites():
     return json.loads(r.stdout)
 
 
+# Sites read through an API instead of their console (approved build recmhJvRbtFWBqKHn, 23 Oct 2026).
+# Google asks for the Admin console password again 1 to 3 hours after every sign-in, so no visit can hold
+# it. Each morning the reader below runs first; while it passes, the console is NOT visited and no Admin
+# sign-in is asked for a read. A failing or missing reader (before setup, or delegation withdrawn) falls
+# back to the console visit exactly as before, so a broken API route is never a quiet board.
+API_ROUTES = {
+    "admin.google.com": [os.path.join(REPO, "scripts", "google-admin-read.py"), "check"],
+}
+
+
+def api_route(host, run=subprocess.run):
+    """(ok, detail) from HOST's API reader, or (False, "") for a site with none. Never raises."""
+    argv = API_ROUTES.get(host)
+    if not argv:
+        return False, ""
+    try:
+        r = run([sys.executable] + argv, capture_output=True, text=True, timeout=300)
+    except Exception as e:                                  # noqa: BLE001
+        return False, "api reader could not run: %s" % str(e)[:200]
+    try:
+        out = json.loads(r.stdout or "{}")
+    except ValueError:
+        out = {}
+    ok = r.returncode == 0 and out.get("ok") is True
+    return ok, str(out.get("why") or (r.stderr or "").strip() or "exit %d" % r.returncode)[:200]
+
+
 def keepalive_sites(sites):
     """Login sites that can hold a session: loginUrl present, not shortSession."""
     return {h: v for h, v in sites.items() if v.get("login") and v.get("loginUrl") and not v.get("shortSession")}
@@ -553,6 +580,11 @@ def cmd_run(dry_run=False):
     if needs_problems:
         report["jobNeedsProblems"] = needs_problems
     for host, entry in sites.items():
+        api_ok, api_detail = api_route(host)
+        if api_ok:
+            # Read through the API this morning: no console visit, so no sign-in asked for (recmhJvRbtFWBqKHn).
+            report["sites"][host] = {"label": entry.get("label"), "state": "api", "api": api_detail}
+            continue
         # One site's failure must never stop the rest being checked, and an
         # unchecked site must read as unknown, never as fine.
         try:
@@ -561,6 +593,8 @@ def cmd_run(dry_run=False):
             res = {"error": str(e)[:300]}
         state = session_state(res)
         row = {"label": entry.get("label"), "state": state, "landedOn": str(res.get("url") or "")[:120]}
+        if api_detail:
+            row["apiFailed"] = api_detail             # the API route did not pass, so the console was visited
         if state == "unproven":
             row["unproven"] = str(res.get("unproven") or "")[:160]
         jobs = needs.get(host, [])
@@ -715,7 +749,7 @@ def cmd_run(dry_run=False):
         with open(tmp, "w") as fh:
             json.dump(report, fh, indent=1)
         os.replace(tmp, STATUS)
-    counts = {k: sum(1 for r in report["sites"].values() if r["state"] == k) for k in ("signed-in", "unproven", "signed-out", "bot-check", "unknown")}
+    counts = {k: sum(1 for r in report["sites"].values() if r["state"] == k) for k in ("signed-in", "api", "unproven", "signed-out", "bot-check", "unknown")}
     print(json.dumps({"at": report["at"], "counts": counts,
                       "signedOut": [r["label"] for r in report["sites"].values() if r["state"] == "signed-out"],
                       "signInWhenNeeded": [r["label"] for r in report["sites"].values() if r.get("notHolding")],
@@ -967,6 +1001,21 @@ def selftest():
              "b": {"login": True, "loginUrl": "https://b/"}, "c": {"login": True}, "d": {"login": False, "loginUrl": "x"}}
     if list(keepalive_sites(sites)) != ["b"]:
         bad.append(("keepalive_sites", ["b"], list(keepalive_sites(sites))))
+    # The API route (recmhJvRbtFWBqKHn): only a pass with ok true skips the console; anything else visits it.
+    class _R:
+        def __init__(self, code, out, err=""):
+            self.returncode, self.stdout, self.stderr = code, out, err
+    def _boom(*a, **k):
+        raise OSError("no python")
+    for name, run, want in (
+            ("api pass", lambda *a, **k: _R(0, '{"ok": true, "why": "3 users, 3 licences"}'), (True, "3 users, 3 licences")),
+            ("api empty", lambda *a, **k: _R(1, '{"ok": false, "why": "no users came back"}'), (False, "no users came back")),
+            ("api exit 0 without ok", lambda *a, **k: _R(0, "not json"), (False, "exit 0")),
+            ("api cannot run", _boom, (False, "api reader could not run: no python"))):
+        if api_route("admin.google.com", run) != want:
+            bad.append((name, want, api_route("admin.google.com", run)))
+    if api_route("www.edfenergy.com", lambda *a, **k: _R(0, '{"ok": true}')) != (False, ""):
+        bad.append(("api route only for listed sites", (False, ""), "ran"))
     f = signin_task_fields("app.pingen.com", {"label": "Pingen (letters)", "loginUrl": "https://app.pingen.com/"},
                            datetime(2026, 9, 4, 6, 40))
     if not f[F["agentOutput"]].startswith("SIGN-IN NEEDED: Pingen (letters) (https://app.pingen.com/)"):
