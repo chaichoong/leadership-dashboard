@@ -663,6 +663,7 @@ describe("the letter's own Deadline line is read in code, not judged", () => {
             'no Deadline line at all reads as no date',
             'a malformed date is refused rather than guessed',
             'a date already passed is still returned',
+            'a Deadline line that ends a sentence still reads its date',
             'the scanned body\'s deadline becomes Due Date AND Hard Deadline',
         ]) expect(self).toContain(claim);
     });
