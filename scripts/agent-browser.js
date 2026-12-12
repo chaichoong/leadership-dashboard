@@ -1959,7 +1959,8 @@ async function monacoFill(page, selector, value) {
   const got = String(r.got === undefined ? '' : r.got);
   if (eol(got) !== eol(value)) {
     // Say WHERE, because "it does not match" is what cost 23 days.
-    const a = eol(value).split('\n'), b = got.split('\n');
+    // Both sides normalised, or the line numbers would be counted differently.
+    const a = eol(value).split('\n'), b = eol(got).split('\n');
     let i = 0;
     while (i < Math.max(a.length, b.length) && a[i] === b[i]) i += 1;
     throw new Error(`fill ${selector}: the code editor did not take the text verbatim. `
