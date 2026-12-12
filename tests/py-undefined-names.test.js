@@ -91,6 +91,8 @@ const ESTATE_SCRIPTS = [
   'scripts/fixer-review.py',
   'scripts/handback-poll.py',
   'scripts/session-keepalive.py',
+  // 12 Dec 2026: the Google Admin API reader (approved build recmhJvRbtFWBqKHn)
+  'scripts/google-admin-read.py',
   'scripts/signin_hold.py',
   'scripts/secret-copy-guard.py',
   'scripts/create-agent-task.py',
