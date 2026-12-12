@@ -134,24 +134,6 @@ When you genuinely cannot tell, put it on the list with a one-line note saying
 what you could not resolve. A payable Kevin can dismiss in two seconds costs
 less than an invoice he never sees.
 
-**A bill paid by the WHOLE of a split bank payment** (12 Dec 2026, finding
-20261128-agent-dispatch-1485). A split bank payment is recorded at its own part,
-because each part pays its own bill. Where one bill was paid by the whole
-payment, no part equals it and `paid-off-list` refused it outright: three
-approved payments sat on a tool wall for a fortnight, a £225.00 invoice paid by
-a two-part split among them. Give the whole amount and say so:
-
-```
-paid-off-list --transaction <the Split 1 of N line> --amount <the WHOLE> \
-  --whole-split ...
-```
-
-The row then claims EVERY part of the split, so the list records exactly what
-left the account, once, and no part is left over to close a second bill. It
-refuses at a part amount, on a payment that was never split, when the parts read
-do not add up to the whole, and when another row already holds any part. Without
-the flag nothing changes: a part is still recorded at its part.
-
 ### 3. Pull out the payment details
 
 From the body and the attachment text, for each payable:
