@@ -74,6 +74,8 @@ SLOT_JOB = "build-slot"
 AFTERNOON_SLOT_JOB = "build-slot-afternoon"
 SLOT_JOBS = (SLOT_JOB, AFTERNOON_SLOT_JOB)
 BUILDS_PER_DAY = 2
+# The claim is made with the SLOT's own name (the SKILL: `findings.py claim <finding> --by <SLOT>`),
+# so a report that reads claims matches SLOT_JOBS, not this one name (finding 20261208-phase-1-1624).
 SLOT_BY = "build-slot"
 FINDING_ID_RE = re.compile(r"\b\d{8}-[a-z0-9][a-z0-9-]*-\d+\b")
 TASK_ID_RE = re.compile(r"\brec[A-Za-z0-9]{14}\b")
@@ -874,7 +876,7 @@ def slot_report(rows, state, since):
         if fid not in lane_ids or str(rec.get("ts") or "") < since:
             continue
         op, task = rec.get("op"), (state.get(fid) or {}).get("build_task")
-        if op == "claim" and rec.get("by") == SLOT_BY:
+        if op == "claim" and rec.get("by") in SLOT_JOBS:
             lines.append(f"took {fid} (task {task})")
         elif op == "close" and rec.get("outcome") == "pending":
             lines.append(f"built {fid} (task {task}): PR #{rec.get('pr') or '?'}, waiting to merge")

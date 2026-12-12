@@ -2254,6 +2254,15 @@ OFF_LIST_CHECK_DAYS = 14
 HAND_PAID_TWIN_DAYS = 14
 # The shortest --bank-line-names-other reason taken as a reason.
 OTHER_NAME_MIN = 15
+# The shortest --why taken as a reason that an open bill of the same payee and amount is a
+# DIFFERENT bill from the payment being recorded (finding 20261208-agent-dispatch-1631).
+NOT_THAT_BILL_MIN = 20
+# Written on the new row when an open twin is named as a different bill, so the reason sits
+# on the row where anyone reading it can check it.
+NOT_THAT_BILL_NOTE = "A same-size open bill was named as a different bill"
+# Written on the row when the WHOLE of a split bank payment is recorded against it, so the
+# row says why it holds more than one transaction (finding 20261128-agent-dispatch-1485).
+WHOLE_SPLIT_NOTE = "The whole split bank payment pays this bill"
 
 
 class Refused(Exception):
@@ -2273,7 +2282,34 @@ def one_record(table, rec_id, what, fields=None):
     return rows[0] if rows else None
 
 
-def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(), other_name=None):
+def whole_split_problem(tx, whole, part, amount, split_parts):
+    """'' when `tx`'s whole bank payment may be recorded against ONE row, else why
+    not. Three things must hold, and the third is the one that keeps the total
+    honest: the payment really is split, the amount asked for is the whole bank
+    payment, and the parts read live ADD UP to that whole. If a part is missing from
+    the read the sum is short, and claiming the whole would record more than left the
+    account — the very fault PR #982's review fixed, from the other direction."""
+    if part == whole and not split_parts:
+        return ("transaction %s is not a split payment (it pays £%.2f), so --whole-split has nothing to "
+                "join: drop the flag" % (tx["id"], whole))
+    if round(amount, 2) != whole:
+        return ("--whole-split records the WHOLE bank payment, which is £%.2f, not £%.2f. Either give "
+                "--amount %.2f, or drop --whole-split and record the part (£%.2f)"
+                % (whole, amount, whole, part))
+    parts = [part] + [tx_amount(t) for t in split_parts]
+    if any(p is None for p in parts):
+        return ("a part of transaction %s's split payment has no amount, so the parts cannot be shown to "
+                "add up to the whole £%.2f. Nothing was written." % (tx["id"], whole))
+    total = round(sum(parts), 2)
+    if total != whole:
+        return ("transaction %s's split parts add up to £%.2f, not the whole bank payment of £%.2f (%d "
+                "part(s) read). Recording the whole against one row would put more on the list than left "
+                "the account, so this needs a card" % (tx["id"], total, whole, len(parts)))
+    return ""
+
+
+def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(), other_name=None,
+                 not_that_bill=None, why=None, whole_split=False):
     """'' when bank line `tx` may be recorded as paying row `row_id` (or a new
     row for `payee`), else the plain reason it may not. Pure, so the dry run and
     the write cannot disagree. `rows` is the WHOLE Payment Run, every page, and
@@ -2296,9 +2332,22 @@ def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(),
     # A split payment is recorded at its own part only: the whole amount against
     # "Split 1 of 2" left "Split 2 of 2" free for settle to close a second bill, so
     # more was recorded than left the account (review of PR #982).
-    if round(amount, 2) != part:
-        split = ("" if part == whole else " (its own split part; the whole bank payment is £%.2f, and a "
-                 "split payment is recorded at its part, because each part pays its own bill)" % whole)
+    #
+    # The other half of that, found 28 Nov 2026 (finding 20261128-agent-dispatch-1485):
+    # a bill the WHOLE bank payment paid cannot be recorded at all, because no part
+    # equals it. Three approved payments sat on a TOOL wall for a fortnight. --whole-split
+    # is that route, and it keeps the rule PR #982's review wrote: the row claims EVERY
+    # part, so exactly what left the account is recorded, once.
+    if whole_split:
+        bad = whole_split_problem(tx, whole, part, amount, split_parts)
+        if bad:
+            return bad
+    elif round(amount, 2) != part:
+        split = ("" if part == whole else
+                 " (its own split part; the whole bank payment is £%.2f, and a split payment is recorded "
+                 "at its part, because each part pays its own bill). If this bill was paid by the WHOLE "
+                 "£%.2f, give --amount %.2f --whole-split, and the row claims every part of the split"
+                 % (whole, whole, whole))
         return ("transaction %s pays £%.2f%s, not £%.2f" % (tx["id"], part, split, amount))
     if tx_date(tx) != day:
         return ("transaction %s is dated %s, not %s: the Paid Date is the day on the bank line"
@@ -2315,7 +2364,7 @@ def paid_problem(tx, rows, amount, day, row_id=None, payee=None, split_parts=(),
                 "counts as on the list, and each part pays its own bill" % who)
     if row_id:
         return row_problem(tx, rows, amount, row_id, other_name)
-    return twin_problem(tx, rows, amount, day, payee)
+    return twin_problem(tx, rows, amount, day, payee, not_that_bill=not_that_bill, why=why)
 
 
 def same_size(fields, amount):
@@ -2366,14 +2415,26 @@ def row_problem(tx, rows, amount, row_id, other_name=None):
     return ""
 
 
-def twin_problem(tx, rows, amount, day, payee):
+def twin_problem(tx, rows, amount, day, payee, not_that_bill=None, why=None):
     """'' when a NEW Paid row for this payment counts nothing twice, else the row
     it should be instead. An open bill of the same payee and size is left owed by
     a second row and paid twice; a row marked Paid by hand with no bank line, near
     the payment, is probably this payment already; a Historic row is the creditor
     lane's, so it comes back to the list first (review of PR #982). A Paid row
     linked to ANOTHER bank line is another payment: a contractor paid the same sum
-    every week is not one bill."""
+    every week is not one bill.
+
+    `not_that_bill` is the open rows the caller has NAMED as different bills, with
+    `why` the one reason written on the new row (finding 20261208-agent-dispatch-1631:
+    a payment was refused for three days because an unrelated open bill of the same
+    payee and amount sat on the list, and the door had no route past it at all). The
+    override is deliberately narrow. It reaches only the open-twin branch: a row Kevin
+    rejected the match on stays his decision, a row marked Paid by hand may BE this
+    payment already, and a Historic row has its own documented route. It also names
+    one row at a time, so it can never be a blanket waiver — `named_not_colliding`
+    refuses an id that was never in the way."""
+    named = set(not_that_bill or ())
+    reason = " ".join(str(why or "").split())
     for r in rows:
         rf = r.get("fields", {})
         tokens = payee_tokens(rf.get("Payee"))
@@ -2388,9 +2449,13 @@ def twin_problem(tx, rows, amount, day, payee):
                 return ("an open bill for the same payee and amount is on the list (row %s) and Kevin rejected "
                         "the suggested payment on it: whether this payment is that bill is his decision, on a "
                         "card" % label)
+            if r["id"] in named and len(reason) >= NOT_THAT_BILL_MIN:
+                continue      # named as a different bill, with a reason that goes on the row
             return ("an open bill for the same payee and amount is on the list (row %s): if this payment is "
-                    "that bill, link it with --row %s; a second row would leave that bill owed and paid twice"
-                    % (label, r["id"]))
+                    "that bill, link it with --row %s; a second row would leave that bill owed and paid "
+                    "twice. If it really is a different bill, say so with --not-that-bill %s --why "
+                    "\"<why it is a different bill>\"; the reason is written on the new row"
+                    % (label, r["id"], r["id"]))
         if status == "Paid" and not rf.get("Matched Transaction"):
             when = (rf.get("Paid Date") or rf.get("Email Date") or "")[:10]
             if not when or days_between(when, day) <= HAND_PAID_TWIN_DAYS:
@@ -2402,6 +2467,64 @@ def twin_problem(tx, rows, amount, day, payee):
                     "payment settled it, put it back on the list with historic --ids %s --restore and link it "
                     "with --row %s; if it did not, this needs a card" % (label, r["id"], r["id"]))
     return ""
+
+
+def same_size_twins(rows, tx, amount, payee):
+    """The ids of the rows twin_problem reads at all: same amount, and a payee the
+    new row or the bank line names. ANY status, on purpose — a hand-paid, Historic
+    or rejected twin IS in the way, just by a branch --not-that-bill does not reach,
+    and that branch's own refusal is the one worth printing."""
+    out = []
+    for r in rows:
+        rf = r.get("fields", {})
+        tokens = payee_tokens(rf.get("Payee"))
+        if (same_size(rf, amount) and tokens
+                and (tokens & payee_tokens(payee) or memo_names_payee(tokens, tx))):
+            out.append(r["id"])
+    return out
+
+
+def not_that_bill_evidence(rows, named, day):
+    """The one sentence code can add to a --not-that-bill reason: a bill emailed AFTER
+    the money left cannot be the bill that money paid, which is evidence the caller did
+    not have to write. Where the dates do not separate them it says so, rather than
+    letting the row read as though code had checked something (the payment-run SKILL
+    promises both halves)."""
+    later, undated, same = [], [], []
+    for rid in named or ():
+        r = next((x for x in rows if x["id"] == rid), None)
+        emailed = ((r or {}).get("fields", {}).get("Email Date") or "")[:10]
+        if not emailed:
+            undated.append(rid)
+        elif emailed > day:
+            later.append("%s was emailed on %s" % (rid, emailed))
+        else:
+            same.append(rid)
+    bits = []
+    if later:
+        bits.append("%s, after the money left on %s, so it cannot be the bill this payment paid"
+                    % ("; ".join(later), day))
+    if same:
+        bits.append("the dates do not separate %s from this payment, so the reason carries it alone"
+                    % ", ".join(same))
+    if undated:
+        bits.append("%s has no email date, so the dates separate nothing" % ", ".join(undated))
+    return (" " + ". ".join(bits) + ".") if bits else ""
+
+
+def named_not_colliding(rows, tx, amount, payee, not_that_bill):
+    """'' when every id in `not_that_bill` is really a row standing in the way of
+    this payment, else the reason it is not. A flag that accepted any id would be a
+    blanket waiver on the double-payment check rather than a judgement about one bill."""
+    twins = set(same_size_twins(rows, tx, amount, payee))
+    stray = [i for i in (not_that_bill or ()) if i not in twins]
+    if not stray:
+        return ""
+    return ("--not-that-bill names %s, which %s not an open bill of this payee and amount standing in the "
+            "way of this payment%s. Name only the row the refusal quotes."
+            % (", ".join(stray), "is" if len(stray) == 1 else "are",
+               (" (the rows in the way are %s)" % ", ".join(sorted(twins))) if twins else
+               " (no row is in the way, so the flag is not needed)"))
 
 
 def door_row(rows, tx):
@@ -2496,6 +2619,20 @@ def run_paid(args):
         raise Refused("a new row needs --payee (who was paid); to settle a row already on the list, give --row")
     if args.row and not REC_ID_RE.fullmatch(args.row):
         raise Refused("--row %r is not a record id" % args.row)
+    not_that_bill = list(args.not_that_bill or ())
+    why = " ".join(str(args.why or "").split())
+    for rid in not_that_bill:
+        if not REC_ID_RE.fullmatch(rid):
+            raise Refused("--not-that-bill %r is not a record id" % rid)
+    if not_that_bill and args.row:
+        raise Refused("--not-that-bill belongs to a NEW row (--payee). With --row you are naming the bill "
+                      "this payment settles, so no other row is in the way.")
+    if not_that_bill and len(why) < NOT_THAT_BILL_MIN:
+        raise Refused("--not-that-bill needs --why \"<why it is a different bill>\", at least %d characters: "
+                      "the reason is written on the new row and is the only record of the judgement"
+                      % NOT_THAT_BILL_MIN)
+    if why and not not_that_bill:
+        raise Refused("--why explains a --not-that-bill row; give the row it is about")
     if not one_record(T_TASKS, args.task, "the task that asked"):
         raise Refused("--task %s is not a task (no row with that id in the Tasks table)" % args.task)
     tx = one_record(T_TRANSACTIONS, args.transaction, "the bank line", fields=OUTFLOW_FIELDS)
@@ -2520,24 +2657,38 @@ def run_paid(args):
         return dict(out, row=row["id"], unchanged=True,
                     note="row %s already records this payment; nothing written" % row["id"])
     other_name = " ".join(str(args.bank_line_names_other or "").split())
+    if not_that_bill:
+        stray = named_not_colliding(rows, tx, amount, payee, not_that_bill)
+        if stray:
+            raise Refused(stray)
+    parts = split_siblings(tx)
     problem = paid_problem(tx, rows, amount, day, row_id=args.row, payee=payee,
-                           split_parts=split_siblings(tx), other_name=other_name)
+                           split_parts=parts, other_name=other_name,
+                           not_that_bill=not_that_bill, why=why, whole_split=args.whole_split)
     if problem:
         raise Refused(problem)
-    note = "%s: %s (%s).%s Recorded for task %s.%s%s" % (
+    # The whole payment is recorded only by claiming EVERY part: a part left unclaimed is a
+    # part settle could close a second bill with (finding 20261128-agent-dispatch-1485).
+    claims = [tx["id"]] + ([t["id"] for t in parts] if args.whole_split else [])
+    note = "%s: %s (%s).%s Recorded for task %s.%s%s%s" % (
         OFF_LIST_NOTE, tx_line(tx), tx["id"], "" if row is not None else " %s." % OFF_LIST_NEW, args.task,
         (" The bank line names someone else: %s" % other_name) if row is not None and other_name else "",
+        (" %s (%s): %s%s" % (NOT_THAT_BILL_NOTE, ", ".join(not_that_bill), why,
+                             not_that_bill_evidence(rows, not_that_bill, day))) if not_that_bill else "",
         (" " + " ".join(args.note.split())) if args.note else "")
+    if args.whole_split:
+        note += (" %s: every part of the split payment (%s) is claimed by this row."
+                 % (WHOLE_SPLIT_NOTE, ", ".join(claims)))
     if row is not None:
         # Appended, never replaced: a link already on the row stays.
         linked = list(row["fields"].get("Matched Transaction") or [])
-        fields = {"Status": "Paid", "Matched Transaction": linked + [t for t in [tx["id"]] if t not in linked],
+        fields = {"Status": "Paid", "Matched Transaction": linked + [t for t in claims if t not in linked],
                   "Notes": append_note(row, note)}
         if not row["fields"].get("Paid Date"):
             fields["Paid Date"] = day
     else:
         fields = {"Payee": payee, "Amount": amount, "Email Date": day, "Paid Date": day,
-                  "Status": "Paid", "Matched Transaction": [tx["id"]], "Notes": append_note({}, note),
+                  "Status": "Paid", "Matched Transaction": list(claims), "Notes": append_note({}, note),
                   "Description": (" ".join(str(args.description).split()) if args.description
                                   else "Paid off the list: %s" % str(tx["fields"].get("*Name") or "")
                                   .strip()[:80])}
@@ -2546,6 +2697,8 @@ def run_paid(args):
     out.update({"row": row["id"] if row is not None else None,
                 "action": "link the row on the list" if row is not None else "add a Paid row",
                 "fields": {k: v for k, v in fields.items() if k != "Notes"}})
+    if args.whole_split:
+        out["wholeSplit"] = {"whole": amount, "parts": list(claims)}
     if not args.apply:
         return dict(out, dryRun=True, note="Nothing written. Re-run with --apply.")
     if row is not None:
@@ -2565,6 +2718,14 @@ def run_paid(args):
             or not bf.get("Paid Date")):
         fail("row %s does not read Paid, linked to %s and dated after the write: it did not land"
              % (rid, tx["id"]))
+    # EVERY part, read back. A whole-split row that landed holding only some parts leaves the
+    # rest free for settle to close a second bill, which is the fault this route exists not to
+    # cause (finding 20261128-agent-dispatch-1485).
+    missing = [t for t in claims if t not in (bf.get("Matched Transaction") or [])]
+    if missing:
+        fail("row %s does not hold every part of the split payment (missing %s): the whole payment is "
+             "not recorded, and the parts left over could close a second bill"
+             % (rid, ", ".join(missing)))
     return dict(out, row=rid, written=True)
 
 
@@ -3446,6 +3607,13 @@ def main(argv=None):
     p.add_argument("--note", help="one sentence added to the row's dated note")
     p.add_argument("--bank-line-names-other",
                    help="with --row: why this payment is that bill although the bank line names someone else")
+    p.add_argument("--not-that-bill", action="append", metavar="ROW",
+                   help="an open row of the same payee and amount that is a DIFFERENT bill from this "
+                        "payment; repeatable, needs --why, and only with --payee")
+    p.add_argument("--why", help="with --not-that-bill: why it is a different bill. Written on the new row")
+    p.add_argument("--whole-split", action="store_true",
+                   help="the bill was paid by the WHOLE split bank payment, not one part: --amount is the "
+                        "whole, and the row claims every part of the split")
     p.add_argument("--apply", action="store_true")
     p.set_defaults(fn=cmd_paid)
 

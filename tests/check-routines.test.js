@@ -818,3 +818,59 @@ describe('installed firing times against declared ones', () => {
     expect(res.plist_unchecked[0]).toContain('unreadable');
   });
 });
+
+// ─── BOTH BUILD SLOTS ARE APPROVED (finding 20261208-phase-1-1624) ─────
+//
+// Kevin added a second build slot on 4 Dec 2026 (throughput fix 3): 10:50 and
+// 15:30, live from 6 Dec. build-slot-afternoon was registered in
+// job-schedule.json and never added to APPROVED_ROUTINES, so for five
+// consecutive mornings (8 to 12 Dec 2026) this guard shouted ROUTINE STACKING
+// at a routine Kevin had approved, and daily-ops phase 1 exited 1 every day.
+// An alarm that is wrong every morning is an alarm nobody reads.
+describe('the second build slot is approved, not a stack', () => {
+  it('does not call build-slot-afternoon a stack when it runs', () => {
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      // A start mark with no end note: exactly what the afternoon slot leaves
+      // while it is still building. That is what read as an extra routine.
+      { job: 'build-slot-afternoon', state: 'mark', note: '' },
+    ]);
+    const { code, res } = guard();
+    expect(res.extras).toEqual([]);
+    expect(code).toBe(0);
+  });
+
+  it('still calls a routine nobody approved a stack', () => {
+    // The control. If the fix above had simply stopped reading extras, this
+    // would pass too and the guard would be decoration.
+    writeRoutines(['daily-ops', 'build-slot-afternoon', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark', note: '' },
+      { job: 'drift-monitor', ts: hoursAgo(1) },
+    ]);
+    const { code, res } = guard();
+    expect(res.extras).toEqual(['drift-monitor']);
+    expect(code).toBe(1);
+  });
+});
+
+// Every approved slot must be in BOTH lists. The afternoon slot was in the
+// register and not in the allowlist, which is the half that raises a false
+// alarm; the other half (allowlisted, unregistered) is already exit 2.
+describe('the two build slots agree across both lists', () => {
+  it('names every build slot build-lane.py knows in APPROVED_ROUTINES', () => {
+    const src = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('bl', ${JSON.stringify(resolve(__dirname, '../scripts/build-lane.py'))})
+bl = importlib.util.module_from_spec(spec); spec.loader.exec_module(bl)
+spec2 = importlib.util.spec_from_file_location('cr', ${JSON.stringify(GUARD)})
+cr = importlib.util.module_from_spec(spec2); spec2.loader.exec_module(cr)
+print(json.dumps({"slots": list(bl.SLOT_JOBS), "approved": sorted(cr.APPROVED_ROUTINES)}))
+`;
+    const { slots, approved } = JSON.parse(
+      execFileSync('python3', ['-c', src], { encoding: 'utf8' }));
+    for (const s of slots) expect(approved).toContain(s);
+  });
+});

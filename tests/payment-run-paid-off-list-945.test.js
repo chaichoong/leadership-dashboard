@@ -705,3 +705,206 @@ describe('cost-record.py accepts "Approved with minor edits", for the lines Kevi
     expect(weeklyLine.out.refused).toMatch(/has no line/);
   });
 });
+
+// ─── A DIFFERENT BILL OF THE SAME SIZE (finding 20261208-agent-dispatch-1631) ───
+//
+// The twin check above refuses a new Paid row while an open bill of the same payee and
+// amount sits on the list, because a second row would leave that bill owed and paid
+// twice. It has no route past itself, so a contractor paid twice for two different jobs
+// of the same price cannot be recorded at all: one payment sat three days on a TOOL wall.
+// `--not-that-bill ROW --why "<reason>"` is that route, and every guard below is the
+// reason it is not a blanket waiver on the double-payment check.
+describe('paid-off-list: an open bill of the same size can be named as a different bill', () => {
+  const OPEN_TWIN = (fields = {}) => row(ROW_OPEN, { Status: 'Unpaid', Payee: 'Oakline Limited',
+    Amount: 63.4, 'Email Date': '2021-03-09', ...fields });
+  const REASON = 'that bill is the May hedge cut at 2 Rowan Walk, a different job';
+  const PASS = (more = []) => NEW(['--not-that-bill', ROW_OPEN, '--why', REASON, ...more]);
+
+  it('writes the new Paid row, with the reason on it, and leaves the open bill owed', () => {
+    const { ok } = paid({ ok: { db: DB({ rows: [OTHER, OPEN_TWIN()] }), argv: PASS(['--apply']) } });
+    expect(refused(ok)).toBe('');
+    expect(ok.code).toBe(0);
+    expect(ok.out.written).toBe(true);
+    expect(ok.writes).toHaveLength(1);
+    expect(ok.writes[0].method).toBe('POST');
+    const f = ok.writes[0].records[0].fields;
+    expect(f).toMatchObject({ Status: 'Paid', Amount: 63.4, 'Matched Transaction': [TX] });
+    expect(f.Notes).toContain(ROW_OPEN);
+    expect(f.Notes).toContain(REASON);
+    // The SKILL promises code adds the dated evidence: this open bill was emailed on
+    // 2021-03-09, BEFORE the money left on 2021-03-11, so the dates separate nothing
+    // and the note says so rather than reading as though code had proved something.
+    expect(f.Notes).toMatch(/dates do not separate/);
+    // The other bill is still owed: naming it says it is a different bill, not a paid one.
+    expect(ok.owed).toContain(ROW_OPEN);
+  });
+
+  it('refuses the flag with no reason, with a reason too short to be one, and a reason with no row', () => {
+    const r = paid({
+      noWhy: { db: DB({ rows: [OTHER, OPEN_TWIN()] }),
+        argv: NEW(['--not-that-bill', ROW_OPEN, '--apply']) },
+      thin: { db: DB({ rows: [OTHER, OPEN_TWIN()] }),
+        argv: NEW(['--not-that-bill', ROW_OPEN, '--why', 'different', '--apply']) },
+      noRow: { db: DB({ rows: [OTHER, OPEN_TWIN()] }), argv: NEW(['--why', REASON, '--apply']) },
+    });
+    expect(refused(r.noWhy)).toMatch(/needs --why/);
+    expect(refused(r.thin)).toMatch(/needs --why/);
+    expect(refused(r.noRow)).toMatch(/give the row it is about/);
+    expect([...r.noWhy.writes, ...r.thin.writes, ...r.noRow.writes]).toEqual([]);
+  });
+
+  it('refuses a row that was never in the way, so the flag can never be a blanket waiver', () => {
+    const r = paid({
+      // ROW_RIVAL is on the list but is not a same-payee, same-amount open bill.
+      stray: { db: DB({ rows: [OTHER, OPEN_TWIN(), row(ROW_RIVAL, { Status: 'Unpaid', Payee: 'Elm Glass',
+        Amount: 12.0, 'Email Date': '2021-03-05' })] }),
+        argv: NEW(['--not-that-bill', ROW_RIVAL, '--why', REASON, '--apply']) },
+      notAnId: { db: DB({ rows: [OTHER, OPEN_TWIN()] }),
+        argv: NEW(['--not-that-bill', 'ROW_OPEN', '--why', REASON, '--apply']) },
+    });
+    expect(refused(r.stray)).toMatch(/not an open bill of this payee and amount standing in the way/);
+    expect(refused(r.stray)).toContain(ROW_OPEN);     // it names the row that IS in the way
+    expect(refused(r.notAnId)).toMatch(/is not a record id/);
+    expect([...r.stray.writes, ...r.notAnId.writes]).toEqual([]);
+  });
+
+  it('never reaches a hand-paid twin, a Historic row, or a row Kevin rejected the match on', () => {
+    const r = paid({
+      hand: { db: DB({ rows: [OTHER, row(ROW_OPEN, { Status: 'Paid', Payee: 'Oakline Ltd', Amount: 63.4,
+        'Paid Date': '2021-03-10' })] }), argv: PASS(['--apply']) },
+      historic: { db: DB({ rows: [OTHER, row(ROW_OPEN, { Status: 'Historic', Payee: 'Oakline Ltd',
+        Amount: 63.4, 'Email Date': '2020-11-02' })] }), argv: PASS(['--apply']) },
+      rejected: { db: DB({ rows: [OTHER, OPEN_TWIN({ 'AI Match Rejected': true })] }),
+        argv: PASS(['--apply']) },
+    });
+    // Each of the three keeps its own refusal: the flag only reaches the open-twin branch.
+    expect(refused(r.hand)).toMatch(/marked Paid by hand with no bank line/);
+    expect(refused(r.historic)).toMatch(/is Historic/);
+    expect(refused(r.rejected)).toMatch(/Kevin rejected the suggested payment/);
+    expect([...r.hand.writes, ...r.historic.writes, ...r.rejected.writes]).toEqual([]);
+  });
+
+  it('refuses the flag beside --row, where no other row is in the way', () => {
+    const { withRow } = paid({ withRow: { db: DB({ rows: [OTHER, OPEN_LAB()] }),
+      argv: LINK(['--not-that-bill', ROW_OPEN, '--why', REASON, '--apply']) } });
+    expect(refused(withRow)).toMatch(/--not-that-bill belongs to a NEW row/);
+    expect(withRow.writes).toEqual([]);
+  });
+
+  it('still refuses the plain case, and the refusal now says the route out', () => {
+    // The control for the whole block: without the flag nothing changes.
+    const { plain } = paid({ plain: { db: DB({ rows: [OTHER, OPEN_TWIN()] }), argv: NEW(['--apply']) } });
+    expect(plain.code).toBe(2);
+    expect(refused(plain)).toMatch(new RegExp(`--not-that-bill ${ROW_OPEN} --why`));
+    expect(plain.writes).toEqual([]);
+  });
+});
+
+// ─── THE WHOLE OF A SPLIT PAYMENT (finding 20261128-agent-dispatch-1485) ───
+//
+// The rule above records a split payment at its own part, so the whole amount against
+// "Split 1 of 2" could not leave "Split 2 of 2" free (review of PR #982). The other half
+// of that rule is this one: a bill the WHOLE bank payment paid matched no part, so it
+// could not be recorded at all. Three approved payments sat on a TOOL wall for a
+// fortnight — a £225.00 invoice paid by a two-part split among them. --whole-split keeps
+// PR #982's rule intact by claiming EVERY part on one row, so the list records exactly
+// what left the account, once.
+describe('paid-off-list: a bill paid by the whole of a split payment', () => {
+  const W1 = tx(TXSPLIT1, 'Oakline Ltd 3 Ash Road 9 Elm Road (Split 1 of 2)', -91.2, '2021-03-18',
+    { 'Split Override Amount': -45.6 });
+  const W2 = tx(TXSPLIT2, 'Oakline Ltd 3 Ash Road 9 Elm Road (Split 2 of 2)', -45.6, '2021-03-18');
+  const ARGV = (amt, more = []) => ['--transaction', TXSPLIT1, '--amount', amt, '--date', '2021-03-18',
+    '--task', TASK, '--payee', 'Oakline Ltd', ...more];
+
+  it('records the whole against ONE row holding every part of the split', () => {
+    const { ok } = paid({ ok: { db: DB({ tx: [W1, W2] }), argv: ARGV('91.20', ['--whole-split', '--apply']) } });
+    expect(refused(ok)).toBe('');
+    expect(ok.code).toBe(0);
+    expect(ok.out.written).toBe(true);
+    expect(ok.out.wholeSplit).toMatchObject({ whole: 91.2 });
+    expect(ok.writes).toHaveLength(1);
+    const f = ok.writes[0].records[0].fields;
+    expect(f.Amount).toBe(91.2);
+    // Every part, so nothing is left for settle to close a second bill with.
+    expect(f['Matched Transaction'].slice().sort()).toEqual([TXSPLIT1, TXSPLIT2].slice().sort());
+    expect(f.Notes).toContain('The whole split bank payment pays this bill');
+  });
+
+  it('refuses the flag at a part amount, and on a payment that was never split', () => {
+    const r = paid({
+      atPart: { db: DB({ tx: [W1, W2] }), argv: ARGV('45.60', ['--whole-split', '--apply']) },
+      notSplit: { db: DB(), argv: NEW(['--whole-split', '--apply']) },
+    });
+    expect(refused(r.atPart)).toMatch(/records the WHOLE bank payment, which is £91\.20, not £45\.60/);
+    expect(refused(r.notSplit)).toMatch(/is not a split payment.*drop the flag/);
+    expect([...r.atPart.writes, ...r.notSplit.writes]).toEqual([]);
+  });
+
+  it('refuses when the parts read do not add up to the whole, so nothing over-records', () => {
+    // A three-part split with one part missing from the day's read: the sum is short, and
+    // claiming the whole would put more on the list than left the account.
+    const T1 = tx(TXSPLIT1, 'Oakline Ltd 3 Ash Road (Split 1 of 3)', -91.2, '2021-03-18',
+      { 'Split Override Amount': -45.6 });
+    const T2 = tx(TXSPLIT2, 'Oakline Ltd 3 Ash Road (Split 2 of 3)', -20.0, '2021-03-18');
+    const { short } = paid({ short: { db: DB({ tx: [T1, T2] }),
+      argv: ARGV('91.20', ['--whole-split', '--apply']) } });
+    expect(short.code).toBe(2);
+    expect(refused(short)).toMatch(/add up to £65\.60, not the whole bank payment of £91\.20/);
+    expect(short.writes).toEqual([]);
+  });
+
+  it('still refuses when another row already holds a part of the split', () => {
+    const heldPart2 = row(ROW_CLAIM, { Status: 'Paid', Payee: 'Oakline Ltd', Amount: 45.6,
+      'Paid Date': '2021-03-18', 'Matched Transaction': [TXSPLIT2] });
+    const { held } = paid({ held: { db: DB({ tx: [W1, W2], rows: [OTHER, heldPart2] }),
+      argv: ARGV('91.20', ['--whole-split', '--apply']) } });
+    expect(held.code).toBe(2);
+    expect(refused(held)).toMatch(/another part of this split payment is already held/);
+    expect(held.writes).toEqual([]);
+  });
+
+  it('settles a row already on the list with the whole split payment, claiming every part', () => {
+    const open = row(ROW_OPEN, { Status: 'Unpaid', Payee: 'Oakline Ltd', Amount: 91.2,
+      'Email Date': '2021-03-17' });
+    const { link } = paid({ link: { db: DB({ tx: [W1, W2], rows: [OTHER, open] }),
+      argv: ['--transaction', TXSPLIT1, '--amount', '91.20', '--date', '2021-03-18', '--task', TASK,
+        '--row', ROW_OPEN, '--whole-split', '--apply'] } });
+    expect(refused(link)).toBe('');
+    expect(link.code).toBe(0);
+    const f = link.writes[0].records[0].fields;
+    expect(f.Status).toBe('Paid');
+    expect(f['Matched Transaction'].slice().sort()).toEqual([TXSPLIT1, TXSPLIT2].slice().sort());
+  });
+
+  it('without the flag the whole is still refused, and the refusal names the route', () => {
+    // The control. The PR #982 rule is unchanged for every call that does not ask for it.
+    const { plain } = paid({ plain: { db: DB({ tx: [W1, W2] }), argv: ARGV('91.20', ['--apply']) } });
+    expect(plain.code).toBe(2);
+    expect(refused(plain)).toMatch(/pays £45\.60 \(its own split part/);
+    expect(refused(plain)).toMatch(/--amount 91\.20 --whole-split/);
+    expect(plain.writes).toEqual([]);
+  });
+});
+
+// The other half of what the payment-run SKILL promises for --not-that-bill: where the
+// open bill was emailed AFTER the money left, it cannot be the bill that money paid, and
+// code writes that evidence on the row itself rather than leaving it to the agent's words.
+describe('paid-off-list: code adds the dated evidence to a --not-that-bill reason', () => {
+  const REASON = 'that bill is next month visit at 2 Rowan Walk, a different job';
+  it('says a bill emailed after the money left cannot be this payment', () => {
+    const later = row(ROW_OPEN, { Status: 'Unpaid', Payee: 'Oakline Limited', Amount: 63.4,
+      'Email Date': '2021-03-19' });
+    const undated = row(ROW_OPEN, { Status: 'Unpaid', Payee: 'Oakline Limited', Amount: 63.4 });
+    const r = paid({
+      later: { db: DB({ rows: [OTHER, later] }),
+        argv: NEW(['--not-that-bill', ROW_OPEN, '--why', REASON, '--apply']) },
+      undated: { db: DB({ rows: [OTHER, undated] }),
+        argv: NEW(['--not-that-bill', ROW_OPEN, '--why', REASON, '--apply']) },
+    });
+    expect(refused(r.later)).toBe('');
+    expect(r.later.writes[0].records[0].fields.Notes)
+      .toMatch(/was emailed on 2021-03-19, after the money left on 2021-03-11/);
+    expect(refused(r.undated)).toBe('');
+    expect(r.undated.writes[0].records[0].fields.Notes).toMatch(/no email date, so the dates separate nothing/);
+  });
+});

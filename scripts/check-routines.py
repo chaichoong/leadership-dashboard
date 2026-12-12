@@ -144,6 +144,11 @@ APPROVED_SLOTS = {
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    # Two build slots a day since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3). The afternoon
+    # slot was registered in job-schedule.json and never added here, so this guard shouted ROUTINE
+    # STACKING at an approved routine every morning for five days (finding 20261208-phase-1-1624).
+    # Any new approved slot goes in BOTH lists, or the two disagree and that reads as "cannot verify".
+    "build-slot-afternoon": "The second approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody

@@ -57,6 +57,11 @@ SEVERITIES = ["critical", "high", "medium", "low"]
 # must not redo it) and it is not fixed (nothing reached production yet).
 OPEN_STATES = ["open", "claimed", "pending"]
 
+# The build slots claim a build-lane finding as themselves (`findings.py claim <id> --by <SLOT>`),
+# so every test of "is this claim a build in progress" names BOTH. Mirrors build-lane.py SLOT_JOBS;
+# a new slot goes in both. Finding 20261208-phase-1-1624.
+BUILD_SLOT_JOBS = ("build-slot", "build-slot-afternoon")
+
 # Anything at or above this severity is always accepted, cap or no cap. A
 # production break must never be refused because a routine's queue is untidy.
 ALWAYS_ACCEPT = ("critical", "high")
@@ -894,9 +899,12 @@ def cmd_build_tag(a):
               "file a new one with `add --build-task`." % (a.id, r.get("status")), file=sys.stderr)
         return 2
     append({"op": "build", "id": a.id, "ts": iso(), "task": a.task, "by": a.by or ""})
-    if r.get("status") == "deferred" or (r.get("status") == "claimed" and r.get("claimed_by") != "build-slot"):
+    if r.get("status") == "deferred" or (r.get("status") == "claimed"
+                                        and r.get("claimed_by") not in BUILD_SLOT_JOBS):
         # A deferral was the fault fixer's park, and a fault fixer's claim would read as a build in
         # progress for 12 hours and hold the lane (review, 20 Nov 2026): the build slot takes it fresh.
+        # BOTH slot names count (finding 20261208-phase-1-1624): the afternoon slot claims as itself,
+        # so a single-name test read its live build as a fault fixer's park and reopened it under it.
         append({"op": "reopen", "id": a.id, "ts": iso(),
                 "note": "Joined the build lane for approved task %s" % a.task})
     print(a.id)
