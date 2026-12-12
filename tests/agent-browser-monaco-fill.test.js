@@ -1,0 +1,121 @@
+// A CODE EDITOR TAKES ITS TEXT WHOLE, OR NOT AT ALL.
+//
+// Finding 20261118-agent-dispatch-1361. On 18 Nov 2026 a robot filled Airtable's
+// script editor through the ordinary typed route: Monaco saw keystrokes, its
+// auto-indent cascaded down every line, and Airtable autosaved that version. The
+// read-back was done by eye through the editor's find box — 178 of 179 non-blank
+// lines matched "modulo indentation", line 48 did not match at all, and the tool
+// could not say why. The editor held a script that was near-identical and not
+// provably identical, so the task sat on a TOOL wall for 23 days.
+//
+// These drive the REAL monacoSetValue (the page-side half) against a stub DOM, and
+// the real monacoFill against a page whose evaluate runs it, so they fail if either
+// the one-edit insert or the read-back is removed.
+import { describe, it, expect, afterEach } from 'vitest';
+import { createRequire } from 'module';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+
+const require = createRequire(import.meta.url);
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { monacoSetValue, monacoFill } = require(resolve(ROOT, 'scripts/agent-browser.js'));
+
+const SCRIPT = [
+  'const table = base.getTable("Tasks");',
+  'if (x) {',
+  '    html = await (await fetch(videoLink)).text();',
+  '}',
+].join('\n');
+
+/** A page with one Monaco editor. `model` is a real little object, so setValue and
+ *  getValue are the same pair of calls the browser makes. */
+function stubPage({ monaco = true, editors = 1, models = 1, mangle = null, host = true } = {}) {
+  const model = {
+    text: 'old text',
+    setValue(v) { this.text = mangle ? mangle(v) : v; },
+    getValue() { return this.text; },
+  };
+  const hostNode = { contains: (n) => n === hostNode };
+  const el = {
+    closest: (sel) => (host && sel === '.monaco-editor' ? hostNode : null),
+    querySelector: () => null,
+  };
+  hostNode.contains = (n) => n === hostNode;
+  const edList = Array.from({ length: editors }, () => ({
+    getDomNode: () => hostNode, getModel: () => model,
+  }));
+  const modelList = Array.from({ length: models }, (_, i) => (i === 0 ? model : { getValue: () => '' }));
+  globalThis.document = { querySelector: (s) => (s === '#ed' ? el : null) };
+  globalThis.window = monaco
+    ? { monaco: { editor: { getEditors: () => edList, getModels: () => modelList } } }
+    : {};
+  return {
+    model,
+    page: { evaluate: async (fn, arg) => fn(arg) },
+  };
+}
+
+afterEach(() => { delete globalThis.document; delete globalThis.window; });
+
+describe('a Monaco editor is filled in ONE edit and read straight back', () => {
+  it('sets the model whole, so no keystroke ever reaches the auto-indent', async () => {
+    const { page, model } = stubPage();
+    expect(await monacoFill(page, '#ed', SCRIPT)).toBe(true);
+    expect(model.getValue()).toBe(SCRIPT);
+    // The line the 18 Nov read-back could not account for, byte for byte.
+    expect(model.getValue().split('\n')[2]).toBe('    html = await (await fetch(videoLink)).text();');
+  });
+
+  it('REFUSES when the editor holds something other than what was sent, and says which line', async () => {
+    // Exactly the 18 Nov failure: the indentation cascaded.
+    const { page } = stubPage({ mangle: (v) => v.split('\n').map((l, i) => (i === 2 ? '        ' + l.trim() : l)).join('\n') });
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/did not take the text verbatim/);
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/first difference at line 3/);
+  });
+
+  it('line endings are the model’s to choose, so CRLF in and LF back is not a difference', async () => {
+    const { page } = stubPage({ mangle: (v) => v.replace(/\r\n/g, '\n') });
+    expect(await monacoFill(page, '#ed', SCRIPT.replace(/\n/g, '\r\n'))).toBe(true);
+  });
+
+  it('refuses rather than guessing when the model cannot be identified', async () => {
+    const { page } = stubPage({ editors: 0, models: 3 });
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/model cannot be identified/);
+  });
+
+  it('refuses when it is Monaco but window.monaco is out of reach, instead of typing it', async () => {
+    const { page, model } = stubPage({ monaco: false });
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/window\.monaco is not reachable/);
+    expect(model.getValue()).toBe('old text');     // nothing was written
+  });
+
+  it('is not a Monaco editor: says so, so the ordinary fill still runs', async () => {
+    const { page } = stubPage({ host: false });
+    expect(await monacoFill(page, '#ed', 'hello')).toBe(false);
+    const gone = stubPage();
+    expect(await monacoFill(gone.page, '#missing', 'hello')).toBe(false);
+  });
+
+  it('the fill step reaches it before the typed and date routes, which are keystrokes', () => {
+    const src = require('fs').readFileSync(resolve(ROOT, 'scripts/agent-browser.js'), 'utf8');
+    const step = src.slice(src.indexOf("case 'fill':"), src.indexOf("case 'select':"));
+    expect(step).toContain('monacoFill');
+    expect(step.indexOf('monacoFill')).toBeLessThan(step.indexOf('isoForDateBox'));
+    expect(step.indexOf('monacoFill')).toBeLessThan(step.indexOf('page.type'));
+  });
+});
+
+// The same editor one frame down. `runFrameStep` had its own typed route, so a
+// Monaco editor inside an iframe would have cascaded exactly as the top-level one
+// did. It is given the FRAME, not the step's `scope` wrapper, which carries url,
+// locator and $eval but no evaluate of its own.
+describe('the frame fill path takes the same route', () => {
+  it('calls monacoFill with the frame, before the typed route', () => {
+    const src = require('fs').readFileSync(resolve(ROOT, 'scripts/agent-browser.js'), 'utf8');
+    const step = src.slice(src.indexOf('async function runFrameStep'));
+    const body = step.slice(step.indexOf("if (s.do === 'fill')"), step.indexOf("} else if (s.do === 'select')"));
+    expect(body).toContain('monacoFill(frame, s.selector');
+    expect(body).not.toContain('monacoFill(scope');
+    expect(body.indexOf('monacoFill')).toBeLessThan(body.indexOf('handle.type'));
+  });
+});
