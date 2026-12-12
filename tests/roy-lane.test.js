@@ -131,3 +131,79 @@ describe('the lane is wired so nothing has to remember to use it', () => {
     expect(src).toMatch(/"refused": failed/);
   });
 });
+
+// ─── BUILDING A ROBOT IS NOT THE WORK THE ROBOT DOES ─────────────────────
+//
+// Finding 20261207-agent-dispatch-1615 (critical). "Extend Property
+// Administration: finish the compliance book and take in repairs"
+// (rec4GVYmkN2njXcBB) matched `\brepair` and sat on the head of property for 65
+// days — a change to the AI estate, which only a builder can make, held by the
+// one person who cannot make it. The Roy lane's veto is money and law, so
+// nothing in it looked at this.
+//
+// The test is a CONJUNCTION: a making verb at the START of the name AND the name
+// naming a robot. Both halves are needed, and the tests below hold each half on
+// its own, because either half alone takes real work away from Roy. Back-tested
+// read-only on all 10,168 task names on the board at 07:30 on 12 Dec 2026: ONE
+// verdict changes, the task above, and the property lane's verdicts do not move.
+const agentBuild = (name) =>
+  py(`print(json.dumps({"why": ad.agent_build_name(${JSON.stringify(name)})}))`).why;
+
+describe('a task that changes the AI estate is nobody’s property lane', () => {
+  it('the task that sat on Roy for 65 days is no longer his', () => {
+    const n = 'Extend Property Administration: finish the compliance book and take in repairs';
+    expect(agentBuild(n)).toBeTruthy();
+    expect(roy(n)).toBe('');     // on the code before, `\brepair` matched
+  });
+
+  it('takes every ordinary way one of these is named', () => {
+    ['Build an agent to chase the gas certificates',
+     'Wire the Compliance agent into the repairs board',
+     'Rebuild inbound-comms-response so it reads the boiler quotes',
+     'Retire the Property Administration robot and move its repairs',
+     'Extend cash flow voids: chase the leak invoices',
+    ].forEach((n) => expect(agentBuild(n), n).toBeTruthy());
+  });
+
+  it('A MAKING VERB ALONE IS NOT ENOUGH: real building work stays Roy’s', () => {
+    // Each of these starts with a making verb and names no robot. If the verb
+    // alone vetoed, Roy would stop receiving the jobs this lane exists for.
+    ['Build a new garden fence at 9 Elm Road',
+     'Replace the boiler at 3 Ash Road',
+     'Create a smoke alarm schedule for the Duckworth building',
+     'Set up the EICR inspection visit at 23 Viola Street',
+    ].forEach((n) => {
+      expect(agentBuild(n), n).toBe('');
+      expect(roy(n), n).toBeTruthy();
+    });
+  });
+
+  it('NAMING A ROBOT ALONE IS NOT ENOUGH either', () => {
+    // No making verb at the start, so these are still the lane's work.
+    ['Chase AI Compliance on the EICR at 1406 Oldham Road',
+     'Repair the leak the Compliance agent reported at 55 Elmdon Road',
+    ].forEach((n) => {
+      expect(agentBuild(n), n).toBe('');
+      expect(roy(n), n).toBeTruthy();
+    });
+  });
+
+  it('reads the robots off the register in code, never a list typed here', () => {
+    // A persona list in a regex goes stale exactly as the register does, so the
+    // names come from ALL_AGENTS. This fails if someone hard-codes them back.
+    const r = py(`
+names = ad._agent_names()
+print(json.dumps({"n": len(names),
+                  "hasFileId": "property administration" in names,
+                  "hasDisplay": any(x.startswith("ai ") for x in names)}))`);
+    expect(r.n).toBeGreaterThan(10);
+    expect(r.hasFileId).toBe(true);   // the file id, hyphens read as spaces
+    expect(r.hasDisplay).toBe(true);  // and the display name
+  });
+
+  it('the property lane cannot take it either, because the veto is in lane_match', () => {
+    const r = py(`print(json.dumps({"prop": ad.property_match(
+      "Extend Property Administration: finish the compliance book and take in repairs")}))`);
+    expect(r.prop).toBe('');
+  });
+});

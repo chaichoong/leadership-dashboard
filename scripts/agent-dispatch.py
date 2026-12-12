@@ -995,12 +995,72 @@ def roy_match(name, description="", notes=""):
     return lane_match(ROY_PATTERNS, ROY_EXCLUDE_RE, name, description, notes)
 
 
+# ─── BUILDING A ROBOT IS NOT THE WORK THE ROBOT DOES ─────────────────
+#
+# Finding 20261207-agent-dispatch-1615 (critical). "Extend Property
+# Administration: finish the compliance book and take in repairs"
+# (rec4GVYmkN2njXcBB) matched `\brepair` and sat on the head of property for 65
+# days. It is a change to the estate: nobody but a builder can do it, and the
+# Roy lane's veto is about money and law, so nothing stopped it.
+#
+# The test is a CONJUNCTION, and that is the whole safety of it: a making verb
+# at the START of the name AND the name naming a robot. "Build a new garden
+# fence at 9 Elm Road" starts with a making verb and names no robot, so it is
+# still Roy's. "Chase AI Compliance on the EICR" names a robot and starts with
+# no making verb, so it is still Roy's.
+#
+# The robots are read from ALL_AGENTS rather than listed here, because a list of
+# personas in code goes stale exactly as the register does (CLAUDE.md). Both the
+# display name and the agent FILE id count: this task was named for the file id
+# (`property-administration`), which is the name Kevin and the robots still use.
+AGENT_MAKE_RE = re.compile(
+    r"^\W*(?:re-?)?(?:extend|build|rebuild|wire|create|retire|replace|"
+    r"set\s+up|stand\s+up|implement)\b", re.I)
+_AGENT_WORDS_RE = re.compile(r"\b(?:agents?|robots?)\b", re.I)
+
+
+def _agent_names():
+    """Every way a register robot is named in a task: its display name, its agent
+    file id as written, and that id with the hyphens read as spaces (Kevin and the
+    robots write it both ways). Lower case, longest first, so the reason names the
+    most specific match."""
+    out = set()
+    for row in (ALL_AGENTS or {}).values():
+        nm = str((row or {}).get("name") or "").strip()
+        if len(nm) > 3:
+            out.add(nm.lower())
+        fid = str((row or {}).get("agent") or "").strip()
+        if len(fid) > 3:
+            out.add(fid.lower())
+            out.add(fid.replace("-", " ").lower())
+    return sorted(out, key=len, reverse=True)
+
+
+def agent_build_name(name):
+    """Why this task is a change to the AI estate rather than the work the estate
+    does, or "". Read off the NAME only, like every other lane test here."""
+    text = " ".join(str(name or "").split())
+    if not text or not AGENT_MAKE_RE.match(text):
+        return ""
+    low = text.lower()
+    for nm in _agent_names():
+        if nm in low:
+            return "it asks for a change to the %s robot, which only a builder can make" % nm
+    if _AGENT_WORDS_RE.search(text):
+        return "it asks for a change to an agent, which only a builder can make"
+    return ""
+
+
 def lane_match(patterns, exclude_re, name, description="", notes=""):
     """The one lane discipline: MATCH ON THE NAME, VETO ON EVERYTHING, and
     Kevin's own home is never the portfolio. Shared by the Roy and property
     lanes so the next lane cannot copy the body and drift."""
     everything = " ".join(str(t or "") for t in (name, description, notes))
     if exclude_re.search(everything) or ROY_HOME_RE.search(everything):
+        return ""
+    # Work ON the estate is never work the estate's lanes do (finding 1615). In
+    # lane_match, not in one lane's veto, so the property lane cannot take it either.
+    if agent_build_name(name):
         return ""
     return tier_match(patterns, name)
 

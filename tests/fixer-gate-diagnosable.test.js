@@ -168,3 +168,135 @@ return R(0, "4 passed")
     expect(r.gate.browser.failed).toEqual([]);
   });
 });
+
+// ─── A RED THAT IS REALLY CONTENTION (findings 1638 and 1661) ─────────────
+//
+// Measured 8 to 12 Dec 2026: PR #1105 was refused FOUR times and PR #1101 three
+// times on tests/main-checkout-at-start.test.js, and PR #1110 once on
+// sync-invariants/growth-plan.spec.js. None of the three PRs touches the file that
+// refused it, and each file passes alone (16/16 in 11s; 58/58 in 20s). Four reds is
+// the robot's stop, so three MERGE cards rested out of Kevin's queue with nothing
+// wrong with any of them. CLAUDE.md already tells a PERSON to re-run an unrelated
+// red alone before believing it; the gate could not.
+//
+// Drives the real run_gate() with sh() stubbed, so each test fails if the re-run is
+// removed. The ORDER of the stub's calls is what these assert: a re-run is a second
+// call carrying the failing file names and no reporter file.
+function gateWith(stubBody, changed) {
+  const out = execFileSync('python3', ['-c', `
+import importlib.util, json, sys, os
+spec = importlib.util.spec_from_file_location('m', ${JSON.stringify(GATE)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+
+class R:
+    def __init__(self, rc, so="", se=""):
+        self.returncode, self.stdout, self.stderr = rc, so, se
+
+CALLS = []
+def stub(args, cwd=None, timeout=1800, env=None):
+    CALLS.append(list(args))
+${stubBody.split('\n').map((l) => '    ' + l).join('\n')}
+
+m.sh = stub
+ok, g = m.run_gate("/tmp/not-a-real-tree", changed=json.loads(${JSON.stringify(JSON.stringify(changed === undefined ? null : changed))}))
+print(json.dumps({"ok": ok, "gate": g, "calls": CALLS}))
+`], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  return JSON.parse(out.trim().split('\n').pop());
+}
+
+// The real shape of the 1105 red: one vitest file, which the PR does not change.
+const ONE_VITEST_RED = `
+if "vitest" in args and any(a.startswith("--outputFile.json=") for a in args):
+    path = [a.split("=", 1)[1] for a in args if a.startswith("--outputFile.json=")][0]
+    with open(path, "w") as fh:
+        json.dump({"testResults": [{"name": "tests/main-checkout-at-start.test.js",
+                                    "status": "failed", "assertionResults": [
+            {"status": "failed", "fullName": "findings 1492/1493 > a fetch that hangs is stopped"}]}]}, fh)
+    return R(1, "Tests  1 failed | 9741 passed")
+if "vitest" in args:
+    return R(RERUN_RC, "re-run alone")
+path = (env or {})["PLAYWRIGHT_JSON_OUTPUT_NAME"]
+with open(path, "w") as fh:
+    json.dump({"suites": [{"file": "a.spec.js", "specs": [{"title": "t", "ok": True}]}]}, fh)
+return R(0, "4 passed")
+`;
+
+describe('the gate re-runs an unrelated red alone before believing it', () => {
+  it('a vitest file the PR does not touch, green alone, is contention and the gate goes green', () => {
+    const r = gateWith(ONE_VITEST_RED.replace('RERUN_RC', '0'), ['scripts/agent-dispatch.py']);
+    expect(r.ok).toBe(true);
+    expect(r.gate.vitest.ok).toBe(true);
+    // Recorded, never silent: a green gate that needed a re-run says what it re-ran.
+    expect(r.gate.reran.vitest).toMatchObject({
+      files: ['tests/main-checkout-at-start.test.js'], ok: true });
+    // The failing file and test are still on the record.
+    expect(r.gate.vitest.failed).toHaveLength(1);
+    // The re-run is a SECOND vitest call naming that file and no reporter file.
+    const rerun = r.calls.filter((c) => c.includes('vitest'))[1];
+    expect(rerun).toContain('tests/main-checkout-at-start.test.js');
+    expect(rerun.some((a) => a.startsWith('--outputFile.json='))).toBe(false);
+  });
+
+  it('a file that fails ALONE too is code, and the gate stays red', () => {
+    const r = gateWith(ONE_VITEST_RED.replace('RERUN_RC', '1'), ['scripts/agent-dispatch.py']);
+    expect(r.ok).toBe(false);
+    expect(r.gate.vitest.ok).toBe(false);
+    expect(r.gate.reran.vitest.ok).toBe(false);
+    expect(r.gate.browser).toBeUndefined();
+  });
+
+  it("never re-runs a red in a file the PR CHANGES, so this is not retry-until-green", () => {
+    const r = gateWith(ONE_VITEST_RED.replace('RERUN_RC', '0'),
+      ['tests/main-checkout-at-start.test.js']);
+    expect(r.ok).toBe(false);
+    expect(r.gate.reran).toBeUndefined();
+    expect(r.calls.filter((c) => c.includes('vitest'))).toHaveLength(1);
+  });
+
+  it('re-runs nothing when the PR\'s changed files could not be read', () => {
+    // changed=None. A PR whose files are unknown is one whose reds cannot be shown
+    // to be unrelated, so none of them is re-run.
+    const r = gateWith(ONE_VITEST_RED.replace('RERUN_RC', '0'), null);
+    expect(r.ok).toBe(false);
+    expect(r.gate.reran).toBeUndefined();
+  });
+
+  it('a suite-wide breakage is code, not contention, so it is never re-run', () => {
+    const many = `
+if "vitest" in args and any(a.startswith("--outputFile.json=") for a in args):
+    path = [a.split("=", 1)[1] for a in args if a.startswith("--outputFile.json=")][0]
+    with open(path, "w") as fh:
+        json.dump({"testResults": [{"name": "tests/f%d.test.js" % i, "status": "failed",
+                                    "assertionResults": [{"status": "failed", "fullName": "t%d" % i}]}
+                                   for i in range(20)]}, fh)
+    return R(1, "Tests  20 failed")
+if "vitest" in args:
+    return R(0, "re-run alone")
+return R(0, "")
+`;
+    const r = gateWith(many, ['scripts/agent-dispatch.py']);
+    expect(r.ok).toBe(false);
+    expect(r.gate.reran).toBeUndefined();
+  });
+
+  it('the browser half gets the same treatment, with the path playwright runs from', () => {
+    const browserRed = `
+if "vitest" in args:
+    return R(0, "Tests  9742 passed")
+if (env or {}).get("PLAYWRIGHT_JSON_OUTPUT_NAME"):
+    path = env["PLAYWRIGHT_JSON_OUTPUT_NAME"]
+    with open(path, "w") as fh:
+        json.dump({"suites": [{"file": "sync-invariants/growth-plan.spec.js", "specs": [
+            {"title": "the checklist sits on the closed card", "ok": False,
+             "file": "sync-invariants/growth-plan.spec.js"}]}]}, fh)
+    return R(1, "1 failed")
+return R(0, "58 passed")
+`;
+    const r = gateWith(browserRed, ['js/growth-plan.js']);
+    expect(r.ok).toBe(true);
+    expect(r.gate.reran.browser).toMatchObject({
+      files: ['tests/sync-invariants/growth-plan.spec.js'], ok: true });
+    const rerun = r.calls.filter((c) => c.includes('playwright'))[1];
+    expect(rerun).toContain('tests/sync-invariants/growth-plan.spec.js');
+  });
+});

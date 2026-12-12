@@ -335,12 +335,59 @@ def failed_playwright(path):
     return out
 
 
-def run_gate(cwd):
+# ─── A RED THAT IS REALLY CONTENTION (findings 20261209-merge-approved-1638
+#     and 20261211-merge-approved-1661) ──────────────────────────────────
+#
+# CLAUDE.md's rule for a person meeting an unrelated red is already exactly this:
+# "Re-run that test in isolation first: if it passes alone, it is flaky, so push
+# again." The gate could not do it, so it read every contention red as code.
+#
+# Measured 8 to 12 Dec 2026: PR #1105 was refused four times and PR #1101 three
+# times on `tests/main-checkout-at-start.test.js`, which neither PR touches, and
+# PR #1110 once on `sync-invariants/growth-plan.spec.js`, which it does not touch
+# either. Each file passes ALONE (16 of 16 in 11s; 58 of 58 in 20s, 12 Dec). Four
+# reds is the robot's stop, so three MERGE cards rested out of Kevin's queue with
+# nothing wrong with any of them, and six findings could not land.
+#
+# The re-run is deliberately narrow, and it is recorded, never silent:
+#   * only the FILES that failed, alone, once;
+#   * only files the PR does NOT change. A PR's own test failing in the suite and
+#     passing alone is still the PR's problem to prove, and this must never become
+#     "retry until green" on the code under review;
+#   * the result carries `reran`, so a green gate that needed a re-run says so.
+# A file that fails alone too is code, and the gate stays red.
+RERUN_LIMIT = 12          # a suite-wide breakage is code, not contention
+
+
+def _rerun_files(failed, changed):
+    """The failing FILES worth a second run alone: the ones the PR does not touch.
+    `changed` is the PR's changed paths. Returns [] when there is nothing to re-run,
+    which includes the case where every red is in a file the PR itself changed, and
+    the case where `changed` is None — a PR whose files could not be read is one whose
+    reds cannot be shown to be unrelated, so none of them is re-run."""
+    if changed is None:
+        return []
+    touched = {str(p).replace("\\", "/") for p in changed}
+    out = []
+    for item in failed or ():
+        name = str((item or {}).get("file") or "").replace("\\", "/")
+        if not name or name in out:
+            continue
+        # Playwright reports a file relative to tests/, vitest relative to the repo.
+        if any(t == name or t.endswith("/" + name) or name.endswith("/" + t) for t in touched):
+            continue
+        out.append(name)
+    return out if 0 < len(out) <= RERUN_LIMIT else []
+
+
+def run_gate(cwd, changed=None):
     """Both halves, against the MERGE RESULT. A green vitest with a red browser
     suite is not green, and neither is a green run of the wrong tree.
 
     Each half records the failing FILES and TEST NAMES as well as the tail, so a
-    red gate names what broke instead of only that something did."""
+    red gate names what broke instead of only that something did. A half that goes
+    red on files the PR does not touch is re-run on exactly those files, alone, once
+    (see above); `reran` says what was re-run and how it went."""
     out = {"testedTree": cwd}
     reports = tempfile.mkdtemp(prefix="fixer-gate-reports-")
     try:
@@ -351,6 +398,14 @@ def run_gate(cwd):
                          "tail": (v.stdout or v.stderr or "").strip()[-400:],
                          "failed": failed_vitest(vjson)}
         if not out["vitest"]["ok"]:
+            files = _rerun_files(out["vitest"]["failed"], changed)
+            if files:
+                r = sh(["npx", "vitest", "run", "--reporter=dot", *files], cwd=cwd)
+                out.setdefault("reran", {})["vitest"] = {
+                    "files": files, "ok": r.returncode == 0,
+                    "tail": (r.stdout or r.stderr or "").strip()[-400:]}
+                out["vitest"]["ok"] = r.returncode == 0
+        if not out["vitest"]["ok"]:
             return False, out
         bjson = os.path.join(reports, "playwright.json")
         b = sh(["npx", "playwright", "test", "tests/sync-invariants/",
@@ -359,6 +414,17 @@ def run_gate(cwd):
         out["browser"] = {"ok": b.returncode == 0,
                           "tail": (b.stdout or b.stderr or "").strip()[-400:],
                           "failed": failed_playwright(bjson)}
+        if not out["browser"]["ok"]:
+            files = _rerun_files(out["browser"]["failed"], changed)
+            if files:
+                # Playwright names a sync-invariants file relative to tests/, so it is
+                # given back the path it runs from.
+                paths = [f if f.startswith("tests/") else "tests/" + f for f in files]
+                r = sh(["npx", "playwright", "test", "--reporter=dot", *paths], cwd=cwd)
+                out.setdefault("reran", {})["browser"] = {
+                    "files": paths, "ok": r.returncode == 0,
+                    "tail": (r.stdout or r.stderr or "").strip()[-400:]}
+                out["browser"]["ok"] = r.returncode == 0
         return out["vitest"]["ok"] and out["browser"]["ok"], out
     finally:
         shutil.rmtree(reports, ignore_errors=True)
@@ -640,7 +706,16 @@ def cmd_merge(args):
         if cannot:
             ok, gate = False, {"testedTree": tree, "testsRan": False}
         else:
-            ok, gate = run_gate(tree)
+            # The PR's own paths, so a red in a file the PR CHANGES is never re-run
+            # alone (findings 1638/1661). A read that fails re-runs nothing: an empty
+            # list makes every red look unrelated, which is the wrong way to be wrong.
+            try:
+                pr_files = changed_files(args.pr)
+            except Exception as e:                                        # noqa: BLE001
+                print("could not read PR #%d's changed files, so no red will be re-run alone: %s"
+                      % (args.pr, e), file=sys.stderr)
+                pr_files = None
+            ok, gate = run_gate(tree, changed=pr_files)
         if ok:
             # Only on a green gate, in this same tree, on the base it was built on.
             review = run_second_review(args.pr, base, tree)
