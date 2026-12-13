@@ -873,7 +873,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // Who may run it, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
     const players = b.paid && b.paid.players.length ? b.paid.players
       : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])];
-    const canRun = isAdmin() || players.includes(me) || !!(md && md.groups.some((g) => g.players.includes(me)));
+    const canRun = isAdmin() || players.includes(me) || !!(md && (md.groups.some((g) => g.players.includes(me)) || (md.sitOut || []).includes(me)));
     if (!md) {
       if (!canRun) return '';
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>

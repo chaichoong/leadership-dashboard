@@ -1492,6 +1492,19 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(page.locator(`[data-md-swap="${SLOT()}"]`)).toBeVisible();
     });
 
+    // Review of PR #1113: the Worker lets someone on the bench run match day, so the page shows them the tools too.
+    test('someone who came in and then went to the bench still sees the match day tools', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4]));
+      store.matchday = { [SLOT()]: { note: '', sitOut: [5], groups: [{ no: 1, kind: 'match', version: 1, players: [1, 2, 3, 4], a: [1, 4], b: [2, 3], mode: 'fair' }] } };
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      await at10(page);
+      await page.addInitScript(() => { localStorage.setItem('padel.person', '5'); });
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(page.locator(`[data-md-swap="${SLOT()}"]`)).toBeVisible();
+    });
+
     test('a booked hour stays on today\'s list after it has started, so match day is there all game', async ({ page }) => {
       const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
       store.booked.push(booking([1, 2, 3, 4]));
