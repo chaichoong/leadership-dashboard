@@ -465,7 +465,7 @@ describe('serialisation under real concurrency', () => {
   // about. Retrying is safe HERE because the guarantee under test is absolute:
   // a genuine serialisation regression overlaps on every attempt, so it still
   // fails all three. Do not copy this to a test whose bug is itself intermittent.
-  it('runs five simultaneous jobs strictly one at a time', async () => {
+  it('runs five simultaneous jobs strictly one at a time', { timeout: 60000, retry: 2 }, async () => {
     const jobs = ['alpha', 'bravo', 'charlie', 'delta', 'echo'];
     const results = await Promise.all(jobs.map((j) =>
       runAsync(['run', j, '--no-stale-check', '--timeout', '2', '--',
@@ -501,7 +501,7 @@ describe('serialisation under real concurrency', () => {
       }
     }
     expect(holder).toBeNull();
-  }, { timeout: 60000, retry: 2 });
+  });
 
   it('reports a queue depth, proving jobs actually waited', async () => {
     const jobs = ['one', 'two', 'three'];
@@ -998,7 +998,7 @@ describe('morning digest', () => {
 // then block the queue for two minutes. Caught in a live five-job run.
 // ---------------------------------------------------------------------------
 describe('lock is never observed half-made', () => {
-  it('always has a readable holder the moment it exists', async () => {
+  it('always has a readable holder the moment it exists', { retry: 2 }, async () => {
     const lockDir = join(stateDir, 'lock');
     let sawOrphan = false;
 
@@ -1042,7 +1042,7 @@ describe('lock is never observed half-made', () => {
     // Retryable for the same reason as the five-job test above, and with the
     // same limit: the CONTROL at the end of this test is not timing-dependent,
     // so a watcher that has gone blind still fails every attempt.
-  }, { retry: 2 });
+  });
 
   it('leaves no staging or dropped directories behind', () => {
     run(['acquire', 'tidy', '--no-stale-check']);
@@ -2218,7 +2218,10 @@ describe('lock-exempt read-only checks', () => {
     // signin-pickup (7 Oct 2026): the same shape as handback-poll (Airtable, the gate, the robot browser).
     // It waits while another dispatch run is in flight and keeps its own one-pickup lock
     // (tests/signin-pickup.test.js); the robot profile opens in one place at a time.
-    expect(exempt.sort()).toEqual(['content-report-live', 'data-invariants', 'drift-scan', 'drive-auth', 'estate-drift', 'estate-status', 'handback-poll', 'job-digest', 'roy-assistant', 'signin-pickup', 'utilita-balance']);
+    // claude-setup-backup (10 Dec 2026) reads ~/.claude and writes only its own history
+    // (~/.claude-history.git) and one Drive file nothing else touches; never the repo or the
+    // queue's files. About 10 seconds; it must not wait behind the nightly render.
+    expect(exempt.sort()).toEqual(['claude-setup-backup', 'content-report-live', 'data-invariants', 'drift-scan', 'drive-auth', 'estate-drift', 'estate-status', 'handback-poll', 'job-digest', 'roy-assistant', 'signin-pickup', 'utilita-balance']);
     // content-engine must never be exempt: it renders and writes.
     expect(real['content-engine'].lockExempt).toBeUndefined();
   });

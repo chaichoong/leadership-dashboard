@@ -55,6 +55,8 @@
 //        tapped, and once the points are in no game can be tapped.
 //   GET  /api/boards -> { ok, today, months: [this month, last month] }   the league boards (Kevin, 28 Nov
 //        2026): climbers, Kings of the month, match wins, best partnership, giant killers, turned up most.
+//   GET  /api/scores?month=YYYY-MM -> { ok, month, scores, older }   one month's scores for the score history
+//        (Kevin, 10 Dec 2026), newest first; older is the month of the newest score before it, or null.
 //   GET  /api/robot/awards (X-Robot-Key) -> { ok, month, text, people }   last month's winners as one text
 //        (text '' when every board is empty), and who is on the list, for the robot's text on the 1st.
 //   GET  /api/robot/setup (X-Robot-Key) -> { ok, people }   who is on the list, for the robot's setup check
@@ -99,7 +101,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-08.1';
+export const VERSION = '2026-12-10.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -952,15 +954,28 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
   }));
   const votedBy = new Map();
   for (const v of voters) { if (!votedBy.has(v.match_id)) votedBy.set(v.match_id, new Set()); votedBy.get(v.match_id).add(v.from_id); }
-  const scores = matches.filter((m) => m.kind !== 'kc' && m.playedOn >= addDays(today, -30)).sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1)).map((m) => {
-    const r = resultOf(m);
-    const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
-    return {
-      id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished,
-      changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted: [...(votedBy.get(m.id) || [])],
-    };
-  });
+  const scores = scoreList(matches.filter((m) => m.playedOn >= addDays(today, -30))).map((m) => scoreView(m, [...(votedBy.get(m.id) || [])], nowMs));
   return { players, scores };
+}
+// The scores the page lists: no Kings and challengers taps, newest night first, newest score first.
+const scoreList = (matches) => matches.filter((m) => m.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1));
+// One score as the page shows it, in the last 30 days or an older month (score history, Kevin 10 Dec 2026).
+// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09").
+export function scoreView(m, voted, nowMs) {
+  const r = resultOf(m);
+  const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
+  const at = isPointsGame(m.kind) ? ((/@(\d\d:\d\d)$/.exec(m.fingerprint || '') || [])[1] || null) : null;
+  return {
+    id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
+    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
+  };
+}
+// The first day of the month after this one.
+const monthAfter = (month) => { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+// One month's scores for the score history. Feedback is given in the last 30 days' list, never here.
+export async function monthScores(repo, month, nowMs) {
+  const [matches, before] = await Promise.all([repo.listMatchesIn(`${month}-01`, `${monthAfter(month)}-01`), repo.lastScoreBefore(`${month}-01`)]);
+  return { month, scores: scoreList(matches).map((m) => ({ ...scoreView(m, [], nowMs), feedbackOpen: false })), older: before ? before.slice(0, 7) : null };
 }
 
 // ── Match day (Stage 3, Kevin 28 Nov 2026) ──
@@ -1361,6 +1376,15 @@ export function makeRepo(db) {
     async listMatches(fromDate) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE played_on >= ? AND deleted_at IS NULL ORDER BY played_on, id`).bind(fromDate).all();
       return (r.results || []).map(toMatch);
+    },
+    async listMatchesIn(fromDate, toDate) {
+      const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE played_on >= ?1 AND played_on < ?2 AND deleted_at IS NULL ORDER BY played_on, id`).bind(fromDate, toDate).all();
+      return (r.results || []).map(toMatch);
+    },
+    // The day of the newest listed score before a date, or null: where the score history goes next.
+    async lastScoreBefore(date) {
+      const r = await db.prepare("SELECT MAX(played_on) AS d FROM matches WHERE played_on < ?1 AND deleted_at IS NULL AND COALESCE(kind, 'match') != 'kc'").bind(date).first();
+      return (r && r.d) || null;
     },
     async getMatch(id) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE id = ?`).bind(id).first();
@@ -2386,9 +2410,10 @@ async function loadState(env, repo, nowMs, admin = false) {
 }
 // Everyone's page: the league table and the last month's scores.
 async function loadLevels(repo, today, nowMs) {
-  const [levels, matches] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS))]);
+  const [levels, matches, before] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.lastScoreBefore(addDays(today, -30))]);
   const voters = await repo.listFeedback(matches.filter((m) => m.playedOn >= addDays(today, -30)).map((m) => m.id));
-  return computeLevels({ levels, matches, voters: voters.map((v) => ({ match_id: v.match_id, from_id: v.from_id })), today, nowMs });
+  // older: the month the score history's "Show <month>" button loads first, or null when nothing is older.
+  return { ...computeLevels({ levels, matches, voters: voters.map((v) => ({ match_id: v.match_id, from_id: v.from_id })), today, nowMs }), older: before ? before.slice(0, 7) : null };
 }
 
 // The league boards for this month and last month (28 Nov 2026), read once when the page opens.
@@ -2515,6 +2540,11 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
     if (path === '/api/boards' && request.method === 'GET') {
       const today = londonDates(nowMs)[0];
       return json({ ok: true, today, months: await loadBoards(repo, today) });
+    }
+    if (path === '/api/scores' && request.method === 'GET') {
+      const month = url.searchParams.get('month') || '';
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail('Pick a month like 2026-11', 400);
+      return json({ ok: true, ...(await monthScores(repo, month, nowMs)) });
     }
     if (path === '/api/state' && request.method === 'GET') {
       const state = await loadState(env, repo, nowMs, admin);
