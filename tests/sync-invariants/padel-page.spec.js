@@ -1458,6 +1458,40 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'swap', a: 1, b: 2 });
     });
 
+    // Kevin, 13 Dec 2026: a booked player could not make it, so someone not on the booking came in.
+    test('Swap can bring in anyone else on the list for a player who cannot make it; the court and the score form then show them', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4]));
+      store.matchday = { [SLOT()]: { note: '', groups: [{ no: 1, kind: 'match', version: 0, players: [1, 2, 3, 4], a: [1, 4], b: [2, 3], mode: 'fair' }] } };
+      store.matchdaySeq = [{ [SLOT()]: { note: '', groups: [{ no: 1, kind: 'match', version: 1, players: [1, 2, 3, 5], a: [1, 5], b: [2, 3], mode: 'fair' }] } }];
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null }, { id: 6, name: 'Test Fay', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      await openToday(page);
+      const withBox = page.locator(`[data-md-swap-b="${SLOT()}"]`);
+      await expect(withBox.locator('optgroup[label="Playing"] option')).toHaveText(['Test Ann', 'Test Bob', 'Test Cat', 'Test Dan']);
+      await expect(withBox.locator('optgroup[label="Coming in instead"] option')).toHaveText(['Test Eve', 'Test Fay']);
+      await page.locator(`[data-md-swap-a="${SLOT()}"]`).selectOption('4');
+      await withBox.selectOption('5');
+      await page.locator(`[data-md-swap="${SLOT()}"]`).click();
+      await expect.poll(() => store.matchdayBodies.at(-1)).toEqual({ person_id: 1, slot: SLOT(), action: 'swap', a: 4, b: 5 });
+      await expect(page.locator('#toast')).toContainText('Test Eve is in for Test Dan.');
+      await expect(page.locator('.md-court')).toContainText('Test Ann + Test Eve v Test Bob + Test Cat');
+      await page.locator(`[data-md-score="${SLOT()}|1"]`).click();
+      await expect(page.locator('[data-sf="a1"]')).toHaveValue('5');
+    });
+
+    test('someone who came in can run match day though they are not on the paid booking', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 2, 3, 4]));
+      store.matchday = { [SLOT()]: { note: '', groups: [{ no: 1, kind: 'match', version: 1, players: [1, 2, 3, 5], a: [1, 5], b: [2, 3], mode: 'fair' }] } };
+      store.added.push({ id: 5, name: 'Test Eve', venues: ['si', 'pdl', 'pp'], savedAt: null });
+      await at10(page);
+      await page.addInitScript(() => { localStorage.setItem('padel.person', '5'); });
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(page.locator(`[data-md-score="${SLOT()}|1"]`)).toBeVisible();
+      await expect(page.locator(`[data-md-swap="${SLOT()}"]`)).toBeVisible();
+    });
+
     test('a booked hour stays on today\'s list after it has started, so match day is there all game', async ({ page }) => {
       const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
       store.booked.push(booking([1, 2, 3, 4]));
