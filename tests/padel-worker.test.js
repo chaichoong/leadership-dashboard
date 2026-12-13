@@ -2458,19 +2458,21 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
   });
 
   it('applySubs: a swap-in replaces, a bench swap trades places, a swap back undoes it, later paid-list changes keep who came in', () => {
-    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in']])).toEqual([1, 2, 3, 9]);
-    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in'], [9, 4, 'in']])).toEqual([1, 2, 3, 4]);
-    expect(applySubs([1, 2, 3, 4, 5], [[2, 5, 'bench']])).toEqual([1, 5, 3, 4, 2]);
-    expect(applySubs([1, 2, 3, 4], [[2, 5, 'bench']])).toEqual([1, 2, 3, 4]);         // the bench player left the booking
-    expect(applySubs([1, 2, 3, 4, 9], [[4, 9, 'in']])).toEqual([1, 2, 3, 9]);         // 9 added to the paid list since: 4 still out
-    expect(applySubs([1, 2, 3, 4], [[7, 9, 'in']])).toEqual([1, 2, 3, 4, 9]);         // 7 taken off it since: 9 still plays
-    expect(applySubs([1, 2, 3, 4, 5, 6, 7, 8], [[5, 9, 'in'], [4, 5, 'in']])).toEqual([1, 2, 3, 5, 9, 6, 7, 8]);   // in the order made
-    // More than 12 booked (13th sits out): whoever came in stays inside the first 12.
-    const thirteen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
-    expect(applySubs([...thirteen, 14], [[1, 14, 'in']]).slice(0, MATCH_DAY_MAX)).toContain(14);              // 14 booked since, 13th still out
-    expect(applySubs([...thirteen, 14], [[1, 14, 'in']])).toEqual([14, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
-    expect(applySubs(thirteen.slice(1), [[1, 99, 'in']])).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99, 13]); // 1 taken off since: 99 plays, 13 still out
-    expect(applySubs([1, 2, 3, 4], [[9, 4, 'in']])).toEqual([1, 2, 3, 4]);                                       // out gone and in booked: nothing moves
+    // Whoever came onto a court by a swap goes first; everyone else keeps their booked order.
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in'], [9, 4, 'in']])).toEqual([4, 1, 2, 3]);              // swapped back
+    expect(applySubs([1, 2, 3, 4, 5], [[2, 5, 'bench']])).toEqual([5, 1, 3, 4, 2]);
+    expect(applySubs([1, 2, 3, 4], [[2, 5, 'bench']])).toEqual([1, 2, 3, 4]);                          // the bench player left the booking
+    expect(applySubs([1, 2, 3, 4, 9], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);                          // 9 added to the paid list since: 4 still out
+    expect(applySubs([1, 2, 3, 4], [[7, 9, 'in']])).toEqual([9, 1, 2, 3, 4]);                          // 7 taken off it since: 9 still plays
+    expect(applySubs([1, 2, 3, 4, 5, 6, 7, 8], [[5, 9, 'in'], [4, 5, 'in']])).toEqual([5, 9, 1, 2, 3, 6, 7, 8]);   // in the order made
+    // More than 12 booked: whoever came in is inside the first 12, and the booked order decides who sits out.
+    const firstTwelve = (list) => list.slice(0, MATCH_DAY_MAX).sort((x, y) => x - y);
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    expect(firstTwelve(applySubs([...range(1, 13), 14], [[1, 14, 'in']]))).toEqual(range(2, 14).filter((id) => id !== 13));   // 14 booked since: 13 still out
+    expect(firstTwelve(applySubs(range(2, 13), [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                          // 1 taken off since: 13 still out
+    expect(firstTwelve(applySubs(range(3, 14), [[1, 99, 'in'], [2, 98, 'in']]))).toEqual([...range(3, 12), 98, 99]);         // two came in, both replaced players since gone
+    expect(firstTwelve(applySubs([...range(2, 13), 99], [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                  // paid list rewritten with 99 last
   });
 
   // Review of PR #1113: swaps on two courts, two phones at once, and the paid list changing after a swap.

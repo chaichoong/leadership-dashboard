@@ -2061,17 +2061,22 @@ async function bookingPlayers(repo, slot, dates) {
 }
 // The booked players with each swap applied in order, so it survives the teams being picked again.
 // [out, in, 'bench']: the two trade places (both booked). [out, in, 'in']: in plays and out does not,
-// whatever the paid list says since (in added to it, or out taken off it).
+// whatever the paid list says since (in added to it, or out taken off it). Whoever came onto a court
+// by a swap goes first, so with more than MATCH_DAY_MAX booked they are never the one sitting out.
 export function applySubs(players, subs) {
   let list = [...players];
+  const kept = new Set();
   for (const [out, inn, kind] of subs) {
-    if (kind === 'bench') { if (list.includes(out) && list.includes(inn)) list = list.map((id) => (id === out ? inn : id === inn ? out : id)); }
-    // in takes out's place (within the first MATCH_DAY_MAX, as out was on a court), never the end of the queue.
-    else if (list.includes(inn)) { if (list.includes(out)) list = list.filter((id) => id !== inn).map((id) => (id === out ? inn : id)); }
+    if (kind === 'bench') {
+      if (!list.includes(out) || !list.includes(inn)) continue;
+      list = list.map((id) => (id === out ? inn : id === inn ? out : id));
+    } else if (list.includes(inn)) list = list.filter((id) => id !== out);
     else if (list.includes(out)) list = list.map((id) => (id === out ? inn : id));
-    else list.splice(Math.min(list.length, MATCH_DAY_MAX - 1), 0, inn);
+    else list.push(inn);
+    kept.delete(out);
+    kept.add(inn);
   }
-  return list;
+  return [...list.filter((id) => kept.has(id)), ...list.filter((id) => !kept.has(id))];
 }
 async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.random) {
   const slot = String(body.slot || '');
