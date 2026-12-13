@@ -9960,6 +9960,66 @@ def cmd_hard_deadline_off(args):
     return 0
 
 
+# ─── TICKING A HARD DEADLINE BACK ON (finding 20261211-phase-4-1658) ──
+#
+# apply_letter_deadline (create-agent-task.py) stamps Due Date and Hard Deadline from the mail's
+# `Deadline: YYYY-MM-DD` line AT CREATION, and nothing stamps one afterwards. A task created
+# before a parser fix therefore carries the day its mail arrived for ever: recjrn3JnkL5TUCYe
+# states `Deadline: 2027-03-09.` with a full stop, which parse_deadline_line used to read as no
+# date at all, so its Due Date is still 2026-12-10. `hard-deadline-off` is the only hard-deadline
+# command, agents may not PATCH a field by hand, and the daily
+# stated-deadline-is-a-hard-deadline invariant fails on that row every morning.
+#
+# This door asks for no approval of Kevin's, because it invents nothing and decides nothing: the
+# date is the LETTER'S, read out of the task's own text by the very function the create gate
+# stamps with (parse_deadline_line, imported through _gate(), never copied). Everything it cannot
+# read that way it refuses, and it never writes Status — a card waiting in his queue keeps its
+# place, which is `due`'s rule for the same reason. It is the repair half of the same stamp, so
+# it is deliberately narrower than the stamp: an already-stamped task is refused, not restamped.
+def cmd_hard_deadline_on(args):
+    """Tick Hard Deadline and set Due Date from the `Deadline:` line in the task's OWN text."""
+    gate = _gate()
+    marker = gate.DEADLINE_MARKER
+    fields = get_task(args.task).get("fields") or {}
+    status = sel(fields.get(AF["status"]))
+    if status in ("Completed", "Cancelled"):
+        print(json.dumps({"refused": args.task, "why": f"the task is {status}"}))
+        return 2
+    if fields.get(HARD_DEADLINE_FIELD):
+        print(json.dumps({"refused": args.task, "why": "its Hard Deadline is already ticked"}))
+        return 2
+    desc = str(fields.get(AF["description"]) or "")
+    if marker in desc:
+        print(json.dumps({"refused": args.task,
+                          "why": f"its Description already carries a `{marker.strip()}` line, so the letter's "
+                                 "date was stamped once already; this door only stamps a task that never was"}))
+        return 2
+    iso = gate.parse_deadline_line("%s\n%s" % (fields.get(AF["name"]) or "", desc))
+    if not iso:
+        print(json.dumps({"refused": args.task,
+                          "why": "the task's own name and description state no single `Deadline: YYYY-MM-DD` "
+                                 "date (none at all, one that will not parse, or two that disagree), so there "
+                                 "is nothing to stamp. This door reads the letter's own line and nothing else: "
+                                 "a deadline that is only in the mail body is stamped at creation or not at all"}))
+        return 2
+    old = fields.get(AF["dueDate"]) or "blank"
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    note = (f"[{stamp} — agent-dispatch] Hard Deadline ticked and Due Date set to {iso} (was {old}) from the "
+            f"`Deadline: {iso}` line in the task's own text. Nothing was judged: the date is the letter's, read "
+            "by the same parser the create gate stamps with.")
+    patch_task(args.task, {
+        HARD_DEADLINE_FIELD: True,
+        AF["dueDate"]: iso,
+        AF["description"]: (desc.rstrip() + "\n\n" + marker + iso).strip(),
+        AF["notes"]: cap_notes((str(fields.get(AF["notes"]) or "") + "\n\n" + note).strip(), task_id=args.task),
+    })
+    check = get_task(args.task).get("fields", {}) or {}
+    if not check.get(HARD_DEADLINE_FIELD) or str(check.get(AF["dueDate"]) or "")[:10] != iso:
+        sys.exit(f"ERROR: {args.task} does not read a Hard Deadline of {iso} after the write")
+    print(json.dumps({"hardDeadlineOn": args.task, "due": iso, "was": old}))
+    return 0
+
+
 # ─── A COMPLETION DATE ON AN OPEN TASK (finding 20261201-agent-dispatch-1519) ───
 # A task closed in error and reopened by hand kept its Completion Date, so it counted as November's
 # throughput for work not done, and the daily check flagged it. Kevin approved clearing it and no door
@@ -19305,6 +19365,11 @@ def main():
                     help="the task his approval of the untick is recorded on (there is no other route)")
     hd.add_argument("--quote", required=True, help="his own words on that task, verbatim, naming this task")
 
+    hdn = sub.add_parser("hard-deadline-on",
+                         help="tick Hard Deadline and set Due Date from the `Deadline:` line in the task's own "
+                              "text (the letter's date, no judgement, no approval)")
+    hdn.add_argument("task")
+
     cc = sub.add_parser("clear-completion",
                         help="blank the Completion Date on an OPEN task (not Completed), on Kevin's approval "
                              "recorded on a card that names the task and the field")
@@ -19571,7 +19636,8 @@ def main():
             "handover": cmd_handover, "submit": cmd_submit_group, "roy-followups": cmd_roy_followups,
             "ended-costs": cmd_ended_costs,
             "annotate": cmd_annotate, "due": cmd_due, "intent": cmd_intent,
-            "hard-deadline-off": cmd_hard_deadline_off, "clear-completion": cmd_clear_completion,
+            "hard-deadline-off": cmd_hard_deadline_off, "hard-deadline-on": cmd_hard_deadline_on,
+            "clear-completion": cmd_clear_completion,
             "merge-received": cmd_merge_received,
             "delete-rows": cmd_delete_rows, "record-field": cmd_record_field,
             "complete": cmd_complete, "verify": cmd_verify,
