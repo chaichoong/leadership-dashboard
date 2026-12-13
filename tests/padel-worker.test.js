@@ -23,7 +23,7 @@ import {
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
   pointsResult, pointsChanges, POINTS_PER_MATCH, KC_WEIGHT, isPointsGame,
-  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView, applySubs, MATCH_DAY_MAX,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -2415,6 +2415,102 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect([...g2.a, ...g2.b].sort()).toEqual(ids.slice(0, 4).sort());
     expect(g2.a.includes(ids[1]) ? g2.a : g2.b).toContain(ids[3]);          // Bo took Ann's place beside Di
     expect((await md({ action: 'start', mode: 'shuffle' })).status).toBe(200);
+  });
+
+  // Kevin, 13 Dec 2026: a booked player could not make it and someone not on the booking came in.
+  it('swap brings in anyone on the list for a player who cannot make it; they stay in when the teams are picked again', async () => {
+    await levelsAll([5, 4, 3, 2, 3]);
+    await book(ids.slice(0, 4));
+    expect((await md({ action: 'start' })).status).toBe(200);
+    expect((await md({ action: 'start', person_id: ids[4] })).status).toBe(400);           // not playing yet
+    let g = (await md({ action: 'swap', a: ids[3], b: ids[4] })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    expect(g.a.includes(ids[0]) ? g.a : g.b).toContain(ids[4]);                            // Ed took Di's place beside Ann
+    // Fair teams again keeps Ed, and Ed can now run match day himself.
+    g = (await md({ action: 'start', person_id: ids[4] })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    // Di makes it after all: swapped back, and back after Shuffle too.
+    expect((await md({ action: 'swap', a: ids[4], b: ids[3] })).status).toBe(200);
+    g = (await md({ action: 'start', mode: 'shuffle' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual(ids.slice(0, 4).sort());
+    // A removed player, or nobody, never comes in.
+    expect((await t.call('/api/admin', { action: 'remove', id: ids[5] }, { admin: ADMIN })).status).toBe(200);
+    expect((await md({ action: 'swap', a: ids[0], b: ids[5] })).status).toBe(404);
+    expect((await md({ action: 'swap', a: ids[0], b: 9999 })).status).toBe(404);
+    expect((await md({ action: 'swap', a: ids[5], b: ids[0] })).status).toBe(400);         // a must be on a court
+    expect([...(await t.call('/api/state')).json.matchday[TODAY_SLOT].groups[0].players].sort()).toEqual(ids.slice(0, 4).sort());
+  });
+
+  it('swap with someone sitting out puts them on court and the other on the bench; Fair teams keeps the bench right', async () => {
+    const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten', 'Ka Eleven', 'Lu Twelve', 'Mo Thirteen']);
+    await t.call('/api/booked', { slot: TODAY_SLOT, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 90, courts: 2 });
+    await t.call('/api/admin', { action: 'paid', slot: TODAY_SLOT, price: 60, players: [...ids, ...more] }, { admin: ADMIN });
+    expect((await md({ action: 'start' })).json.matchday[TODAY_SLOT].sitOut).toEqual([more[6]]);
+    const day = (await md({ action: 'swap', a: ids[1], b: more[6] })).json.matchday[TODAY_SLOT];
+    expect(day.sitOut).toEqual([ids[1]]);
+    const on = day.groups.flatMap((x) => x.players);
+    expect(on).toContain(more[6]);
+    expect(on).not.toContain(ids[1]);
+    expect(on).toHaveLength(12);
+    const again = (await md({ action: 'start' })).json.matchday[TODAY_SLOT];
+    expect(again.sitOut).toEqual([ids[1]]);
+    expect(again.groups.flatMap((x) => x.players)).toContain(more[6]);
+  });
+
+  it('applySubs: a swap-in replaces, a bench swap trades places, a swap back undoes it, later paid-list changes keep who came in', () => {
+    // Whoever came onto a court by a swap goes first; everyone else keeps their booked order.
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in'], [9, 4, 'in']])).toEqual([4, 1, 2, 3]);              // swapped back
+    expect(applySubs([1, 2, 3, 4, 5], [[2, 5, 'bench']])).toEqual([5, 1, 3, 4, 2]);
+    expect(applySubs([1, 2, 3, 4], [[2, 5, 'bench']])).toEqual([1, 2, 3, 4]);                          // the bench player left the booking
+    expect(applySubs([1, 2, 3, 4, 9], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);                          // 9 added to the paid list since: 4 still out
+    expect(applySubs([1, 2, 3, 4], [[7, 9, 'in']])).toEqual([9, 1, 2, 3, 4]);                          // 7 taken off it since: 9 still plays
+    expect(applySubs([1, 2, 3, 4, 5, 6, 7, 8], [[5, 9, 'in'], [4, 5, 'in']])).toEqual([5, 9, 1, 2, 3, 6, 7, 8]);   // in the order made
+    // More than 12 booked: whoever came in is inside the first 12, and the booked order decides who sits out.
+    const firstTwelve = (list) => list.slice(0, MATCH_DAY_MAX).sort((x, y) => x - y);
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    expect(firstTwelve(applySubs([...range(1, 13), 14], [[1, 14, 'in']]))).toEqual(range(2, 14).filter((id) => id !== 13));   // 14 booked since: 13 still out
+    expect(firstTwelve(applySubs(range(2, 13), [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                          // 1 taken off since: 13 still out
+    expect(firstTwelve(applySubs(range(3, 14), [[1, 99, 'in'], [2, 98, 'in']]))).toEqual([...range(3, 12), 98, 99]);         // two came in, both replaced players since gone
+    expect(firstTwelve(applySubs([...range(2, 13), 99], [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                  // paid list rewritten with 99 last
+  });
+
+  // Review of PR #1113: swaps on two courts, two phones at once, and the paid list changing after a swap.
+  it('swaps on two courts are kept in the order made; two phones bringing the same player in at once: one is told', async () => {
+    const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten']);
+    const eight = [...ids, more[0], more[1]];
+    await t.call('/api/booked', { slot: TODAY_SLOT, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 90, courts: 2 });
+    await t.call('/api/admin', { action: 'paid', slot: TODAY_SLOT, price: 60, players: eight }, { admin: ADMIN });
+    let gs = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups;
+    expect(gs.map((g) => g.kind)).toEqual(['match', 'match']);
+    const [x, y] = [gs[1].players[0], gs[0].players[0]];                       // one on court 2, then one on court 1
+    expect((await md({ action: 'swap', a: x, b: more[2] })).status).toBe(200);
+    expect((await md({ action: 'swap', a: y, b: x })).status).toBe(200);      // x comes back, in y's place
+    gs = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups;
+    expect(gs.flatMap((g) => g.players).sort()).toEqual([...eight.filter((id) => id !== y), more[2]].sort());
+    // Two phones: each brings Jo in on a different court; the second's write meets the first's on court 1.
+    const [p, q] = [gs[0].players[0], gs[1].players[0]];
+    const set = t.repo.setSessions.bind(t.repo);
+    t.repo.setSessions = async (list, now) => { t.repo.setSessions = set; expect((await md({ action: 'swap', a: q, b: more[3] })).status).toBe(200); return set(list, now); };
+    expect((await md({ action: 'swap', a: p, b: more[3] })).status).toBe(409);
+    const on = (await t.call('/api/state')).json.matchday[TODAY_SLOT].groups.flatMap((g) => g.players);
+    expect(on.filter((id) => id === more[3])).toHaveLength(1);
+  });
+
+  it('a paid list changed after a swap-in keeps who came in and who could not make it', async () => {
+    await levelsAll([3, 3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 4));
+    await md({ action: 'start' });
+    expect((await md({ action: 'swap', a: ids[3], b: ids[4] })).status).toBe(200);
+    // Ed is added to the paid list later, Di still on it: Di stays out.
+    t.exec(`UPDATE booked SET players = '${JSON.stringify(ids.slice(0, 5))}' WHERE slot = '${TODAY_SLOT}'`);
+    let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    // Di is taken off it instead and Fi booked: Ed still plays.
+    t.exec(`UPDATE booked SET players = '${JSON.stringify([ids[0], ids[1], ids[2], ids[5]])}' WHERE slot = '${TODAY_SLOT}'`);
+    g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4], ids[5]].sort());
+    expect((await md({ action: 'start', person_id: ids[4] })).status).toBe(200);           // and can run it
   });
 
   it('5 players: Kings and challengers runs Kevin\'s rules, keeps the points tally, and each game moves levels a quarter', async () => {

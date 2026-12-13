@@ -46,7 +46,8 @@
 //        of a rated score, each of the four marks the other three; 2 matching votes move a player 0.05.
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
-//        the first Kings and challengers game); swap { a, b }; kc-game { group, version, winner: kings|
+//        the first Kings and challengers game); swap { a, b } (b may be anyone on the list: they come in for a,
+//        and stay in when the teams are picked again); kc-game { group, version, winner: kings|
 //        challengers, lost_by, stay_king?, cross? } runs his rules and moves levels a quarter (stay_king and
 //        cross only on a third kings' win in a row with five players); kc-undo { group, version };
 //        kc-tally { group, version, points: { <id>: n } } (Kevin, 28 Nov 2026: no phones on court) types
@@ -101,7 +102,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-10.1';
+export const VERSION = '2026-12-13.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -2058,6 +2059,25 @@ async function bookingPlayers(repo, slot, dates) {
   if (paid.length) return { players: paid, courts: b.courts || 1 };
   return { players: playersFor(slot, b.venue, b.person_id, await repo.listVotes(dates[0]), await repo.listPeople()), courts: b.courts || 1 };
 }
+// The booked players with each swap applied in order, so it survives the teams being picked again.
+// [out, in, 'bench']: the two trade places (both booked). [out, in, 'in']: in plays and out does not,
+// whatever the paid list says since (in added to it, or out taken off it). Whoever came onto a court
+// by a swap goes first, so with more than MATCH_DAY_MAX booked they are never the one sitting out.
+export function applySubs(players, subs) {
+  let list = [...players];
+  const kept = new Set();
+  for (const [out, inn, kind] of subs) {
+    if (kind === 'bench') {
+      if (!list.includes(out) || !list.includes(inn)) continue;
+      list = list.map((id) => (id === out ? inn : id === inn ? out : id));
+    } else if (list.includes(inn)) list = list.filter((id) => id !== out);
+    else if (list.includes(out)) list = list.map((id) => (id === out ? inn : id));
+    else list.push(inn);
+    kept.delete(out);
+    kept.add(inn);
+  }
+  return [...list.filter((id) => kept.has(id)), ...list.filter((id) => !kept.has(id))];
+}
 async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.random) {
   const slot = String(body.slot || '');
   const m = SLOT_RE.exec(slot);
@@ -2065,9 +2085,14 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   const booking = await bookingPlayers(repo, slot, dates);
   if (!booking) return fail('That hour is not booked', 404);
   const who = intId(body.person_id);
-  if (!admin && (!who || !booking.players.includes(who))) return fail('Only someone playing can run match day', 400);
   const today = dates[0];
   const [rows, recentMatches, sessions] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.listSessions([slot])]);
+  // Someone who came in for a player who could not make it (Kevin, 13 Dec 2026) stays in when the teams are picked again.
+  // One list, on court 1, in the order the swaps were made.
+  const first = sessions.find((x) => x.no === 1);
+  const subs = (first && first.state.subs) || [];
+  const players = applySubs(booking.players, subs);
+  if (!admin && (!who || !(players.includes(who) || booking.players.includes(who)))) return fail('Only someone playing can run match day', 400);
   const levels = levelMap(rows, today);
   const levelOf = (id) => levels.get(id) ?? null;
   const started = sessions.some((x) => x.kind === 'kc' && ((x.state.games || 0) > 0 || x.state.tallied));
@@ -2075,15 +2100,15 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   if (action === 'start') {
     if (started) return fail('Kings and challengers has started: the teams stay as they are', 409);
     const mode = body.mode === 'shuffle' ? 'shuffle' : 'fair';
-    const plan = formatPlan(booking.players.length, booking.courts);
+    const plan = formatPlan(players.length, booking.courts);
     if (!plan.groups.length) return fail(plan.note, 400);
     const partners = partnerCounts(recentMatches, addDays(today, -PARTNER_DAYS));
-    const take = booking.players.slice(0, MATCH_DAY_MAX);
-    const sitOut = booking.players.slice(MATCH_DAY_MAX);
+    const take = players.slice(0, MATCH_DAY_MAX);
+    const sitOut = players.slice(MATCH_DAY_MAX);
     const split = splitGroups(take, plan.groups.map((g) => g.size), levelOf, mode, rng);
     const groups = plan.groups.map((g, i) => ({
       no: i + 1, kind: g.kind,
-      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [] },
+      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [], ...(i === 0 && subs.length ? { subs } : {}) },
     }));
     // Replaced only while no Kings and challengers game is in, checked inside the same transaction.
     try { await repo.replaceSessions(slot, groups, nowIso); } catch (e) {
@@ -2099,11 +2124,20 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     const a = intId(body.a), b = intId(body.b);
     const where = (id) => sessions.find((x) => (x.state.players || []).includes(id));
     const sa = where(a), sb = where(b);
-    if (!a || !b || a === b || !sa || !sb) return fail('Pick two players on match day to swap', 400);
+    if (!a || !b || a === b || !sa) return fail('Pick two players on match day to swap', 400);
+    // b not on a court: someone sitting out, or anyone on the list coming in for a player who cannot make it.
+    const benched = sessions.find((x) => (x.state.sitOut || []).includes(b));
+    if (!sb && !benched && !(await repo.getPerson(b))) return fail('That player is not on the list', 404);
     const swap = (list) => (list || []).map((id) => (id === a ? b : id === b ? a : id));
-    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }) });
-    const both = sa === sb ? [sa] : [sa, sb];
-    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: next(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
+    // A swap with someone not on a court is kept on court 1, which is always written too, so two phones
+    // bringing people in at once clash there and one is told.
+    const noted = !sb ? [a, b, benched ? 'bench' : 'in'] : null;
+    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }),
+      ...(x === benched ? { sitOut: swap(x.state.sitOut) } : {}), ...(noted && x === first ? { subs: [...(x.state.subs || []), noted] } : {}) });
+    const both = [...new Set([sa, sb || benched, noted ? first : null].filter(Boolean))];
+    // Court 1 is written as it was read when only its swap list changes.
+    const stateOf = (x) => (x === sa || x === sb || x === benched ? next(x) : { ...x.state, subs: [...(x.state.subs || []), noted] });
+    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: stateOf(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
     return null;
   }
   if (!session || session.kind !== 'kc') return fail('Pick a Kings and challengers court', 400);

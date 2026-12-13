@@ -873,7 +873,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     // Who may run it, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
     const players = b.paid && b.paid.players.length ? b.paid.players
       : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])];
-    const canRun = isAdmin() || players.includes(me);
+    const canRun = isAdmin() || players.includes(me) || !!(md && (md.groups.some((g) => g.players.includes(me)) || (md.sitOut || []).includes(me)));
     if (!md) {
       if (!canRun) return '';
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>
@@ -885,11 +885,15 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (canRun && !started) {
       const all = md.groups.flatMap((g) => g.players);
       const d = mdSwap.get(slot) || {};
-      const opts = (sel) => `<option value="">Who?</option>${all.map((id) => `<option value="${id}"${id === sel ? ' selected' : ''}>${esc(fullName(id))}</option>`).join('')}`;
+      const opt = (sel) => (id) => `<option value="${id}"${id === sel ? ' selected' : ''}>${esc(fullName(id))}</option>`;
+      const opts = (sel) => `<option value="">Who?</option>${all.map(opt(sel)).join('')}`;
+      // Anyone else on the list can come in for a player who cannot make it (Kevin, 13 Dec 2026).
+      const others = [...(md.sitOut || []), ...S.people.map((p) => p.id).filter((id) => !all.includes(id) && !(md.sitOut || []).includes(id))];
+      const withOpts = `<option value="">Who?</option><optgroup label="Playing">${all.map(opt(d.b)).join('')}</optgroup>${others.length ? `<optgroup label="Coming in instead">${others.map(opt(d.b)).join('')}</optgroup>` : ''}`;
       tools = `<div class="md-btns"><button type="button" class="btn small" data-md-start="${esc(slot)}" data-md-mode="fair"${busy ? ' disabled' : ''}>Fair teams</button>
           <button type="button" class="btn small" data-md-start="${esc(slot)}" data-md-mode="shuffle"${busy ? ' disabled' : ''}>Shuffle</button></div>
         <div class="md-btns"><label>Swap <select data-md-swap-a="${esc(slot)}" aria-label="Swap this player">${opts(d.a)}</select></label>
-          <label>with <select data-md-swap-b="${esc(slot)}" aria-label="with this player">${opts(d.b)}</select></label>
+          <label>with <select data-md-swap-b="${esc(slot)}" aria-label="with this player">${withOpts}</select></label>
           <button type="button" class="btn small" data-md-swap="${esc(slot)}"${busy ? ' disabled' : ''}>Swap</button></div>`;
     }
     const out = (md.sitOut || []).length ? `<p>Sitting out: ${md.sitOut.map(fullName).map(esc).join(', ')}</p>` : '';
@@ -1588,7 +1592,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const slot = t.dataset.mdSwap;
       const d = mdSwap.get(slot) || {};
       if (!d.a || !d.b || d.a === d.b) toast('Pick two different players to swap.');
-      else mdSend({ slot, action: 'swap', a: d.a, b: d.b }, 'Swapped.').then((ok) => { if (ok) { mdSwap.delete(slot); keepFocus(renderGrid); } });
+      else {
+        const onCourt = ((S.matchday || {})[slot] || { groups: [] }).groups.some((g) => g.players.includes(d.b));
+        mdSend({ slot, action: 'swap', a: d.a, b: d.b }, onCourt ? 'Swapped.' : fullName(d.b) + ' is in for ' + fullName(d.a) + '.').then((ok) => { if (ok) { mdSwap.delete(slot); keepFocus(renderGrid); } });
+      }
     }
     else if (t.dataset.mdScore) {
       const [d, hh, no] = t.dataset.mdScore.split('|');
