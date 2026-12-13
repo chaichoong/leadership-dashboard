@@ -74,6 +74,7 @@ Usage:
   python3 scripts/send-email.py health             # worker + consent check
   python3 scripts/send-email.py resolve-intent TASKID  # a send that died mid-way
   python3 scripts/send-email.py self-note --key K --subject S  # to Kevin only, body on STDIN
+  python3 scripts/send-email.py roy-list --key roy-list:YYYY-MM-DD --subject S  # Roy's daily enquiry list, from info@, body on STDIN
   python3 scripts/send-email.py team-question TASKID [--dry-run]  # an approved card's one question, to the head of property
 """
 
@@ -2273,6 +2274,79 @@ def cmd_self_note(args):
     print(json.dumps(send_self_note(args.key, args.subject, body, dry_run=args.dry_run)))
 
 
+# ROY-LIST (Kevin, 20 Nov 2026, approved build recCigVR9IC5dh1Sh): the tenant chain's daily list of room
+# enquiries to the head of property. A copy of the self-note pattern, aimed at one other address:
+#   * the recipient is agent-dispatch.py ROY_EMAIL, confirmed on the HUMANS roster; there is no --to;
+#   * the sender is always PROPERTY_SENDER (info@);
+#   * the subject opens "Room enquiries:" and the key is "roy-list:YYYY-MM-DD", one email a day;
+#   * a tier-1 word refuses it; intent with no sent is refused rather than risk a second copy.
+ROY_LIST_PREFIX = "Room enquiries:"
+ROY_LIST_LEDGER = os.path.join(STATE_DIR, "roy-lists.jsonl")
+ROY_LIST_KEY_RE = re.compile(r"^roy-list:\d{4}-\d{2}-\d{2}$")
+
+
+def roy_list_state(key):
+    """The last event for this key in the roy-list ledger: sent, intent, failed or None."""
+    last = None
+    try:
+        with open(ROY_LIST_LEDGER) as fh:
+            for line in fh:
+                row = json.loads(line) if line.strip() else {}
+                if row.get("key") == key:
+                    last = row
+    except FileNotFoundError:
+        return None
+    return last
+
+
+def send_roy_list(key, subject, body, dry_run=False):
+    ad = dispatch_module()
+    to = str(getattr(ad, "ROY_EMAIL", "") or "").strip().lower()
+    if not to or to not in ad.HUMANS:
+        sys.exit("REFUSED: the head of property is not on the team roster (agent-dispatch.py HUMANS), so "
+                 "there is nobody this command may write to.")
+    subject = (subject or "").replace("\n", " ").strip()
+    if not subject.startswith(ROY_LIST_PREFIX):
+        sys.exit(f"REFUSED: a roy-list subject opens with {ROY_LIST_PREFIX!r}")
+    key = (key or "").strip()
+    if not ROY_LIST_KEY_RE.match(key):
+        sys.exit("REFUSED: a roy-list key reads roy-list:YYYY-MM-DD (one list a day)")
+    if not (body or "").strip():
+        sys.exit("REFUSED: empty list")
+    _, tier1_patterns, tier_match = team_roster()
+    if tier_match(tier1_patterns, subject, body):
+        sys.exit("REFUSED: the list carries a tier-1 word, so it is not sent automatically")
+    prior = roy_list_state(key)
+    if prior and prior.get("event") == "sent":
+        return {"skipped": key, "why": f"already sent at {prior.get('ts')}"}
+    if prior and prior.get("event") == "intent":
+        sys.exit(f"REFUSED: {key} was being sent at {prior.get('ts')} and never finished. "
+                 "Check info@'s Sent first before sending it again.")
+    if dry_run:
+        return {"dryRun": True, "key": key, "to": to, "from": PROPERTY_SENDER, "subject": subject,
+                "bodyChars": len(body)}
+    os.makedirs(os.path.dirname(ROY_LIST_LEDGER), exist_ok=True)
+
+    def note(event, **extra):
+        with open(ROY_LIST_LEDGER, "a") as fh:
+            fh.write(json.dumps({"key": key, "ts": now_iso(), "event": event, "to": to, **extra}) + "\n")
+
+    note("intent", subject=subject)
+    try:
+        result = worker_call(SEND_URL, {"to": to, "from": PROPERTY_SENDER, "subject": subject, "text": body})
+    except SystemExit as e:
+        # worker_call exits only once the worker refused or could not be reached: nothing went out.
+        note("failed", why=str(e.code)[:300])
+        raise
+    note("sent", messageId=result.get("id"))
+    return {"sent": key, "to": to, "messageId": result.get("id")}
+
+
+def cmd_roy_list(args):
+    body = sys.stdin.read()
+    print(json.dumps(send_roy_list(args.key, args.subject, body, dry_run=args.dry_run)))
+
+
 def cmd_selftest(args):
     """Offline checks of the parser — the part a bug would turn into a wrong
     recipient. No network, no Airtable, safe anywhere."""
@@ -2660,6 +2734,14 @@ def main():
     sn.add_argument("--subject", required=True)
     sn.add_argument("--dry-run", action="store_true")
     sn.set_defaults(func=cmd_self_note)
+
+    rl = sub.add_parser("roy-list",
+                        help="the tenant chain's daily enquiry list to Roy only "
+                             "(body on STDIN; no recipient can be given)")
+    rl.add_argument("--key", required=True, help="roy-list:YYYY-MM-DD")
+    rl.add_argument("--subject", required=True)
+    rl.add_argument("--dry-run", action="store_true")
+    rl.set_defaults(func=cmd_roy_list)
 
     v = sub.add_parser("preview", help="parse and print, never sends")
     v.add_argument("task")
