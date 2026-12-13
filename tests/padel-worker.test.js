@@ -23,7 +23,7 @@ import {
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
   pointsResult, pointsChanges, POINTS_PER_MATCH, KC_WEIGHT, isPointsGame,
-  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView, applySubs,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView, applySubs, MATCH_DAY_MAX,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -2465,6 +2465,12 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect(applySubs([1, 2, 3, 4, 9], [[4, 9, 'in']])).toEqual([1, 2, 3, 9]);         // 9 added to the paid list since: 4 still out
     expect(applySubs([1, 2, 3, 4], [[7, 9, 'in']])).toEqual([1, 2, 3, 4, 9]);         // 7 taken off it since: 9 still plays
     expect(applySubs([1, 2, 3, 4, 5, 6, 7, 8], [[5, 9, 'in'], [4, 5, 'in']])).toEqual([1, 2, 3, 5, 9, 6, 7, 8]);   // in the order made
+    // More than 12 booked (13th sits out): whoever came in stays inside the first 12.
+    const thirteen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+    expect(applySubs([...thirteen, 14], [[1, 14, 'in']]).slice(0, MATCH_DAY_MAX)).toContain(14);              // 14 booked since, 13th still out
+    expect(applySubs([...thirteen, 14], [[1, 14, 'in']])).toEqual([14, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(applySubs(thirteen.slice(1), [[1, 99, 'in']])).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99, 13]); // 1 taken off since: 99 plays, 13 still out
+    expect(applySubs([1, 2, 3, 4], [[9, 4, 'in']])).toEqual([1, 2, 3, 4]);                                       // out gone and in booked: nothing moves
   });
 
   // Review of PR #1113: swaps on two courts, two phones at once, and the paid list changing after a swap.

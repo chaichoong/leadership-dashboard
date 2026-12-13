@@ -2066,9 +2066,10 @@ export function applySubs(players, subs) {
   let list = [...players];
   for (const [out, inn, kind] of subs) {
     if (kind === 'bench') { if (list.includes(out) && list.includes(inn)) list = list.map((id) => (id === out ? inn : id === inn ? out : id)); }
-    else if (list.includes(inn)) list = list.filter((id) => id !== out);
+    // in takes out's place (within the first MATCH_DAY_MAX, as out was on a court), never the end of the queue.
+    else if (list.includes(inn)) { if (list.includes(out)) list = list.filter((id) => id !== inn).map((id) => (id === out ? inn : id)); }
     else if (list.includes(out)) list = list.map((id) => (id === out ? inn : id));
-    else list.push(inn);
+    else list.splice(Math.min(list.length, MATCH_DAY_MAX - 1), 0, inn);
   }
   return list;
 }
