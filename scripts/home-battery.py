@@ -107,6 +107,8 @@ SHRINK = 0.8                   # a list under 80% of the last good count is a pa
 RESOURCE_DAYS = 1              # re-check each model's resource list this often
 ONCE = ("missing", "nolevel")  # reminders made once, not every evening
 REMINDERS_ERROR_RUNS = 3       # Reminders silent this many runs in a row = an ERROR line
+OSA_TIMEOUT = 60               # seconds the open-reminders listing may take before a restart
+RESTART_WAIT = 8               # seconds between quitting a stuck Reminders app and starting it
 LIST_NAME = "Reminders"        # Kevin's default list. Never "Captures": that feeds the brain.
 MARK = "[home-battery"         # every reminder this script owns carries this in its notes
 
@@ -829,22 +831,61 @@ end run
 '''
 
 
-def osa(script, *args):
+def osa(script, *args, timeout=120):
     p = subprocess.run(["/usr/bin/osascript", "-e", script, *args],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError("Reminders: %s" % p.stderr.strip())
     return p.stdout.strip()
 
 
-def open_reminders(run=None):
+def restart_reminders(runner=None, sleeper=None):
+    """Quit a stuck Reminders app and start it again in the background.
+
+    The usual cause of a listing timeout is a frozen Reminders app (417 of about
+    1,237 runs to 23 Nov 2026). Reminders keeps its data in its background
+    service, which this never touches, so no reminder is lost. "-g" keeps the
+    app off Kevin's screen. Returns True when both steps ran, False on any
+    error; it never raises (approved build recQ16gZTqKX2eCDj)."""
+    runner = runner or subprocess.run
+    sleeper = sleeper or time.sleep
+    try:
+        runner(["/usr/bin/killall", "Reminders"], capture_output=True, timeout=15)
+        sleeper(RESTART_WAIT)
+        runner(["/usr/bin/open", "-g", "-a", "Reminders"], capture_output=True, timeout=15)
+        sleeper(RESTART_WAIT)
+    except (subprocess.SubprocessError, OSError) as e:
+        print("WARN: could not restart Reminders (%s)" % type(e).__name__)
+        return False
+    return True
+
+
+def open_reminders(run=None, restarter=None, dry=False):
     """The watch's open reminders, or None when Reminders does not answer in
     time. None means "cannot de-duplicate this hour", so the run reads and saves
-    but makes and ticks nothing, rather than crashing (3 Nov 2026)."""
-    run = run or osa
+    but makes and ticks nothing, rather than crashing (3 Nov 2026).
+
+    A timeout (only a timeout: a RuntimeError is a real permission or list
+    fault, which a restart cannot fix) restarts Reminders once and tries once
+    more, except on a dry run, which never restarts anything."""
+    run = run or (lambda *a: osa(*a, timeout=OSA_TIMEOUT))
+    restarter = restarter or restart_reminders
     rows = []
     try:
         listed = run(LIST_OPEN, MARK, LIST_NAME)
+    except subprocess.TimeoutExpired as e:
+        if dry:
+            print("WARN: Reminders did not answer (%s); dry run, so no restart; no reminders made or ticked this hour"
+                  % type(e).__name__)
+            return None
+        restarter()
+        try:
+            listed = run(LIST_OPEN, MARK, LIST_NAME)
+        except (RuntimeError, subprocess.SubprocessError, OSError) as e2:
+            print("WARN: Reminders did not answer (%s), even after a restart; no reminders made or ticked this hour"
+                  % type(e2).__name__)
+            return None
+        print("WARN: Reminders did not answer; restarted it and tried again")
     except (RuntimeError, subprocess.SubprocessError, OSError) as e:
         print("WARN: Reminders did not answer (%s); no reminders made or ticked this hour" % type(e).__name__)
         return None
@@ -998,7 +1039,7 @@ def cmd_run(argv):
 
     now = dt.datetime.now()
     state = load_state()
-    reminders = open_reminders()
+    reminders = open_reminders(dry=dry)
     did = 0
     say_off()
     for tag, S in active_sources():
@@ -1067,7 +1108,8 @@ def reminders_health(state, answered):
     if fails < REMINDERS_ERROR_RUNS:
         return ""
     return ("ERROR: Apple Reminders has not answered for %d hourly runs in a row, so the watch cannot "
-            "make or tick any reminder. Check the \"%s\" list exists and that Reminders still allows "
+            "make or tick any reminder. Each run already quit and restarted Reminders once and tried again. "
+            "Check the \"%s\" list exists and that Reminders still allows "
             "this Mac's scripts to control it." % (fails, LIST_NAME))
 
 
@@ -1518,7 +1560,44 @@ def selftest():
     # A slow Reminders app never crashes the run (74 of 857 runs did, to 3 Nov 2026).
     def slow(*a):
         raise subprocess.TimeoutExpired("osascript", 120)
-    check("a Reminders timeout while listing means 'skip this hour', not a crash", open_reminders(run=slow), None)
+    check("a Reminders timeout while listing means 'skip this hour', not a crash",
+          open_reminders(run=slow, restarter=lambda: True), None)
+
+    # A frozen Reminders app is restarted once and asked again (approved build recQ16gZTqKX2eCDj).
+    row = "x1\t%s low abc123 ha]" % MARK
+    calls, restarts = [], []
+    def once_slow(*a):
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired("osascript", OSA_TIMEOUT)
+        return row
+    got = open_reminders(run=once_slow, restarter=lambda: restarts.append(1) or True)
+    check("a listing that times out once then answers returns the rows after one restart",
+          (got, len(restarts), len(calls)), ([{"key": "%s low abc123 ha]" % MARK, "ref": "x1"}], 1, 2))
+    calls, restarts = [], []
+    def always_slow(*a):
+        calls.append(1)
+        raise subprocess.TimeoutExpired("osascript", OSA_TIMEOUT)
+    check("a listing that times out twice skips the hour after one restart only",
+          (open_reminders(run=always_slow, restarter=lambda: restarts.append(1) or True), len(restarts), len(calls)),
+          (None, 1, 2))
+    restarts = []
+    def denied(*a):
+        raise RuntimeError("Reminders: not authorised")
+    check("a permission or list error never restarts Reminders",
+          (open_reminders(run=denied, restarter=lambda: restarts.append(1) or True), restarts), (None, []))
+    calls, restarts = [], []
+    check("a dry run never restarts Reminders",
+          (open_reminders(run=always_slow, restarter=lambda: restarts.append(1) or True, dry=True), restarts, len(calls)),
+          (None, [], 1))
+    def broken(*a, **k):
+        raise OSError("no killall")
+    check("a restart that errors returns False and does not crash",
+          restart_reminders(runner=broken, sleeper=lambda s: None), False)
+    ran = []
+    check("a restart quits the Reminders app only, then reopens it in the background",
+          (restart_reminders(runner=lambda cmd, **k: ran.append(cmd), sleeper=lambda s: None), ran),
+          (True, [["/usr/bin/killall", "Reminders"], ["/usr/bin/open", "-g", "-a", "Reminders"]]))
     made = []
     def create_once(*a):
         if made:

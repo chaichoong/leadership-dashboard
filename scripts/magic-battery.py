@@ -331,9 +331,21 @@ def osa(script, *args):
     return p.stdout.strip()
 
 
-def open_reminders():
+def open_reminders(run=None):
+    """This script's open reminders, or None when Reminders does not answer.
+
+    None means "skip making and ticking this hour", as home-battery.py does, so a
+    slow Reminders app is a WARN line, never a crash with a traceback (24 to
+    23 Nov 2026; approved build recQ16gZTqKX2eCDj). home-battery.py restarts a
+    stuck Reminders; this job does not, one restarter is enough."""
+    run = run or osa
     rows = []
-    for line in osa(LIST_OPEN, MARK).splitlines():
+    try:
+        listed = run(LIST_OPEN, MARK)
+    except (RuntimeError, subprocess.SubprocessError, OSError) as e:
+        print("WARN: Reminders did not answer (%s); no reminders made or ticked this hour" % type(e).__name__)
+        return None
+    for line in listed.splitlines():
         if "\t" not in line:
             continue
         rid, body = line.split("\t", 1)
@@ -376,7 +388,10 @@ def cmd_run(argv):
         append_reading(now, devices)
 
     state = load_state()
-    actions = decide(now, devices, history, open_reminders(), state.get("nudged", {}),
+    reminders = open_reminders()
+    if reminders is None:
+        return 0
+    actions = decide(now, devices, history, reminders, state.get("nudged", {}),
                      threshold=threshold, force_nudge=force)
     at = alert_time(now)
     when = [str(at.year), str(at.month), str(at.day), str(at.hour * 3600 + at.minute * 60)]
@@ -468,6 +483,11 @@ def selftest():
         {"Magic Keyboard 2": {"device_address": K}}]}]})
     check("profiler name by address", names, {K: "Magic Keyboard 2"})
     check("display name drops the generation", display_name("Magic Trackpad 2"), "Magic Trackpad")
+    def slow(*a):
+        raise subprocess.TimeoutExpired("osascript", 120)
+    check("a Reminders timeout while listing means 'skip this hour', not a crash", open_reminders(run=slow), None)
+    check("a listing that answers still returns its rows",
+          open_reminders(run=lambda *a: "r1\t%s low ab12]" % MARK), [{"key": "%s low ab12]" % MARK, "ref": "r1"}])
     check("alert at 21:30 from the 21:25 run", alert_time(now), dt.datetime(2026, 9, 28, 21, 30))
     check("alert in two minutes once 21:30 has passed", alert_time(now.replace(hour=22, minute=5)),
           dt.datetime(2026, 9, 28, 22, 7))
