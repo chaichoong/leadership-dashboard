@@ -860,6 +860,9 @@ def restart_reminders(runner=None, sleeper=None):
     return True
 
 
+RESTARTED = []   # this run's restart attempts, so the ERROR line names one only when it happened
+
+
 def open_reminders(run=None, restarter=None, dry=False):
     """The watch's open reminders, or None when Reminders does not answer in
     time. None means "cannot de-duplicate this hour", so the run reads and saves
@@ -878,7 +881,7 @@ def open_reminders(run=None, restarter=None, dry=False):
             print("WARN: Reminders did not answer (%s); dry run, so no restart; no reminders made or ticked this hour"
                   % type(e).__name__)
             return None
-        restarter()
+        RESTARTED.append(restarter())
         try:
             listed = run(LIST_OPEN, MARK, LIST_NAME)
         except (RuntimeError, subprocess.SubprocessError, OSError) as e2:
@@ -1089,7 +1092,7 @@ def cmd_run(argv):
         print("nothing to do")
     # After the loop: a failed listing OR a failed make/tick-off both leave
     # reminders as None, so either one counts towards the ERROR line.
-    alarm = reminders_health(state, reminders is not None)
+    alarm = reminders_health(state, reminders is not None, restarted=bool(RESTARTED))
     if alarm:
         print(alarm)
     if not dry and not force:
@@ -1097,7 +1100,7 @@ def cmd_run(argv):
     return 0
 
 
-def reminders_health(state, answered):
+def reminders_health(state, answered, restarted=False):
     """Count runs in a row where Reminders did not answer; return an ERROR line
     once that reaches REMINDERS_ERROR_RUNS. A one-off slow hour is only a WARN,
     but a fault that does not clear (the list renamed, permission withdrawn)
@@ -1108,9 +1111,10 @@ def reminders_health(state, answered):
     if fails < REMINDERS_ERROR_RUNS:
         return ""
     return ("ERROR: Apple Reminders has not answered for %d hourly runs in a row, so the watch cannot "
-            "make or tick any reminder. Each run already quit and restarted Reminders once and tried again. "
+            "make or tick any reminder. %s"
             "Check the \"%s\" list exists and that Reminders still allows "
-            "this Mac's scripts to control it." % (fails, LIST_NAME))
+            "this Mac's scripts to control it." % (fails, "This run already quit and restarted Reminders once and "
+                                                     "tried again. " if restarted else "", LIST_NAME))
 
 
 def apply(actions, state, now, dry, force, run=None):
@@ -1643,6 +1647,12 @@ def selftest():
     check("Reminders silent 3 runs in a row raises an ERROR line, not before",
           [x.startswith("ERROR:") for x in seen], [False, False, True])
     check("one good answer resets the count", (reminders_health(hs, True), hs["reminders_failing"]), ("", 0))
+    hs = {"reminders_failing": 2}
+    check("the ERROR line names no restart when none was tried (a permission fault)",
+          "restarted" in reminders_health(hs, False), False)
+    hs = {"reminders_failing": 2}
+    check("the ERROR line names the restart when this run tried one",
+          "restarted Reminders once" in reminders_health(hs, False, restarted=True), True)
 
     # The 28 Sep one-source state moves under "aq" unchanged.
     old = {"last_ok": "2026-09-28T23:20:10", "resources": {"m": 1}, "nudged": {"low:a": "2026-09-28"}}
