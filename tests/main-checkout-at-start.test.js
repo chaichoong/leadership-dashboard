@@ -119,34 +119,93 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
     expect(behind(dir)).toBe('0');
   });
 
-  // Finding 20261209-merge-approved-1632 and the six MERGE cards behind it (15 Dec 2026). A runner EXPORTS
-  // AGENT_CHECKOUT_STATE, so every process it starts inherits it — including the merge gate, and the vitest
-  // run inside it. A source that moved nothing left that inherited line standing and reported the parent's
-  // refresh as its own. Every gate run from 9 to 15 Dec was red on exactly this, on the case above, and PRs
-  // 1081, 1094, 1101, 1105, 1109, 1110, 1111 and 1112 could not merge. The variable reports THIS source.
-  it('an outer run\'s AGENT_CHECKOUT_STATE is never reported as this source\'s result', () => {
-    const tools = Object.fromEntries(['agent-tools.sh', 'refresh-main-checkout.py', 'tool_path.py', 'agent-settings.json']
+  // ── AGENT_CHECKOUT_STATE REPORTS THIS SOURCE, NEVER AN OUTER RUN'S ────────────────────────────
+  //
+  // 15 Dec 2026. A runner EXPORTS AGENT_CHECKOUT_STATE, so every process it starts inherits it —
+  // the merge gate, and the vitest run inside it. A source that moved nothing left that inherited
+  // line standing and reported the parent's refresh as its own. Every gate run from 9 to 15 Dec
+  // was red on exactly this (15 REFUSED lines in merge-gate.log), and eight PRs could not merge.
+  //
+  // ONE FINDING, ONE TEST, one route each to the same guarantee. The MERGE card each held is
+  // named with it, and every one of these fails on the script as it was.
+  const toolsCopy = () => Object.fromEntries(
+    ['agent-tools.sh', 'refresh-main-checkout.py', 'tool_path.py', 'agent-settings.json']
       .map((f) => [`scripts/${f}`, readFileSync(join(SCRIPTS, f), 'utf8')]));
-    const dir = behindCheckout(tools);
-    const parent = 'MAIN CHECKOUT REFRESHED: chore/main-checkout moved forward 3 commit(s)';
-    const src = `source ${JSON.stringify(join(dir, 'scripts/agent-tools.sh'))} >/dev/null 2>&1; echo "$AGENT_CHECKOUT_STATE"`;
-    // The parent's line is in the environment, exactly as a runner leaves it, for every case below.
+  const PARENT = 'MAIN CHECKOUT REFRESHED: chore/main-checkout moved forward 3 commit(s)';
+
+  // A scratch checkout with the real scripts in it, and a `source` that prints what this source
+  // made of AGENT_CHECKOUT_STATE. The parent's line is in the environment every time, exactly as
+  // a runner leaves it. `read` takes the shell snippet, so a case can look from a grandchild.
+  function sourcing(parent = PARENT, read = 'echo "$AGENT_CHECKOUT_STATE"') {
+    const dir = behindCheckout(toolsCopy());
+    git(dir, 'fetch', '-q', 'origin');
+    const src = `source ${JSON.stringify(join(dir, 'scripts/agent-tools.sh'))} >/dev/null 2>&1; ${read}`;
     const run = (env) => spawnSync('/bin/bash', ['-c', src], {
       encoding: 'utf8',
       env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS, AGENT_CHECKOUT_STATE: parent, AGENT_REFRESH_MAIN_CHECKOUT: '', ...env },
     });
-    git(dir, 'fetch', '-q', 'origin');
-    // A plain source moved nothing, so it says nothing — it does not repeat the parent's line.
+    return { dir, run };
+  }
+
+  // 20261209-merge-approved-1632 — PR #1081's MERGE card.
+  it('a plain source reports nothing, and never the outer run\'s line', () => {
+    const { dir, run } = sourcing();
     expect(run({ AGENT_MAIN_CHECKOUT: dir }).stdout.trim()).toBe('');
-    expect(behind(dir)).toBe('1');
-    // Opted in, but not the main checkout: nothing moved here either, so nothing is reported.
+    expect(behind(dir)).toBe('1');                         // and it moved nothing, as before
+  });
+
+  // 20261209-merge-approved-1638 — PR #1101's MERGE card.
+  it('opted in on a copy that is not the main checkout, it reports nothing', () => {
+    const { dir, run } = sourcing();
     expect(run({ AGENT_MAIN_CHECKOUT: '/somewhere/else', AGENT_REFRESH_MAIN_CHECKOUT: '1' }).stdout.trim()).toBe('');
     expect(behind(dir)).toBe('1');
-    // And the real refresh still reports its own result over the inherited one.
-    const asMain = run({ AGENT_MAIN_CHECKOUT: dir, AGENT_REFRESH_MAIN_CHECKOUT: '1' });
-    expect(asMain.stdout.trim()).toMatch(/^MAIN CHECKOUT REFRESHED: chore\/main-checkout moved forward 1 commit/);
-    expect(asMain.stdout).not.toContain('3 commit(s)');
+  });
+
+  // 20261211-merge-approved-1661 — PR #1105's MERGE card.
+  it('an opt-in that is not exactly 1 reports nothing, however true it looks', () => {
+    const { dir, run } = sourcing();
+    for (const flag of ['0', 'true', 'yes', 'TRUE', '1 ']) {
+      expect(run({ AGENT_MAIN_CHECKOUT: dir, AGENT_REFRESH_MAIN_CHECKOUT: flag }).stdout.trim(), flag).toBe('');
+    }
+    expect(behind(dir)).toBe('1');
+  });
+
+  // 20261212-merge-approved-1667 — PR #1109's MERGE card.
+  it('with no AGENT_MAIN_CHECKOUT named, a copy the built-in default does not name reports nothing', () => {
+    // An empty value falls through to the hard-coded main checkout, which a scratch repo is not.
+    const { dir, run } = sourcing();
+    expect(run({ AGENT_MAIN_CHECKOUT: '', AGENT_REFRESH_MAIN_CHECKOUT: '1' }).stdout.trim()).toBe('');
+    expect(behind(dir)).toBe('1');
+  });
+
+  // 20261215-merge-approved-1684 — PR #1110's MERGE card. The leak was through the ENVIRONMENT,
+  // so clearing the shell variable is not enough: what a child process reads is the thing.
+  it('the cleared value is exported, so a child process reads nothing either', () => {
+    const { dir, run } = sourcing(PARENT, '/bin/bash -c \'echo "$AGENT_CHECKOUT_STATE"\'');
+    expect(run({ AGENT_MAIN_CHECKOUT: dir }).stdout.trim()).toBe('');
+  });
+
+  // 20261215-merge-approved-1685 — PR #1111's MERGE card. A refusal is inherited exactly as a
+  // refresh is, and reporting another run's refusal is the same false report.
+  it('an inherited STALE line is cleared the same way as an inherited REFRESHED one', () => {
+    const stale = 'MAIN CHECKOUT STALE: chore/main-checkout is 2 commit(s) behind origin/main. REFUSED: 1 tracked file(s) hold uncommitted work';
+    const { dir, run } = sourcing(stale);
+    expect(run({ AGENT_MAIN_CHECKOUT: dir }).stdout.trim()).toBe('');
+    expect(run({ AGENT_MAIN_CHECKOUT: '/somewhere/else', AGENT_REFRESH_MAIN_CHECKOUT: '1' }).stdout.trim()).toBe('');
+    expect(behind(dir)).toBe('1');
+  });
+
+  // 20261215-merge-approved-1686 — PR #1112's MERGE card. The live shape: a runner refreshes for
+  // real, and something it starts sources agent-tools.sh again. That second source must not
+  // report the first one's work as its own, and the first must still report its own.
+  it('a nested source under a runner that really refreshed reports nothing of the parent\'s work', () => {
+    const { dir, run } = sourcing('');
+    const refreshed = run({ AGENT_MAIN_CHECKOUT: dir, AGENT_REFRESH_MAIN_CHECKOUT: '1' });
+    expect(refreshed.stdout.trim()).toMatch(/^MAIN CHECKOUT REFRESHED: chore\/main-checkout moved forward 1 commit/);
     expect(behind(dir)).toBe('0');
+    // Now the runner's own line is in the environment, and a nested plain source moved nothing.
+    const nested = sourcing(refreshed.stdout.trim());
+    expect(nested.run({ AGENT_MAIN_CHECKOUT: nested.dir }).stdout.trim()).toBe('');
   });
 
   it('every runner that starts claude opts in before it sources agent-tools.sh', () => {

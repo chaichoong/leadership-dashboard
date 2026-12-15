@@ -117,6 +117,38 @@ describe('the vetoes, which are the whole safety of this lane', () => {
     expect(roy('Own cash flow voids (Stage 1) — send text to tenant on day void identified')).toBe('');
   });
 
+  // The same bug was in two more places, found by the review of PR 1117. The veto has to hold at
+  // every door that decides "this is Roy's", or the task simply stalls at the next one.
+  it('the agent-build veto holds at every door, not just roy_match', () => {
+    const NAME = 'Extend Property Administration: finish the compliance book and take in repairs';
+    const out = py(`
+import importlib.util, os
+def load(f, n):
+    s = importlib.util.spec_from_file_location(n, os.path.join(${JSON.stringify(resolve(ROOT, 'scripts'))}, f))
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+tm = load('task-manager.py', 'tm')
+rr = load('reroute-roy-admin.py', 'rr')
+F = rr.F
+print(json.dumps({
+  # task-manager's roy_lane reached Roy through property_match and the Maintenance Ticket tick,
+  # both of which skipped roy_match's veto, so handing a build to Roy read as PLACING it.
+  "lane": tm.roy_lane({"Task Name": ${JSON.stringify(NAME)}, "Maintenance Ticket": True}),
+  "laneBuild": tm.roy_lane({"Task Name": "Build an agent to chase EICR renewals", "Maintenance Ticket": True}),
+  "laneRepair": tm.roy_lane({"Task Name": "MAINTENANCE: leak at 23 Viola Street", "Maintenance Ticket": True}),
+  # reroute-roy-admin is the tool that MOVES admin off Roy, and its PHYSICAL_RE matched
+  # r"repair\\\\w*" on the name, so it would have refused to move this very task.
+  "moveTicked": rr.classify({"fields": {F["name"]: ${JSON.stringify(NAME)}, F["maintenance"]: True}})[0],
+  "movePlain": rr.classify({"fields": {F["name"]: ${JSON.stringify(NAME)}}})[0],
+  "keepRepair": rr.classify({"fields": {F["name"]: "Repair the boiler at 1406 Oldham Road"}})[0],
+}))`);
+    expect(out.lane).toBe('');
+    expect(out.laneBuild).toBe('');
+    expect(out.laneRepair).not.toBe('');     // a real repair is still Roy's lane
+    expect(out.moveTicked).toBe('move');
+    expect(out.movePlain).toBe('move');
+    expect(out.keepRepair).toBe('keep');     // and a real repair still stays with him
+  });
+
   it('a real repair is untouched by the agent-build veto, however its name reads', () => {
     // The veto is anchored on a build verb or a multi-word agent name, so the single
     // word "compliance" in an ordinary repair name must not cost Roy the job.

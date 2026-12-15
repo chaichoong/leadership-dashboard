@@ -59,6 +59,7 @@ back; a mismatch exits 1.
 """
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -174,13 +175,37 @@ def roy_linked(fields):
     return ""
 
 
+def _roy_agent_build(name):
+    """agent-dispatch.py's own agent-build veto, imported, never copied. An unreadable
+    dispatcher is no veto rather than a crash: this tool's job is to MOVE work off Roy, so
+    failing to veto only leaves a task where it already is."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "od_dispatch_veto", os.path.join(HERE, "agent-dispatch.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.roy_agent_build(name)
+    except Exception:
+        return ""
+
+
 def classify(rec, chain=((), ())):
-    """(verdict, why): verdict "move" or "keep". Pure."""
+    """(verdict, why): verdict "move" or "keep". Pure, apart from reading the dispatcher's
+    own agent-build veto (imported, so the two cannot drift)."""
     f = rec.get("fields", {}) or {}
     name = str(f.get(F["name"]) or "")
     prefixes, exact = chain
     if _sel(f.get(F["status"])) == "Approval":
         return "keep", "in Approval: Kevin's to move"
+    # AN AGENT BUILD MOVES, WHATEVER REPAIR WORD ITS NAME CARRIES (finding
+    # 20261207-agent-dispatch-1615, 15 Dec 2026). PHYSICAL_RE below matches r"repair\w*" on the
+    # NAME, so this very tool would have refused to move rec4GVYmkN2njXcBB, "Extend Property
+    # Administration: finish the compliance book and take in repairs" — the one task it exists
+    # to move. The Maintenance Ticket keep is the same door: a build is not a repair whatever
+    # the tick says. Judged before both, by the dispatcher's own veto.
+    why = _roy_agent_build(name)
+    if why:
+        return "move", "an agent build, not a physical step: %s" % why
     if f.get(F["maintenance"]):
         return "keep", "Maintenance Ticket: a repair, Roy's under the standing approval"
     if NOTE_TEXT in str(f.get(F["notes"]) or ""):

@@ -1239,6 +1239,13 @@ def roy_lane(f):
     # to Roy never counts as placing it.
     if d.sourcing_task(name):
         return ""
+    # AN AGENT BUILD IS NEVER ROY'S LANE EITHER (finding 20261207-agent-dispatch-1615, 15 Dec
+    # 2026). roy_match carries the veto, but this function reaches Roy by two more routes that
+    # skip it: property_match, and a Maintenance Ticket judged only by the two vetoes. So
+    # "Build an agent to chase EICR renewals" still counted as Roy's lane here, and handing it to
+    # him still read as placing it — the very thing that left rec4GVYmkN2njXcBB on him 65 days.
+    if d.roy_agent_build(name):
+        return ""
     hit = d.roy_match(name, desc, notes) or d.property_match(name, desc, notes)
     if hit:
         return hit
