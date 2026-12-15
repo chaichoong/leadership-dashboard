@@ -3686,6 +3686,87 @@
   },
   "name": "SOP Activity Log"
  },
+ "tblBHcZzWHrcW5rLU": {
+  "fields": {
+   "fld2rdpYJSQ9jPo2S": {
+    "name": "Link",
+    "type": "url"
+   },
+   "fldIErOmZjd1DQ02I": {
+    "name": "Preferred Price",
+    "type": "currency"
+   },
+   "fldIMnCcw6I5QHbqb": {
+    "name": "Status",
+    "type": "singleSelect"
+   },
+   "fldIaR7DQvRi3JHiO": {
+    "name": "Full Price",
+    "type": "currency"
+   },
+   "fldKNysTC0kNclANB": {
+    "name": "Supplier or Seller",
+    "type": "singleLineText"
+   },
+   "fldLTIhhjtzoGAo43": {
+    "name": "Last Bought",
+    "type": "date"
+   },
+   "fldRkVEUjBB2o2oqy": {
+    "name": "Last Check Result",
+    "type": "multilineText"
+   },
+   "fldS18yMx0qWFh9BW": {
+    "name": "Buying Rules",
+    "type": "multilineText"
+   },
+   "fldY9tn6CgbMVskVG": {
+    "name": "Bought As",
+    "type": "singleSelect"
+   },
+   "fldYA9euRixi7KuhY": {
+    "name": "Source Task",
+    "type": "singleLineText"
+   },
+   "fldd7x0qpl3wqVlIw": {
+    "name": "Category",
+    "type": "singleSelect"
+   },
+   "fldfiG0IlM8CeQYel": {
+    "name": "Last Checked",
+    "type": "date"
+   },
+   "fldjj2TjD4LMBIBle": {
+    "name": "Cashback",
+    "type": "singleLineText"
+   },
+   "fldjm7fpsUErU4ZeX": {
+    "name": "Notes",
+    "type": "multilineText"
+   },
+   "fldkWstWMC55sBd7H": {
+    "name": "Preferred Since",
+    "type": "date"
+   },
+   "fldmDYHPDo6IZsfA4": {
+    "name": "Preferred Link",
+    "type": "url"
+   },
+   "fldpVqSILZsOWVZW0": {
+    "name": "Preferred Supplier",
+    "type": "singleLineText"
+   },
+   "fldsOfnh30K3gle16": {
+    "name": "Item",
+    "type": "singleLineText"
+   },
+   "fldzgPLhDHI9erWX9": {
+    "name": "Item Key",
+    "type": "singleLineText"
+   }
+  },
+  "name": "Preferred Products"
+ },
  "tblC8KpoEBrAyQO3f": {
   "fields": {
    "fld0Wx8lw6f5Vi3t9": {
@@ -13921,6 +14002,10 @@
     "name": "Benefit Cap",
     "type": "singleSelect"
    },
+   "fldNrcTc2a6VoiK9J": {
+    "name": "UC Payment Day",
+    "type": "number"
+   },
    "fldRpqg93nUnBZLZy": {
     "name": "Stage",
     "type": "singleSelect"
@@ -17816,6 +17901,10 @@
     "name": "SOP training task",
     "type": "checkbox"
    },
+   "fldbYuq5cIEfqOvP5": {
+    "name": "Card File Last Changed",
+    "type": "lastModifiedTime"
+   },
    "fldbYz8DJRyqeJ5vI": {
     "name": "Tenancies copy",
     "type": "multipleRecordLinks"
@@ -17911,6 +18000,10 @@
    "fldgFjGBw6bTKJFCD": {
     "name": "Task Name",
     "type": "singleLineText"
+   },
+   "fldgVzejJt2mLrdrh": {
+    "name": "Instinct Note",
+    "type": "multilineText"
    },
    "fldgmzcr3jHALsdYD": {
     "name": "Contractor",
