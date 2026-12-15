@@ -99,6 +99,32 @@ describe('the vetoes, which are the whole safety of this lane', () => {
     // Matching the body sent a PROSPECTING task to the head of property.
     expect(roy('Approve the 6 four-line test emails', 'the garden of the property was mentioned')).toBe('');
   });
+
+  // Finding 20261207-agent-dispatch-1615 (15 Dec 2026). Task rec4GVYmkN2njXcBB,
+  // "Extend Property Administration: finish the compliance book and take in repairs",
+  // is an agent build. On 3 Oct 2026 handover matched r"\brepair" on its name and
+  // handed it to Roy. He was chased about 14 times over 65 days and never replied,
+  // because Roy cannot build an agent, so the task could never move, and it held
+  // Group C of rec3OIfxYlNEXv7wO behind it. Money, law and the legal matter were the
+  // whole veto; it had no word for a build.
+  it('an agent build is never Roy’s, whatever repair word its name carries', () => {
+    // The task itself. It carries "repairs" and names the agent by its former name.
+    expect(roy('Extend Property Administration: finish the compliance book and take in repairs')).toBe('');
+    // The same shape with the word "agent" and no agent named.
+    expect(roy('Build an agent to take in repairs from the tenants')).toBe('');
+    expect(roy('Wire the Compliance agent into the boiler service round')).toBe('');
+    // And a task that names an agent by a multi-word name, with no build verb at all.
+    expect(roy('Own cash flow voids (Stage 1) — send text to tenant on day void identified')).toBe('');
+  });
+
+  it('a real repair is untouched by the agent-build veto, however its name reads', () => {
+    // The veto is anchored on a build verb or a multi-word agent name, so the single
+    // word "compliance" in an ordinary repair name must not cost Roy the job.
+    expect(roy('MAINTENANCE: EICR compliance repair at 23 Viola Street')).not.toBe('');
+    expect(roy('Repair the boiler at 1406 Oldham Road')).not.toBe('');
+    // "Build" on its own, with nothing of the estate in the name, is still a building job.
+    expect(roy('Build a new garden fence at 55 Elmdon Road')).not.toBe('');
+  });
 });
 
 describe('the lane is wired so nothing has to remember to use it', () => {

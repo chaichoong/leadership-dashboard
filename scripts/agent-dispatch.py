@@ -978,6 +978,60 @@ ROY_EXCLUDE_RE = re.compile(
 )
 
 
+# BUILDING AN AGENT IS NEVER ROY'S, WHATEVER THE NAME SAYS (finding
+# 20261207-agent-dispatch-1615, 15 Dec 2026). Task rec4GVYmkN2njXcBB, "Extend
+# Property Administration: finish the compliance book and take in repairs", is
+# a build: extend the Compliance agent. On 3 Oct 2026 the handover matched
+# r"\brepair" on its name and handed it to Roy. He was chased about 14 times
+# over 65 days and never replied, because Roy cannot build an agent, so the
+# task could never move — and it held Group C of rec3OIfxYlNEXv7wO behind it.
+# The veto above is money, law and the legal matter; it has no word for a build.
+#
+# The vocabulary is DERIVED from ROLE_AGENTS, never typed out, so a renamed or
+# retired agent cannot leave a stale persona list behind (CLAUDE.md: the
+# register is read live). Each agent contributes its register name without the
+# "AI " prefix and its definition-file id with hyphens read as spaces, which is
+# what catches the former name "Property Administration" in the task above.
+#
+# Two clauses, and the split is the safety of it:
+#   A. a name that OPENS with a build verb and anywhere says "agent" or names
+#      an agent. The verb anchors it, so "EICR compliance repair at 57a" is
+#      untouched by the single-word agent names.
+#   B. a name that carries a MULTI-WORD agent name, which no repair ever does.
+# Matching on the NAME only, exactly as the lane's own rule says: a description
+# mentioning an agent in passing must not pull a real leak away from Roy.
+def _roy_agent_vocab():
+    single, multi = set(), set()
+    for entry in ROLE_AGENTS.values():
+        for raw in (re.sub(r"^AI\s+", "", entry.get("name", "")),
+                    (entry.get("agent") or "").replace("-", " ")):
+            words = [w for w in re.split(r"\s+", raw.strip()) if w]
+            if not words:
+                continue
+            (multi if len(words) > 1 else single).add(r"\s+".join(re.escape(w) for w in words))
+    return sorted(single), sorted(multi)
+
+
+_ROY_AGENT_SINGLE, _ROY_AGENT_MULTI = _roy_agent_vocab()
+ROY_BUILD_VERB_RE = re.compile(
+    r"^\W*(?:extend|build|re-?build|wire|create|automate|set\s+up|stand\s+up|"
+    r"add)\b.*?(?:\bagents?\b|" + "|".join(_ROY_AGENT_SINGLE + _ROY_AGENT_MULTI) + r")",
+    re.I | re.S,
+)
+ROY_AGENT_NAME_RE = re.compile("|".join(r"\b" + p + r"\b" for p in _ROY_AGENT_MULTI), re.I)
+
+
+def roy_agent_build(name):
+    """Why this task is an agent build rather than Roy's, or ""."""
+    text = str(name or "")
+    if ROY_BUILD_VERB_RE.search(text):
+        return "agent build, not a property job (name opens with a build verb)"
+    m = ROY_AGENT_NAME_RE.search(text)
+    if m:
+        return "names the %s agent, so it is that agent's work" % m.group(0)
+    return ""
+
+
 def roy_match(name, description="", notes=""):
     """Why this is Roy's, or "".
 
@@ -992,6 +1046,8 @@ def roy_match(name, description="", notes=""):
     Missing one costs Kevin a decision he is already making. Getting one wrong
     sends his private legal correspondence to a contractor.
     """
+    if roy_agent_build(name):
+        return ""
     return lane_match(ROY_PATTERNS, ROY_EXCLUDE_RE, name, description, notes)
 
 
