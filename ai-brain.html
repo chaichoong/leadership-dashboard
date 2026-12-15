@@ -337,14 +337,29 @@
       document.getElementById('profileText').textContent = 'No profile data yet. It publishes with tonight’s run.';
     }
 
-    // Sensitive — pointer + link only. You can view it; the brain never acts on it or shares it.
+    // Sensitive — pointer + link only. Kept in the private brain, never shared.
+    // 15 Dec 2026: the pointer is often the nightly review, named by its date
+    // ("2026-12-14.md"). Kevin read that bare date as that day's Instinct
+    // summary, so a review is named as a review, and a note by its own name.
+    var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    function sensitiveText(docName){
+      var name = String(docName || '').replace(/\.md$/i, '');
+      var day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(name);
+      var month = day ? MONTHS[Number(day[2]) - 1] : null;
+      var date = day ? Number(day[3]) : 0;
+      var real = day && new Date(Date.UTC(Number(day[1]), Number(day[2]) - 1, date)).getUTCDate() === date;
+      var where = (month && real)
+        ? 'Your brain review for ' + date + ' ' + month
+        : (name ? 'Your note “' + name + '”' : 'A note in your brain');
+      return where + ' flags a sensitive matter. It stays in your private brain and is never shared.';
+    }
     var sensitive = rows.filter(function(f){ return f.Kind === 'sensitive' && f.Status !== 'resolved'; });
     var sEl = document.getElementById('sensitive');
     sEl.innerHTML = sensitive.map(function(f){
       var view = f.DocLink ? '<a class="btn" href="' + esc(f.DocLink) + '" target="_blank" rel="noopener">View</a>' : '';
       return '<div class="esc" data-id="' + esc(f._id) + '">' +
         '<span class="etag">Sensitive · legal</span>' +
-        '<div class="etxt">A note relates to a sensitive matter, filed and held privately in ' + esc(f.DocName || 'your brain') + '. The brain will not act on it or share it. For your eyes only.</div>' +
+        '<div class="etxt">' + esc(sensitiveText(f.DocName)) + '</div>' +
         view + '<button class="btn" data-leave="' + esc(f._id) + '" style="margin-left:6px;">Leave it, no action</button></div>';
     }).join('');
     sEl.querySelectorAll('[data-leave]').forEach(function(btn){
