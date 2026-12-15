@@ -81,12 +81,21 @@ fi
 # only, never over uncommitted work, never while another run is working from the checkout, and a refusal is one
 # MAIN CHECKOUT STALE line saying why (AGENT_CHECKOUT_STATE carries it into the run). Only for the main checkout
 # itself: a worktree, or a test's copy, is never moved.
+# AGENT_CHECKOUT_STATE REPORTS THIS SOURCE, NEVER AN OUTER RUN'S (finding 20261209-merge-approved-1632 and the
+# six merge cards behind it, 15 Dec 2026). A runner exports it, so everything it starts inherits it: a nested
+# plain `source` that moved nothing still read the parent's line and reported it as its own. Every gate run
+# since 9 Dec was red on that one inherited value — tests/main-checkout-at-start.test.js, seven MERGE cards
+# stuck — and the same false report would reach any run started under a runner. It is cleared on every source
+# that does not refresh, so the variable only ever says what THIS source did.
 __AT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "${AGENT_REFRESH_MAIN_CHECKOUT:-}" = "1" ] \
    && [ "$(dirname "$__AT_DIR")" = "${AGENT_MAIN_CHECKOUT:-/Users/kevinbrittain/Projects/leadership-dashboard}" ]; then
   AGENT_CHECKOUT_STATE="$(/usr/bin/python3 "$__AT_DIR/refresh-main-checkout.py" --at-start --repo "$(dirname "$__AT_DIR")" 2>&1 | tail -1)"
   export AGENT_CHECKOUT_STATE
   echo "agent-tools: $AGENT_CHECKOUT_STATE" >&2
+else
+  AGENT_CHECKOUT_STATE=""
+  export AGENT_CHECKOUT_STATE
 fi
 unset __AT_DIR
 

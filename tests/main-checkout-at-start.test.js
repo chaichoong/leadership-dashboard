@@ -119,6 +119,36 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
     expect(behind(dir)).toBe('0');
   });
 
+  // Finding 20261209-merge-approved-1632 and the six MERGE cards behind it (15 Dec 2026). A runner EXPORTS
+  // AGENT_CHECKOUT_STATE, so every process it starts inherits it — including the merge gate, and the vitest
+  // run inside it. A source that moved nothing left that inherited line standing and reported the parent's
+  // refresh as its own. Every gate run from 9 to 15 Dec was red on exactly this, on the case above, and PRs
+  // 1081, 1094, 1101, 1105, 1109, 1110, 1111 and 1112 could not merge. The variable reports THIS source.
+  it('an outer run\'s AGENT_CHECKOUT_STATE is never reported as this source\'s result', () => {
+    const tools = Object.fromEntries(['agent-tools.sh', 'refresh-main-checkout.py', 'tool_path.py', 'agent-settings.json']
+      .map((f) => [`scripts/${f}`, readFileSync(join(SCRIPTS, f), 'utf8')]));
+    const dir = behindCheckout(tools);
+    const parent = 'MAIN CHECKOUT REFRESHED: chore/main-checkout moved forward 3 commit(s)';
+    const src = `source ${JSON.stringify(join(dir, 'scripts/agent-tools.sh'))} >/dev/null 2>&1; echo "$AGENT_CHECKOUT_STATE"`;
+    // The parent's line is in the environment, exactly as a runner leaves it, for every case below.
+    const run = (env) => spawnSync('/bin/bash', ['-c', src], {
+      encoding: 'utf8',
+      env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS, AGENT_CHECKOUT_STATE: parent, AGENT_REFRESH_MAIN_CHECKOUT: '', ...env },
+    });
+    git(dir, 'fetch', '-q', 'origin');
+    // A plain source moved nothing, so it says nothing — it does not repeat the parent's line.
+    expect(run({ AGENT_MAIN_CHECKOUT: dir }).stdout.trim()).toBe('');
+    expect(behind(dir)).toBe('1');
+    // Opted in, but not the main checkout: nothing moved here either, so nothing is reported.
+    expect(run({ AGENT_MAIN_CHECKOUT: '/somewhere/else', AGENT_REFRESH_MAIN_CHECKOUT: '1' }).stdout.trim()).toBe('');
+    expect(behind(dir)).toBe('1');
+    // And the real refresh still reports its own result over the inherited one.
+    const asMain = run({ AGENT_MAIN_CHECKOUT: dir, AGENT_REFRESH_MAIN_CHECKOUT: '1' });
+    expect(asMain.stdout.trim()).toMatch(/^MAIN CHECKOUT REFRESHED: chore\/main-checkout moved forward 1 commit/);
+    expect(asMain.stdout).not.toContain('3 commit(s)');
+    expect(behind(dir)).toBe('0');
+  });
+
   it('every runner that starts claude opts in before it sources agent-tools.sh', () => {
     const src = '. "$(dirname "$0")/agent-tools.sh"';
     const runners = readdirSync(SCRIPTS).filter((f) => f.endsWith('.sh') && readFileSync(join(SCRIPTS, f), 'utf8').includes(src));
