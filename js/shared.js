@@ -1471,7 +1471,10 @@
                             body: JSON.stringify({ recipientEmail: member.email, taskName, taskId, actorName: 'Operations Director', action: 'assigned' })
                         });
                         if (!res.ok) throw new Error('HTTP ' + res.status);
-                        showToast('Slack notification sent to ' + member.name, { type: 'success' });
+                        // Slack paused for everyone since 16 Dec 2026: the robot answers paused, nothing goes.
+                        const sent = await res.json().catch(() => ({}));
+                        if (sent && sent.paused) showToast('Slack is paused: no message sent to ' + member.name, { type: 'warning' });
+                        else showToast('Slack notification sent to ' + member.name, { type: 'success' });
                     } catch (err) {
                         showToast('Slack notification failed: ' + err.message, { type: 'error' });
                     } finally {

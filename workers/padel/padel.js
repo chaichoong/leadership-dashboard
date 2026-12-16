@@ -46,7 +46,8 @@
 //        of a rated score, each of the four marks the other three; 2 matching votes move a player 0.05.
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
-//        the first Kings and challengers game); swap { a, b }; kc-game { group, version, winner: kings|
+//        the first Kings and challengers game); swap { a, b } (b may be anyone on the list: they come in for a,
+//        and stay in when the teams are picked again); kc-game { group, version, winner: kings|
 //        challengers, lost_by, stay_king?, cross? } runs his rules and moves levels a quarter (stay_king and
 //        cross only on a third kings' win in a row with five players); kc-undo { group, version };
 //        kc-tally { group, version, points: { <id>: n } } (Kevin, 28 Nov 2026: no phones on court) types
@@ -101,7 +102,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-10.1';
+export const VERSION = '2026-12-16.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -759,7 +760,13 @@ export const SCORE_REPEAT_MS = 30 * 60 * 1000;   // the same pairs and games aga
 // the formulas for both set ups"). A two-set match is about 120 points (about 19 games of about 6.3
 // points), so an hour of either format moves a level about as much as one match.
 export const POINTS_PER_MATCH = 120;
-export const GAME_FORMATS = { p8: { to: 8, name: '8-point game' }, p3: { to: 3, name: 'First to 3' } };
+// whole: the game is over once all its points are played (its name, for the error). rounds: games are told
+// apart by their round, not a start time (Kevin, 16 Dec 2026: the 15 Dec Americano came as rounds 1 to 7).
+export const GAME_FORMATS = {
+  p8: { to: 8, name: '8-point game', whole: 'An 8-point game' },
+  p3: { to: 3, name: 'First to 3' },
+  a20: { to: 20, name: '20-point Americano game', whole: 'A 20-point Americano game', rounds: true },
+};
 export const isPointsGame = (kind) => Object.hasOwn(GAME_FORMATS, String(kind));
 export const isMatchKind = (kind) => !kind || kind === 'match';
 // A first-to-3 Kings and challengers game tapped on match day: about 4 points (it was a quarter of a
@@ -783,13 +790,13 @@ export function matchResult(sets) {
   if (completed) winner = setsA > setsB ? 'a' : setsB > setsA ? 'b' : gamesA > gamesB ? 'a' : gamesB > gamesA ? 'b' : null;
   return { setsA, setsB, gamesA, gamesB, completed, finished, winner, half: finished ? 1 : 0.5 };
 }
-// A points game (Kevin, 8 Dec 2026): an 8-point game is finished when all 8 points are played, and a
-// 4-4 has no winner; first to 3 is finished when a pair reaches 3. An unfinished game has no winner
-// (Nettla's rule for a match with no finished set), so it moves no level.
+// A points game (Kevin, 8 Dec 2026): an 8-point game (or a 20-point Americano game) is finished when all
+// its points are played, and a 4-4 (10-10) has no winner; first to 3 is finished when a pair reaches 3. An
+// unfinished game has no winner (Nettla's rule for a match with no finished set), so it moves no level.
 export function pointsResult(kind, sets) {
   const [x, y] = (sets && sets[0]) || [0, 0];
-  const to = GAME_FORMATS[kind].to;
-  const finished = kind === 'p8' ? x + y === to : Math.max(x, y) === to && Math.min(x, y) < to;
+  const { to, whole } = GAME_FORMATS[kind];
+  const finished = whole ? x + y === to : Math.max(x, y) === to && Math.min(x, y) < to;
   const winner = finished && x !== y ? (x > y ? 'a' : 'b') : null;
   return { gamesA: x, gamesB: y, finished, winner, half: 1 };
 }
@@ -862,20 +869,20 @@ export function cleanScore(body, people, levels, dates, admin = false) {
   const enteredBy = admin ? (intId(body.entered_by) || 0) : intId(body.entered_by);
   if (!admin && (!enteredBy || ![...a, ...b].includes(enteredBy))) return { error: 'Only someone who played can put the score in' };
   const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
-  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game or first to 3' };
+  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
   const rated = body.rated !== false;
   const unlevelled = () => [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
-  // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started, which tells
-  // two games with the same pairs and points apart.
+  // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started (an Americano
+  // game: its round, sent as R1 to R15), which tells two games with the same pairs and points apart.
   if (isPointsGame(kind)) {
-    const to = GAME_FORMATS[kind].to;
+    const { to, whole, rounds } = GAME_FORMATS[kind];
     const pts = body.points;
     if (!Array.isArray(pts) || pts.length !== 2 || !pts.every((x) => Number.isInteger(x) && x >= 0 && x <= to)) return { error: `Points are whole numbers, 0 to ${to}` };
     if (pts[0] + pts[1] === 0) return { error: 'Put in the points each pair won' };
-    if (kind === 'p8' && pts[0] + pts[1] > to) return { error: 'An 8-point game has 8 points in all' };
+    if (whole && pts[0] + pts[1] > to) return { error: `${whole} has ${to} points in all` };
     if (kind === 'p3' && pts[0] === to && pts[1] === to) return { error: 'Only one pair can reach 3' };
     const at = String(body.at || '');
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: 'When did the game start? A time like 19:30' };
+    if (rounds ? !/^R([1-9]|1[0-5])$/.test(at) : !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: rounds ? 'Which round was it? 1 to 15' : 'When did the game start? A time like 19:30' };
     if (rated && unlevelled().length) return { error: `${unlevelled().join(', ')} ${unlevelled().length === 1 ? 'has' : 'have'} no level yet: pick one first, or tick Friendly`, status: 409 };
     return { key, playedOn, a, b, sets: [pts], rated, enteredBy, kind, at };
   }
@@ -960,11 +967,13 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
 // The scores the page lists: no Kings and challengers taps, newest night first, newest score first.
 const scoreList = (matches) => matches.filter((m) => m.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1));
 // One score as the page shows it, in the last 30 days or an older month (score history, Kevin 10 Dec 2026).
-// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09").
+// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09"); an
+// Americano game carries its round ("...@a20@R3"), shown as "Round 3".
 export function scoreView(m, voted, nowMs) {
   const r = resultOf(m);
   const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
-  const at = isPointsGame(m.kind) ? ((/@(\d\d:\d\d)$/.exec(m.fingerprint || '') || [])[1] || null) : null;
+  const stamp = isPointsGame(m.kind) ? (/@(\d\d:\d\d|R\d{1,2})$/.exec(m.fingerprint || '') || [])[1] : null;
+  const at = stamp ? stamp.replace(/^R/, 'Round ') : null;
   return {
     id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
     changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
@@ -1946,7 +1955,7 @@ async function addScore(repo, body, dates, nowIso, admin) {
   }
   return null;
 }
-const NIGHT_SQL = (on) => `SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(SUM(deleted_at IS NULL), 0) FROM matches WHERE played_on = ${on} AND kind IN ('p8', 'p3')`;
+const NIGHT_SQL = (on) => `SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(SUM(deleted_at IS NULL), 0) FROM matches WHERE played_on = ${on} AND kind IN (${Object.keys(GAME_FORMATS).map((k) => `'${k}'`).join(', ')})`;
 // One single game (Kevin, 8 Dec 2026). Its identity is its kind, pairs, points and start time, so the
 // same game sent again, from either pair at any time, is refused, and 19:41 and 19:56 can both be 6-2.
 // A night's games move nobody more than KC_SESSION_CAP and count once in a player's tally of scores.
@@ -1960,6 +1969,13 @@ async function addGame(repo, clean, rows, levels, today, nowIso) {
     const night = recentMatches.filter((m) => m.playedOn === clean.playedOn && isPointsGame(m.kind));
     if (await repo.getMatchByKey(clean.key)) return null;                 // this very form went in meanwhile
     if (night.some((m) => m.fingerprint === fingerprint)) return fail('That game is already in', 409);
+    // An Americano round: everyone plays once (review, 16 Dec 2026), so a second game for any of the four
+    // in that round is a mistyped round, or the other pair's copy of the same game with a points typo.
+    const players = [...clean.a, ...clean.b];
+    const round = `@${clean.kind}@${clean.at}`;
+    if (GAME_FORMATS[clean.kind].rounds && night.some((m) => String(m.fingerprint || '').endsWith(round) && [...m.a, ...m.b].some((id) => players.includes(id)))) {
+      return fail(`Someone in this game already has a game in round ${clean.at.slice(1)}: check the round`, 409);
+    }
     const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
     const side = (ids) => ids.map((id) => ({ id, level: levels.get(id), recent: recent.get(id) || 0 }));
     const soFar = new Map();
@@ -2058,6 +2074,25 @@ async function bookingPlayers(repo, slot, dates) {
   if (paid.length) return { players: paid, courts: b.courts || 1 };
   return { players: playersFor(slot, b.venue, b.person_id, await repo.listVotes(dates[0]), await repo.listPeople()), courts: b.courts || 1 };
 }
+// The booked players with each swap applied in order, so it survives the teams being picked again.
+// [out, in, 'bench']: the two trade places (both booked). [out, in, 'in']: in plays and out does not,
+// whatever the paid list says since (in added to it, or out taken off it). Whoever came onto a court
+// by a swap goes first, so with more than MATCH_DAY_MAX booked they are never the one sitting out.
+export function applySubs(players, subs) {
+  let list = [...players];
+  const kept = new Set();
+  for (const [out, inn, kind] of subs) {
+    if (kind === 'bench') {
+      if (!list.includes(out) || !list.includes(inn)) continue;
+      list = list.map((id) => (id === out ? inn : id === inn ? out : id));
+    } else if (list.includes(inn)) list = list.filter((id) => id !== out);
+    else if (list.includes(out)) list = list.map((id) => (id === out ? inn : id));
+    else list.push(inn);
+    kept.delete(out);
+    kept.add(inn);
+  }
+  return [...list.filter((id) => kept.has(id)), ...list.filter((id) => !kept.has(id))];
+}
 async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.random) {
   const slot = String(body.slot || '');
   const m = SLOT_RE.exec(slot);
@@ -2065,9 +2100,14 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   const booking = await bookingPlayers(repo, slot, dates);
   if (!booking) return fail('That hour is not booked', 404);
   const who = intId(body.person_id);
-  if (!admin && (!who || !booking.players.includes(who))) return fail('Only someone playing can run match day', 400);
   const today = dates[0];
   const [rows, recentMatches, sessions] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.listSessions([slot])]);
+  // Someone who came in for a player who could not make it (Kevin, 13 Dec 2026) stays in when the teams are picked again.
+  // One list, on court 1, in the order the swaps were made.
+  const first = sessions.find((x) => x.no === 1);
+  const subs = (first && first.state.subs) || [];
+  const players = applySubs(booking.players, subs);
+  if (!admin && (!who || !(players.includes(who) || booking.players.includes(who)))) return fail('Only someone playing can run match day', 400);
   const levels = levelMap(rows, today);
   const levelOf = (id) => levels.get(id) ?? null;
   const started = sessions.some((x) => x.kind === 'kc' && ((x.state.games || 0) > 0 || x.state.tallied));
@@ -2075,15 +2115,15 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   if (action === 'start') {
     if (started) return fail('Kings and challengers has started: the teams stay as they are', 409);
     const mode = body.mode === 'shuffle' ? 'shuffle' : 'fair';
-    const plan = formatPlan(booking.players.length, booking.courts);
+    const plan = formatPlan(players.length, booking.courts);
     if (!plan.groups.length) return fail(plan.note, 400);
     const partners = partnerCounts(recentMatches, addDays(today, -PARTNER_DAYS));
-    const take = booking.players.slice(0, MATCH_DAY_MAX);
-    const sitOut = booking.players.slice(MATCH_DAY_MAX);
+    const take = players.slice(0, MATCH_DAY_MAX);
+    const sitOut = players.slice(MATCH_DAY_MAX);
     const split = splitGroups(take, plan.groups.map((g) => g.size), levelOf, mode, rng);
     const groups = plan.groups.map((g, i) => ({
       no: i + 1, kind: g.kind,
-      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [] },
+      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [], ...(i === 0 && subs.length ? { subs } : {}) },
     }));
     // Replaced only while no Kings and challengers game is in, checked inside the same transaction.
     try { await repo.replaceSessions(slot, groups, nowIso); } catch (e) {
@@ -2099,11 +2139,20 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     const a = intId(body.a), b = intId(body.b);
     const where = (id) => sessions.find((x) => (x.state.players || []).includes(id));
     const sa = where(a), sb = where(b);
-    if (!a || !b || a === b || !sa || !sb) return fail('Pick two players on match day to swap', 400);
+    if (!a || !b || a === b || !sa) return fail('Pick two players on match day to swap', 400);
+    // b not on a court: someone sitting out, or anyone on the list coming in for a player who cannot make it.
+    const benched = sessions.find((x) => (x.state.sitOut || []).includes(b));
+    if (!sb && !benched && !(await repo.getPerson(b))) return fail('That player is not on the list', 404);
     const swap = (list) => (list || []).map((id) => (id === a ? b : id === b ? a : id));
-    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }) });
-    const both = sa === sb ? [sa] : [sa, sb];
-    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: next(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
+    // A swap with someone not on a court is kept on court 1, which is always written too, so two phones
+    // bringing people in at once clash there and one is told.
+    const noted = !sb ? [a, b, benched ? 'bench' : 'in'] : null;
+    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }),
+      ...(x === benched ? { sitOut: swap(x.state.sitOut) } : {}), ...(noted && x === first ? { subs: [...(x.state.subs || []), noted] } : {}) });
+    const both = [...new Set([sa, sb || benched, noted ? first : null].filter(Boolean))];
+    // Court 1 is written as it was read when only its swap list changes.
+    const stateOf = (x) => (x === sa || x === sb || x === benched ? next(x) : { ...x.state, subs: [...(x.state.subs || []), noted] });
+    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: stateOf(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
     return null;
   }
   if (!session || session.kind !== 'kc') return fail('Pick a Kings and challengers court', 400);

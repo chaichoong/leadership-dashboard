@@ -75,9 +75,11 @@ STUCK and NEEDS YOU are live reads of the board, so they are current regardless.
 
 ## What Kevin's Slack receives (the contract, retightened 1 Sep 2026)
 
+**PAUSED FOR EVERYONE since 16 Dec 2026 (Kevin, brain Decisions/2026-12-16 Slack paused for everyone).** No robot sends anyone a Slack message: the four Slack Workers read `SLACK_PAUSED` (`scripts/slack-automation/slack-pause.js`). The 09:00 CEO brief is still written and stored, and Home shows it. The list below is the contract that applies only if Kevin turns Slack back on.
+
 Kevin set the first version of this on 21 Aug 2026 after nine automated message types buried his phone. On 1 Sep 2026 he tightened it again: the Daily Ops DM, all per-task approval cards to him, the contractor bot, his CEO DM chat, the whole Universal Credit process and every system alert are GONE. If you are about to send a Slack message that is not on this list, do not send it. Put it in your report file or file a finding.
 
-**On a normal day, at most three messages, all morning:**
+**If Slack is turned back on, on a normal day at most three messages, all morning (paused since 16 Dec 2026):**
 
 1. The 08:00 approvals digest (`approvals.js` in the contractor-bot worker). ONE DM: how many items wait for his decision, the top names, a link to the dashboard queue, and one content publishing line (what went out yesterday, what is booked today). Sent every morning since 15 Sep 2026: with nothing waiting it carries the content line alone, because a day with nothing published is news.
 2. The 09:00 CEO brief (`money-daily-worker.js`). Owns "what to do today". Since 23 Sep 2026 it OPENS with three code-picked sections, never the model's choice: every Hard Deadline task due within seven days or overdue (whoever holds it), every due task Kevin holds, and this report's NEEDS YOU block.

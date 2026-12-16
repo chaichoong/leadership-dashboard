@@ -101,7 +101,9 @@ JOBS=(
   # flat, so the other runs are pure keepalive. Recorded here because it was
   # first installed by hand, and a job that exists only as a plist silently
   # fails to come back the day these are rebuilt.
-  "utilita-balance|*:05,*:35|/bin/bash $REPO/scripts/utilita-balance-run.sh"
+  # utilita-balance RETIRED 16 Dec 2026 by Kevin: Slack paused for everyone, and
+  # Instinct reads the two Duckworth meters and texts Roy since 7 Dec. Its
+  # entry stays in job-schedule.json with enabled false; --prune parks the plist.
   # Kevin's weekly payment list. Friday 21:00 LOCAL, moved from 16:00 on
   # 18 Sep 2026 because things often come in late on a Friday. It prepares
   # only: it never pays, sends or agrees anything.
