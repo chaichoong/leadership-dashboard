@@ -569,26 +569,20 @@ print('SIGNEDIN=' + str(r['signedIn']))
         }
     });
 
-    it('install-slot-jobs.sh recreates this job, every 30 minutes, matching the live plist (driven)', () => {
-        // It was first installed by hand, so the install script did not know
-        // about it: a rebuild of the LaunchAgents would silently leave it out
-        // and nothing would say so. This RUNS the script's dry-run and reads
-        // the plist it would write.
+    it('install-slot-jobs.sh no longer recreates this job: retired 16 Dec 2026 (driven)', () => {
+        // Kevin switched it off on 16 Dec 2026 (Slack paused for everyone; Instinct reads the
+        // two meters and texts Roy since 7 Dec). A rebuild of the LaunchAgents must not bring
+        // it back, and --prune must park its plist. This RUNS the script's dry-run.
         const out = execFileSync('bash', [resolve(root, 'scripts/install-slot-jobs.sh'), '--dry-run'],
             { encoding: 'utf8' });
-        const block = out.slice(out.indexOf('com.kevinbrittain.utilita-balance</string>'));
-        const mine = block.slice(0, block.indexOf('</plist>'));
-        // Minute with NO Hour is how launchd expresses "every hour at :05".
-        // Both :05 and :35 (6 Nov 2026): see the read-gap test below for why.
-        expect(mine).toMatch(/<dict><key>Minute<\/key><integer>5<\/integer><\/dict>/);
-        expect(mine).toMatch(/<dict><key>Minute<\/key><integer>35<\/integer><\/dict>/);
-        expect(mine.match(/<key>StartCalendarInterval<\/key>[\s\S]*?<\/array>/)[0])
-            .not.toMatch(/<key>Hour<\/key>/);
-        expect(mine).toMatch(/utilita-balance-run\.sh/);
-        // An hour-based job must still get BOTH keys, or this change broke them.
+        expect(out).not.toMatch(/com\.kevinbrittain\.utilita-balance<\/string>/);
+        // Control: the dry-run still writes the other jobs, so an empty run cannot pass.
         const other = out.slice(out.indexOf('com.kevinbrittain.drift-scan</string>'));
         expect(other.match(/<key>StartCalendarInterval<\/key>[\s\S]*?<\/array>/)[0])
             .toMatch(/<key>Hour<\/key><integer>6<\/integer><key>Minute<\/key>/);
+        const sched = JSON.parse(readFileSync(resolve(root, 'scripts/job-schedule.json'), 'utf8'));
+        expect(sched['utilita-balance'].enabled).toBe(false);
+        expect(sched['utilita-balance'].retiredNote).toMatch(/16 Dec 2026/);
     });
 
     it('the job is lock-exempt, or a long render lets the session lapse', () => {
@@ -645,24 +639,15 @@ print('SIGNEDIN=' + str(r['signedIn']))
         expect(src).toMatch(/"read",\s*$|"read",/m);
     });
 
-    it('Utilita is kept out of session-keepalive by having no loginUrl', () => {
-        // The old test never mentioned Utilita at all. The real mechanism is
-        // that my.utilita.co.uk has NO loginUrl, which keepalive_sites requires
-        // (scripts/session-keepalive.py:79) — and session-keepalive never passes
-        // --profile, so it would test the empty `default` profile and mint a
-        // false SIGN-IN NEEDED task every morning.
+    it('Utilita is off the robot since 16 Dec 2026, so no keep-alive or sign-in line ever asks for it', () => {
+        // Kevin switched the job off (Instinct reads the meters). A retired host is never on the
+        // site list, so session-keepalive and the estate page's sign-in row cannot mint a
+        // SIGN-IN NEEDED for the two flats, on any profile.
         const { loadSites } = require_(resolve(root, 'scripts/agent-browser.js'));
-        const entry = loadSites()['my.utilita.co.uk'];
-        expect(entry, 'my.utilita.co.uk must be on the allowlist for `read`').toBeTruthy();
-        expect(entry.login).toBe(true);
-        expect(entry.loginUrl, 'a loginUrl here enrols Utilita in the daily keepalive on the WRONG profile').toBeFalsy();
-        const keepalive = readFileSync(resolve(root, 'scripts/session-keepalive.py'), 'utf8');
-        expect(keepalive).toMatch(/v\.get\("loginUrl"\)|entry\.get\("loginUrl"\)|get\("loginUrl"\)/);
-        // Since 18 Nov 2026 the keep-alive passes --profile, but only for a separate profile a scheduled
-        // job lists under `signins` (the podcast upload's `spotify` profile), checked from that profile's
-        // own sign-in page. Its main-profile loop never passes one, and no job lists a Utilita flat, so
-        // Utilita is still never checked on the wrong profile.
-        expect(keepalive).toMatch(/\n            res = read_site\(host, entry, control=True\)\n/);
+        const retired = JSON.parse(readFileSync(resolve(root, 'scripts/retired-sites.json'), 'utf8')).retired;
+        expect(retired.map(r => r.host)).toContain('my.utilita.co.uk');
+        expect(loadSites()['my.utilita.co.uk']).toBeUndefined();
+        expect(Object.keys(loadSites()).length).toBeGreaterThan(5);          // control: the list itself loaded
         const schedule = JSON.parse(readFileSync(resolve(root, 'scripts/job-schedule.json'), 'utf8'));
         expect(JSON.stringify(Object.values(schedule).map(v => (v && v.signins) || null))).not.toMatch(/utilita/i);
     });

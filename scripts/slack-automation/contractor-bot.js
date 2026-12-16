@@ -73,6 +73,7 @@
 //           POST /approvals/purge?key=…&match=… (deletes the bot's own posts)
 //           guarded by APPROVALS_ADMIN_KEY
 import { runApprovalSweep, approvalsDiag, purgeApprovalPosts, rewriteApprovalPost } from './approvals.js';
+import { slackPaused, pausedNote } from './slack-pause.js';
 
 // ─── CONFIGURATION ────────────────────────────────────────────────────
 
@@ -345,6 +346,13 @@ export default {
             // route it. Keeps a clear breadcrumb of "Slack sent X, we
             // did Y" in the worker logs without dumping full payloads.
             const why = shouldHandle(evt);
+            // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js): a
+            // reply in Slack would fan out DMs to every collaborator, so the
+            // event is acknowledged and logged, never routed.
+            if (why && slackPaused(env)) {
+                console.log('[slack-paused]', pausedNote('the reply fan-out for a Slack event'), 'channel_type=', evt.channel_type);
+                return new Response('ok', { status: 200 });
+            }
             console.log('[event_callback]',
                 'type=', evt.type,
                 'channel_type=', evt.channel_type,

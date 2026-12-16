@@ -26,6 +26,8 @@
 //   TRIGGER_KEY       (optional) shared key that guards the manual test endpoint
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { slackPaused, pausedNote } from './slack-pause.js';
+
 const BASE_ID = 'appnqjDpqDniH3IRl';
 const DEFAULT_RECIPIENT = 'kevin@runpreneur.org.uk';
 const WAGES_TARGET_GBP = 650;
@@ -1151,8 +1153,12 @@ async function sendDailyDM(env) {
     if (!token) throw new Error('SLACK_BOT_TOKEN not configured');
     if (!pat) throw new Error('AIRTABLE_PAT not configured');
     const recipient = env.RECIPIENT_EMAIL || DEFAULT_RECIPIENT;
+    // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js): the brief
+    // is still written and stored, because Home shows it and the 10:00 and
+    // 11:00 firings read the stored row to know today is done. Only the DM stops.
+    const paused = slackPaused(env);
 
-    const userId = await slackLookup(token, recipient);
+    const userId = paused ? null : await slackLookup(token, recipient);
     const m = await loadAndCompute(pat);
 
     // Read before the CEO layer so the fallback carries it too. Never throws: a failed read is
@@ -1175,7 +1181,8 @@ async function sendDailyDM(env) {
         brief.deadlines = tasks.deadlines.items;
         brief.needs_you = needsYouText(needsRow, today);
         const fallbackText = `${deadlinePreview(tasks.deadlines, today)}ONE thing: ${brief.one_thing} | Safe to act: ${fmt(m.safeToActToday)} (${LIGHT_LABEL[m.light]})`;
-        await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)));
+        if (paused) console.log('[ceo-brief]', pausedNote('the 09:00 CEO brief DM'), '- stored only');
+        else await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)));
         try { await storeBrief(pat, brief, m, tasks, huddle); }
         catch (e) {
             // No Slack alert: the brief itself arrived, so a save failure is an
@@ -1188,16 +1195,21 @@ async function sendDailyDM(env) {
     } catch (ceoErr) {
         // The deadlines are code, not model: they go out even when the CEO layer fails.
         const fallback = `${tasks ? deadlinePreview(tasks.deadlines, today) : ''}Safe to act today: ${fmt(m.safeToActToday)} (${LIGHT_LABEL[m.light]})`;
-        try {
-            await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow)]);
-        } catch (postErr) {
-            // A section Slack refuses must never cost the proven money-only DM.
-            console.error('[ceo-brief] fallback with the deadline sections refused, sending money only:', postErr && postErr.message || postErr);
-            await slackPost(token, userId, fallback, buildBlocks(m));
+        if (paused) {
+            console.log('[ceo-brief]', pausedNote('the fallback money DM'));
+        } else {
+            try {
+                await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow)]);
+            } catch (postErr) {
+                // A section Slack refuses must never cost the proven money-only DM.
+                console.error('[ceo-brief] fallback with the deadline sections refused, sending money only:', postErr && postErr.message || postErr);
+                await slackPost(token, userId, fallback, buildBlocks(m));
+            }
         }
         // The money DM reached him, which is the story he needs; the WHY the
         // CEO layer failed lives in Workers Logs, not his phone (1 Sep 2026).
-        console.error('[ceo-brief] CEO layer failed, money DM sent as fallback:', ceoErr && ceoErr.message || ceoErr);
+        if (paused) console.error('[ceo-brief] CEO layer failed, nothing sent (Slack paused):', ceoErr && ceoErr.message || ceoErr);
+        else console.error('[ceo-brief] CEO layer failed, money DM sent as fallback:', ceoErr && ceoErr.message || ceoErr);
         await storeFallbackMarker(pat, m, tasks, huddle, ceoErr.message, null);
         return m;
     }
@@ -1266,6 +1278,10 @@ async function storeFallbackMarker(pat, m, tasks, huddle, reason, sentBrief) {
 // compute today's figure", so a billing outage or a save error read as a data
 // problem and sent Kevin to the wrong place.
 async function alertFailure(env, err, title) {
+    if (slackPaused(env)) {
+        console.error('[ceo-brief]', pausedNote('a failure alert'), '-', String(err && err.message || err).slice(0, 300));
+        return;
+    }
     try {
         const token = env.SLACK_BOT_TOKEN;
         if (!token) return;
