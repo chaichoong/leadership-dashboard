@@ -41,12 +41,14 @@ function recorder() {
     const calls = [];
     const fetchStub = vi.fn(async (input, init = {}) => {
         const url = String(input instanceof Request ? input.url : input);
-        calls.push({ url, method: init.method || 'GET' });
+        calls.push({ url, method: init.method || 'GET', body: typeof init.body === 'string' ? init.body : '' });
         let body = { ok: true };
         const write = init.method && init.method !== 'GET';
         if (url.includes('users.lookupByEmail')) body = { ok: true, user: { id: 'U0TEST' } };
         else if (url.includes('slack.com/api/chat.postMessage')) body = { ok: true, channel: 'D0TEST', ts: '1.0' };
         else if (url.includes('slack.com/api/conversations.open')) body = { ok: true, channel: { id: 'D0TEST' } };
+        else if (url.includes('slack.com/api/conversations.replies')) body = { ok: true, messages: [{ ts: '1.0', text: 'A task for you. Task ID: `recTESTTASK000001`' }] };
+        else if (url.includes('slack.com/api/users.info')) body = { ok: true, user: { real_name: 'Sam Example', profile: { email: 'sam@example.com' } } };
         else if (url.includes('slack.com/api/')) body = { ok: true, messages: [], channels: [] };
         else if (url.includes(ACCOUNTS_TABLE) && !write) body = { records: ACCOUNT_ROWS };
         else if (url.includes('api.airtable.com')) body = write ? { id: 'recWritten', records: [{ id: 'recWritten' }] } : { records: [] };
@@ -98,11 +100,13 @@ describe('08:00 approvals digest and approval cards (contractor-bot)', () => {
 });
 
 describe('a reply typed in Slack (contractor-bot events)', () => {
-    // A thread reply to a task DM fans out new DMs to every collaborator. Paused,
-    // the event is acknowledged and never routed.
+    // A thread reply to an old task DM is still saved as a comment on the task while
+    // paused (nobody's words are lost), but nothing is posted back to Slack: no
+    // fan-out DMs to collaborators, no tick reaction. Any other Slack event is
+    // acknowledged and never routed, because every other route answers in Slack.
     const SECRET = 'signing-test';
-    const signed = () => {
-        const raw = JSON.stringify({ type: 'event_callback', event: { type: 'message', channel_type: 'im', channel: 'D0TEST', user: 'U0TEST', ts: '2.0', thread_ts: '1.0', text: 'done' } });
+    const signed = (event) => {
+        const raw = JSON.stringify({ type: 'event_callback', event });
         const ts = String(Math.floor(Date.now() / 1000));
         const sig = 'v0=' + createHmac('sha256', SECRET).update(`v0:${ts}:${raw}`).digest('hex');
         return new Request('https://contractor-bot.test/', {
@@ -110,27 +114,51 @@ describe('a reply typed in Slack (contractor-bot events)', () => {
             headers: { 'Content-Type': 'application/json', 'X-Slack-Request-Timestamp': ts, 'X-Slack-Signature': sig },
         });
     };
-    const run = async (extraEnv) => {
+    const REPLY = { type: 'message', channel_type: 'im', channel: 'D0TEST', user: 'U0TEST', ts: '2.0', thread_ts: '1.0', text: 'done' };
+    const run = async (event, extraEnv) => {
         const r = recorder();
         vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
         const routed = [];
-        const res = await contractorBot.fetch(signed(), { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_SIGNING_SECRET: SECRET, ...extraEnv },
+        const res = await contractorBot.fetch(signed(event), { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_SIGNING_SECRET: SECRET, AIRTABLE_PAT: 'pat-test', ...extraEnv },
             { waitUntil: (p) => routed.push(p.catch(() => {})) });
         await Promise.all(routed);
         vi.restoreAllMocks();
         return { res, routed, r };
     };
+    const commentPosts = (r) => r.calls.filter(c => /recTESTTASK000001\/comments/.test(c.url) && c.method === 'POST');
+    const reactions = (r) => r.calls.filter(c => c.url.includes('reactions.add'));
 
-    it('paused: acknowledged, never routed, nothing posted', async () => {
-        const { res, routed, r } = await run({ SLACK_PAUSED: PAUSED });
+    it('paused: a thread reply is saved as a task comment and nothing is posted to Slack', async () => {
+        const { res, r } = await run(REPLY, { SLACK_PAUSED: PAUSED });
         expect(res.status).toBe(200);
-        expect(routed).toHaveLength(0);
+        expect(commentPosts(r)).toHaveLength(1);
         expect(r.slackWrites()).toHaveLength(0);
+        expect(reactions(r)).toHaveLength(0);
     });
 
-    it('control, not paused: the reply is routed', async () => {
-        const { routed } = await run({});
-        expect(routed).toHaveLength(1);
+    it('control, not paused: the same reply is saved and ticked in Slack', async () => {
+        const { r } = await run(REPLY, {});
+        expect(commentPosts(r)).toHaveLength(1);
+        expect(reactions(r)).toHaveLength(1);
+    });
+
+    it('paused: any other Slack event is acknowledged and never routed', async () => {
+        const { res, routed, r } = await run({ ...REPLY, thread_ts: undefined, channel_type: 'channel', channel: 'C0TEST' }, { SLACK_PAUSED: PAUSED });
+        expect(res.status).toBe(200);
+        expect(routed).toHaveLength(0);
+        expect(r.calls).toHaveLength(0);
+    });
+
+    it('paused: the hand-run approval rewrite and purge routes refuse', async () => {
+        for (const path of ['/approvals/rewrite?task=recTESTTASK000001', '/approvals/purge?match=x']) {
+            const r = recorder();
+            const env = { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_SIGNING_SECRET: SECRET, AIRTABLE_PAT: 'pat-test', SLACK_PAUSED: PAUSED };
+            const req = new Request(`https://contractor-bot.test${path}&key=admin-test`, { method: 'POST' });
+            const res = await contractorBot.fetch(req, { ...env, APPROVALS_ADMIN_KEY: 'admin-test' }, { waitUntil: () => {} });
+            expect((await res.json()).paused, path).toBe(true);
+            expect(r.slackWrites(), path).toHaveLength(0);
+        }
     });
 });
 
@@ -148,6 +176,16 @@ describe('task DMs from the dashboard (slack-notify)', () => {
         expect(res.status).toBe(200);
         expect(await res.json()).toMatchObject({ ok: true, paused: true });
         expect(r.slackWrites()).toHaveLength(0);
+    });
+
+    it('paused: a missing token never turns a paused send into an error to retry', async () => {
+        const r = recorder();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const res = await notifyWorker.fetch(ask('comment'), { ALLOWED_ORIGIN: '*', SLACK_PAUSED: PAUSED });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ ok: true, paused: true });
+        expect(r.calls).toHaveLength(0);
+        vi.restoreAllMocks();
     });
 
     it('paused: a lookup still answers, because it sends nothing', async () => {
@@ -219,12 +257,27 @@ describe('09:00 CEO brief (money-confidence-daily)', () => {
     const send = () => new Request('https://money.test/?mode=send&key=k');
     const BRIEFS = 'tblIxbzDSOCI5hqJn';
 
-    it('paused: stores the brief row and posts nothing', async () => {
+    it('paused: stores the brief row, says nothing was sent, and posts nothing', async () => {
         const r = recorder();
         vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(console, 'log').mockImplementation(() => {});
-        await moneyWorker.fetch(send(), { ...env, SLACK_PAUSED: PAUSED });
+        const res = await moneyWorker.fetch(send(), { ...env, SLACK_PAUSED: PAUSED });
         expect(r.calls.filter(c => c.url.includes('slack.com'))).toHaveLength(0);
+        const stored = r.calls.filter(c => c.url.includes(BRIEFS) && c.method !== 'GET');
+        expect(stored.length).toBeGreaterThan(0);
+        // Home shows this row: it must not claim a message went out.
+        expect(stored.map(c => c.body).join(' ')).toMatch(/Slack is paused, so nothing was sent/);
+        expect(stored.map(c => c.body).join(' ')).not.toMatch(/was sent instead/);
+        expect(await res.json()).toMatchObject({ ok: true, sent: false, paused: true });
+        vi.restoreAllMocks();
+    });
+
+    it('paused: the brief is still stored with no Slack token at all', async () => {
+        const r = recorder();
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const res = await moneyWorker.fetch(send(), { AIRTABLE_PAT: 'pat-test', TRIGGER_KEY: 'k', SLACK_PAUSED: PAUSED });
+        expect(res.status).toBe(200);
         expect(r.calls.some(c => c.url.includes(BRIEFS) && c.method !== 'GET')).toBe(true);
         vi.restoreAllMocks();
     });
@@ -234,6 +287,7 @@ describe('09:00 CEO brief (money-confidence-daily)', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         await moneyWorker.fetch(send(), env);
         expect(r.slackWrites().length).toBeGreaterThan(0);
+        expect(r.calls.filter(c => c.url.includes(BRIEFS) && c.method !== 'GET').map(c => c.body).join(' ')).toMatch(/was sent instead/);
         vi.restoreAllMocks();
     });
 

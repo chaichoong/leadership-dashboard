@@ -81,6 +81,16 @@ async function handleNotify(request, env) {
         return json({ error: 'Task name placeholder rejected (was "' + cleanName + '").' }, 400, corsHeaders);
     }
 
+    // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js). A 200, never an
+    // error: the dashboard's 48-hour catch-up and the prospect reply watch must not
+    // retry a message that is meant not to go. Answered before the token and the
+    // lookup, so a revoked token or an unknown person can never turn a paused send
+    // into an error the dashboard catch-up retries. lookup-only still reads Slack.
+    if (action !== 'lookup-only' && slackPaused(env)) {
+        console.log('[slack-paused]', pausedNote('a task DM (' + action + ')'));
+        return json({ ok: true, paused: true }, 200, corsHeaders);
+    }
+
     const token = env.SLACK_BOT_TOKEN;
     if (!token) return json({ error: 'SLACK_BOT_TOKEN not configured' }, 500, corsHeaders);
 
@@ -97,14 +107,6 @@ async function handleNotify(request, env) {
 
     if (action === 'lookup-only') {
         return json({ ok: true, lookupOnly: true, userId, recipientEmail }, 200, corsHeaders);
-    }
-
-    // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js). A 200,
-    // never an error: the dashboard's 48-hour notification catch-up and the
-    // prospect reply watch must not retry a message that is meant not to go.
-    if (slackPaused(env)) {
-        console.log('[slack-paused]', pausedNote('a task ' + (action || 'assigned') + ' DM'));
-        return json({ ok: true, paused: true }, 200, corsHeaders);
     }
 
     let verb;
