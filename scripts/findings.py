@@ -45,7 +45,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 HOME = os.path.expanduser("~")
 FINDINGS = os.environ.get(
@@ -967,6 +967,37 @@ def refused_unread(rows):
     return len({refusal_key(r) for r in rows if not r.get("read")}), ""
 
 
+def overflow_growth(rows, now=None):
+    """Is the waiting room GROWING? (refused now, refused as it stood 7 days ago, the routine
+    most of the unsorted lines came from).
+
+    A count on its own cannot say whether the refusals are being worked: 427 standing still and
+    427 climbing by 40 a week are the same number (finding 20261110-queue-fixer-1264). A row
+    counts as unsorted 7 days ago when its own time is on or before the cut AND it had not been
+    read by the cut, judged on the read op's own timestamp. A log that could not be read gives
+    (None, None, None): never a zero, the same way refused_unread refuses to invent a count."""
+    n, err = refused_unread(rows)
+    if err:
+        return None, None, None
+    cut = (now or datetime.utcnow()) - timedelta(days=7)
+    cut_iso = cut.strftime("%Y-%m-%dT%H:%M:%SZ")
+    def sorted_by_cut(r):
+        rd = r.get("read")
+        return bool(rd) and str(rd.get("ts") or "") <= cut_iso
+    then = len({refusal_key(r) for r in rows
+                if str(r.get("ts") or "") <= cut_iso and not sorted_by_cut(r)})
+    unread = [r for r in rows if not r.get("read")]
+    top = None
+    if unread:
+        counts = {}
+        for r in unread:
+            key = r.get("routine") or "?"
+            counts[key] = counts.get(key, 0) + 1
+        name, lines = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+        top = {"routine": name, "lines": lines, "share": round(lines / len(unread), 3)}
+    return n, then, top
+
+
 def overflow_reads(ops=None):
     """ref -> the newest `overflow-read` op: who sorted that refused line, and how."""
     out = {}
@@ -1785,9 +1816,18 @@ def cmd_overflow(a):
         rows = overflow_state()
         n, err = refused_unread(rows)
         unread = [r for r in rows if not r.get("read")]
+        # growth7d answers the question a count cannot: is this pile being worked, or only
+        # growing? (finding 20261110-queue-fixer-1264). An unreadable log leaves every figure
+        # None and the error standing, never a zero.
+        _now, refused7dAgo, topRoutine = n, None, None
+        if not err:
+            _n2, refused7dAgo, topRoutine = overflow_growth(rows)
         out = {"refused": n, "error": err, "lines": len(unread),
                "sorted": len(rows) - len(unread),
                "oldest": (min((r.get("ts") or "?") for r in unread)[:10] if unread and not err else ""),
+               "refused7dAgo": refused7dAgo,
+               "growth7d": None if (err or refused7dAgo is None) else n - refused7dAgo,
+               "topRoutine": topRoutine,
                "log": OVERFLOW}
         if a.json:
             print(json.dumps(out))

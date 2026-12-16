@@ -650,6 +650,28 @@ function needsYouText(row, today) {
     return `*FROM THE 07:00 CHECK*\n${lines.join('\n')}`;
 }
 
+// ── The waiting room, only when it is growing (finding 20261110-queue-fixer-1264) ───────────
+// The refused-fix count reached the morning report and nothing ever told Kevin whether that pile
+// was being worked. A count cannot say: 427 standing still and 427 climbing by 40 a week read the
+// same. scripts/estate-status.py writes the growth into the findings-waiting-room row and turns it
+// red past Kevin's 25-a-week (17 Nov 2026). The brief carries ONE line, and only on red: a green
+// row says nothing at all, because a backlog the fixer is keeping up with is the fixer's own job.
+const WAITING_ROOM_KEY = 'findings-waiting-room';
+const ROBOT_NAMES = { 'agent-dispatch': 'the robot dispatcher', 'queue-fixer': 'the daily fixer', 'daily-ops': 'the 07:00 check', 'ceo-huddle': 'the daily huddle', 'task-manager': 'the task board manager' };
+function waitingRoomText(row, today) {
+    if (row === undefined) return '';                    // the read failed: the other rows already say so
+    let p;
+    try { p = JSON.parse((row && row.fields && row.fields.Payload) || 'null'); } catch (e) { p = null; }
+    if (!p) return '';
+    if (p.notChecked) return '*WAITING ROOM:* NOT CHECKED — the refused-fix log could not be read this morning.';
+    if (typeof p.growth7d !== 'number' || typeof p.threshold !== 'number') return '';
+    if (p.growth7d <= p.threshold) return '';            // green says nothing
+    const top = p.topRoutine && p.topRoutine.routine
+        ? ` Most are ${slackEsc(ROBOT_NAMES[p.topRoutine.routine] || p.topRoutine.routine)}'s (${Math.round(100 * (p.topRoutine.share || 0))}%).`
+        : '';
+    return `*WAITING ROOM:* ${p.refused} refused fixes, up ${p.growth7d} this week.${top}`;
+}
+
 // ── The tenant chain in one line (Kevin, 25 Sep 2026: "One line daily") ─────────────────────
 // scripts/tenant-leads.py writes the tenant-chain row at 08:10 with the line already worded
 // (briefLine): whether it works, the results, and what stops anyone moving in. The brief adds the
@@ -726,13 +748,15 @@ function hardenBlocks(blocks) {
     }
     return out;
 }
-function mustSeeBlocks(tasks, needsRow, today, tenantRow) {
+function mustSeeBlocks(tasks, needsRow, today, tenantRow, waitingRow) {
     const section = text => ({ type: 'section', text: { type: 'mrkdwn', text: capSection(text) } });
     const blocks = [section(deadlinesText(tasks ? tasks.deadlines : null, today))];
     const onlyYou = tasks ? onlyYouText(tasks.onlyYou, today) : '';
     if (onlyYou) blocks.push(section(onlyYou));
     blocks.push(section(needsYouText(needsRow, today)));
     blocks.push(section(tenantChainText(tenantRow, today)));
+    const waiting = waitingRoomText(waitingRow, today);
+    if (waiting) blocks.push(section(waiting));
     return blocks;
 }
 
@@ -1157,7 +1181,8 @@ async function sendDailyDM(env) {
 
     // Read before the CEO layer so the fallback carries it too. Never throws: a failed read is
     // `undefined`, which needsYouText says in words.
-    const [needsRow, tenantRow] = await Promise.all([readNeedsYouRow(pat), readEstateRow(pat, TENANT_CHAIN_KEY)]);
+    const [needsRow, tenantRow, waitingRow] = await Promise.all([readNeedsYouRow(pat), readEstateRow(pat, TENANT_CHAIN_KEY),
+        readEstateRow(pat, WAITING_ROOM_KEY)]);
     const today = todayLondonISO();
 
     // CEO layer — any failure here falls back to the proven money-only DM.
@@ -1175,7 +1200,7 @@ async function sendDailyDM(env) {
         brief.deadlines = tasks.deadlines.items;
         brief.needs_you = needsYouText(needsRow, today);
         const fallbackText = `${deadlinePreview(tasks.deadlines, today)}ONE thing: ${brief.one_thing} | Safe to act: ${fmt(m.safeToActToday)} (${LIGHT_LABEL[m.light]})`;
-        await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)));
+        await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow, waitingRow)));
         try { await storeBrief(pat, brief, m, tasks, huddle); }
         catch (e) {
             // No Slack alert: the brief itself arrived, so a save failure is an
@@ -1189,7 +1214,7 @@ async function sendDailyDM(env) {
         // The deadlines are code, not model: they go out even when the CEO layer fails.
         const fallback = `${tasks ? deadlinePreview(tasks.deadlines, today) : ''}Safe to act today: ${fmt(m.safeToActToday)} (${LIGHT_LABEL[m.light]})`;
         try {
-            await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow)]);
+            await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow, waitingRow)]);
         } catch (postErr) {
             // A section Slack refuses must never cost the proven money-only DM.
             console.error('[ceo-brief] fallback with the deadline sections refused, sending money only:', postErr && postErr.message || postErr);
@@ -1378,21 +1403,21 @@ export default {
             }
             if (url.searchParams.get('mode') === 'must') {
                 const today = todayLondonISO();
-                const [tasks, needsRow, tenantRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), readNeedsYouRow(env.AIRTABLE_PAT),
-                    readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY)]);
+                const [tasks, needsRow, tenantRow, waitingRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), readNeedsYouRow(env.AIRTABLE_PAT),
+                    readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY), readEstateRow(env.AIRTABLE_PAT, WAITING_ROOM_KEY)]);
                 return Response.json({ ok: true, today, preview: deadlinePreview(tasks.deadlines, today),
-                    blocks: mustSeeBlocks(tasks, needsRow, today, tenantRow), deadlinesAll: tasks.deadlines.all.length });
+                    blocks: mustSeeBlocks(tasks, needsRow, today, tenantRow, waitingRow), deadlinesAll: tasks.deadlines.all.length });
             }
             // mode=brief → compute the full CEO brief WITHOUT sending or storing.
             if (url.searchParams.get('mode') === 'brief') {
                 const m = await loadAndCompute(env.AIRTABLE_PAT);
-                const [tasks, calendar, needsRow, tenantRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), gatherCalendar(env),
-                    readNeedsYouRow(env.AIRTABLE_PAT), readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY)]);
+                const [tasks, calendar, needsRow, tenantRow, waitingRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), gatherCalendar(env),
+                    readNeedsYouRow(env.AIRTABLE_PAT), readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY), readEstateRow(env.AIRTABLE_PAT, WAITING_ROOM_KEY)]);
                 const huddle = await gatherHuddle(env.AIRTABLE_PAT);
                 const brief = await callCeo(env, buildCeoPrompt(m, tasks, calendar, env, huddle), huddle, tasks);
                 brief.only_you = tasks.onlyYou;
                 const today = todayLondonISO();
-                return Response.json({ ok: true, brief, blocks: buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)),
+                return Response.json({ ok: true, brief, blocks: buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow, waitingRow)),
                     money: { safeToActToday: m.safeToActToday, light: m.light }, taskCounts: tasks.counts, calendarConnected: calendar.connected });
             }
             const m = await loadAndCompute(env.AIRTABLE_PAT);
