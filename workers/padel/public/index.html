@@ -381,8 +381,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   const paidDismissed = new Set();            // booked hours whose price box Kevin closed on this visit, so it does not open itself again
   const peopleDraft = new Map();              // real names typed on the People screen and not saved yet, by person id
   let scoreForm = null;                       // { key, on, kind, a: [id, id], b: [id, id], sets: [[a, b] x3 as typed], pts: [a, b], at, friendly } while Add a score is open
-  // Single games (Kevin, 8 Dec 2026): each game's points and start time, rated by its points.
-  const GAME_KINDS = { p8: { to: 8, name: '8-point game' }, p3: { to: 3, name: 'First to 3' } };
+  // Single games (Kevin, 8 Dec 2026): each game's points and start time, rated by its points. An Americano
+  // game (Kevin, 16 Dec 2026) takes its round instead of a time.
+  const GAME_KINDS = { p8: { to: 8, name: '8-point game' }, p3: { to: 3, name: 'First to 3' }, a20: { to: 20, name: '20-point Americano game', rounds: true } };
+  const roundsKind = (kind) => !!(GAME_KINDS[kind] && GAME_KINDS[kind].rounds);
   // A game's pairs and points, the same whichever pair is put first.
   const gameId = (a, b, pts) => { const pa = [...a].sort((x, y) => x - y), pb = [...b].sort((x, y) => x - y); return pb[0] < pa[0] ? `${pb}|${pa}|${pts[1]}-${pts[0]}` : `${pa}|${pb}|${pts[0]}-${pts[1]}`; };
   const fbDraft = new Map();                  // feedback picked and not sent yet: "scoreId|aboutId" -> higher | expected | lower
@@ -681,9 +683,16 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const dayOpts = days.map((d, i) => `<option value="${d}"${d === f.on ? ' selected' : ''}>${i === 0 ? 'Today' : i === 1 ? 'Yesterday' : esc(dayLong(d))}</option>`).join('');
     const pick = (field, val) => `<select data-sf="${field}" aria-label="${field.startsWith('a') ? 'Pair 1' : 'Pair 2'} player"><option value="">Who?</option>${S.people.map((p) => `<option value="${p.id}"${p.id === val ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
     const game = GAME_KINDS[f.kind];
-    const kinds = [['match', 'A match (sets)'], ['p8', '8-point games'], ['p3', 'First to 3 games']].map(([v, l]) => `<option value="${v}"${v === f.kind ? ' selected' : ''}>${l}</option>`).join('');
-    const pts = game ? `<div class="sets"><label>Points <input data-sf="pa" inputmode="numeric" maxlength="1" value="${esc(f.pts[0])}" aria-label="Pair 1 points">–<input data-sf="pb" inputmode="numeric" maxlength="1" value="${esc(f.pts[1])}" aria-label="Pair 2 points"></label>
-      <label>Started <input data-sf="at" type="time" value="${esc(f.at)}" aria-label="Time the game started"></label></div>` : '';
+    const kinds = [['match', 'A match (sets)'], ['p8', '8-point games'], ['p3', 'First to 3 games'], ['a20', '20-point Americano games']].map(([v, l]) => `<option value="${v}"${v === f.kind ? ' selected' : ''}>${l}</option>`).join('');
+    const digits = game && game.to > 9 ? 2 : 1;
+    const when = roundsKind(f.kind)
+      ? `<label>Round <input data-sf="at" inputmode="numeric" maxlength="2" value="${esc(f.at)}" aria-label="Round number"></label>`
+      : `<label>Started <input data-sf="at" type="time" value="${esc(f.at)}" aria-label="Time the game started"></label>`;
+    const pts = game ? `<div class="sets"><label>Points <input data-sf="pa" inputmode="numeric" maxlength="${digits}" value="${esc(f.pts[0])}" aria-label="Pair 1 points">–<input data-sf="pb" inputmode="numeric" maxlength="${digits}" value="${esc(f.pts[1])}" aria-label="Pair 2 points"></label>
+      ${when}</div>` : '';
+    const gameNote = f.kind === 'a20'
+      ? 'One game at a time: the points for pair 1, then pair 2, and the round (so the same game is never in twice). The form stays open for the next game. A game counts once all 20 points are played, and 10-10 moves nobody. Each game counts by its points: about a sixth of a match.'
+      : `One game at a time: the points for pair 1, then pair 2, and the time it started (from your scoring app, so the same game is never in twice). The form stays open for the next game. ${f.kind === 'p8' ? 'A game counts once all 8 points are played, and 4-4 moves nobody.' : 'A game counts once a pair reaches 3.'} Each game counts by its points: about a fifteenth of a match for 8 points.`;
     const sets = [0, 1, 2].map((i) => `<label>Set ${i + 1} <input data-sf="s${i}a" inputmode="numeric" maxlength="1" value="${esc(f.sets[i][0])}" aria-label="Set ${i + 1}, pair 1 games">–<input data-sf="s${i}b" inputmode="numeric" maxlength="1" value="${esc(f.sets[i][1])}" aria-label="Set ${i + 1}, pair 2 games"></label>`).join('');
     return `<form class="score-form" id="score-form">
       <div class="sf-row"><label for="score-day">Played</label><select id="score-day" data-sf="on">${dayOpts}</select></div>
@@ -691,7 +700,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       <div class="pair"><strong>Pair 2</strong> ${pick('b0', f.b[0])} ${pick('b1', f.b[1])}</div>
       <div class="sf-row"><label for="score-kind">What</label><select id="score-kind" data-sf="kind">${kinds}</select></div>
       ${game ? pts : `<div class="sets">${sets}</div>`}
-      <p class="note">${game ? `One game at a time: the points for pair 1, then pair 2, and the time it started (from your scoring app, so the same game is never in twice). The form stays open for the next game. ${f.kind === 'p8' ? 'A game counts once all 8 points are played, and 4-4 moves nobody.' : 'A game counts once a pair reaches 3.'} Each game counts by its points: about a fifteenth of a match for 8 points.` : 'Games for pair 1, then pair 2. Leave a set empty if you did not play it. Stopped mid-set? Put the games as they stood: levels move half as far.'}</p>
+      <p class="note">${game ? gameNote : 'Games for pair 1, then pair 2. Leave a set empty if you did not play it. Stopped mid-set? Put the games as they stood: levels move half as far.'}</p>
       <label class="sf-row"><input type="checkbox" data-sf="friendly"${f.friendly ? ' checked' : ''}> Friendly (no level change)</label>
       <div class="sf-row"><button type="submit" class="btn primary"${busy ? ' disabled' : ''}>${game ? 'Save game' : 'Save score'}</button><button type="button" class="btn" data-score-cancel="1">Cancel</button></div>
     </form>`;
@@ -769,7 +778,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   function nightHtml(on, list) {
     const tally = nightTally(list);
     const games = (histWho ? list.filter((sc) => playedIn(sc, histWho)) : list)
-      .sort((x, y) => (x.at || '').localeCompare(y.at || '') || x.id - y.id);
+      .sort((x, y) => (x.at || '').localeCompare(y.at || '', 'en', { numeric: true }) || x.id - y.id);   // Round 10 after Round 9
     let head = `<strong>${esc(dayLong(on))}</strong> · ${esc(countText(games))}`;
     const mine = histWho ? tally.find((r) => r.id === histWho) : null;
     if (mine) head += ` · ${esc(fullName(histWho))}: ${esc(record(mine))}${mine.change ? ' ' + changeSpan(mine.change, 3) : ''}`;
@@ -830,7 +839,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (game) {
       const pts = f.pts.map((x) => Number(String(x).trim() === '' ? NaN : x));
       if (pts.some((x) => !Number.isInteger(x) || x < 0 || x > game.to)) { toast('Points are whole numbers, 0 to ' + game.to + '.'); return; }
-      if (!/^\d\d:\d\d$/.test(f.at || '')) { toast('Put in the time the game started, from your scoring app.'); return; }
+      if (game.rounds ? !/^([1-9]|1[0-5])$/.test(f.at || '') : !/^\d\d:\d\d$/.test(f.at || '')) { toast(game.rounds ? 'Put in the round, 1 to 15.' : 'Put in the time the game started, from your scoring app.'); return; }
       // The same two pairs with the same points facing the same pair that day is probably the same game,
       // put in from the other pair with a different time.
       const sameGame = gameId(f.a, f.b, pts);
@@ -838,9 +847,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const plain = (ids2) => ids2.map(fullName).join(' + ');                       // a confirm box shows text, never HTML
       if (same && !window.confirm(plain(f.a) + ' ' + pts.join('-') + ' ' + plain(f.b) + ' is already in that day. Is this a different game?')) return;
       f.sent = true;
-      const ok = await postAndApply('/api/score', { key: f.key, entered_by: me, played_on: f.on, kind: f.kind, team_a: f.a, team_b: f.b, points: pts, at: f.at, rated: !f.friendly }, f.friendly ? 'Game saved.' : 'Game saved: levels updated. Next game?');
-      // The form stays open for the next game: a new id, the points cleared, the time now.
-      if (ok) { scoreForm = { ...f, key: newKey(), sent: false, pts: ['', ''], at: '' }; keepFocus(renderScores); }
+      const ok = await postAndApply('/api/score', { key: f.key, entered_by: me, played_on: f.on, kind: f.kind, team_a: f.a, team_b: f.b, points: pts, at: game.rounds ? 'R' + f.at : f.at, rated: !f.friendly }, f.friendly ? 'Game saved.' : 'Game saved: levels updated. Next game?');
+      // The form stays open for the next game: a new id, the points cleared, the time cleared (the round
+      // kept: the next game is often the same round on the other court).
+      if (ok) { scoreForm = { ...f, key: newKey(), sent: false, pts: ['', ''], at: game.rounds ? f.at : '' }; keepFocus(renderScores); }
       return;
     }
     const half = f.sets.findIndex(([x, y]) => (String(x).trim() === '') !== (String(y).trim() === ''));
@@ -1693,9 +1703,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const k = ds.sf;
       if (scoreForm.sent) { scoreForm.key = newKey(); scoreForm.sent = false; }
       if (k === 'on') scoreForm.on = el.value;
-      else if (k === 'kind') { if (scoreForm.kind !== el.value) { scoreForm.kind = el.value; keepFocus(renderScores); } }
+      else if (k === 'kind') { if (scoreForm.kind !== el.value) { if (roundsKind(scoreForm.kind) !== roundsKind(el.value)) scoreForm.at = ''; scoreForm.kind = el.value; keepFocus(renderScores); } }
       else if (k === 'pa' || k === 'pb') scoreForm.pts[k === 'pa' ? 0 : 1] = el.value.replace(/[^0-9]/g, '');
-      else if (k === 'at') scoreForm.at = el.value;
+      else if (k === 'at') scoreForm.at = roundsKind(scoreForm.kind) ? el.value.replace(/[^0-9]/g, '') : el.value;
       else if (k === 'friendly') scoreForm.friendly = el.checked;
       else if (/^[ab][01]$/.test(k)) scoreForm[k[0]][Number(k[1])] = el.value ? Number(el.value) : null;
       else if (/^s[012][ab]$/.test(k)) scoreForm.sets[Number(k[1])][k[2] === 'a' ? 0 : 1] = el.value.replace(/[^0-9]/g, '');

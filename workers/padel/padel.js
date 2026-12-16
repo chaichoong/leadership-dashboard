@@ -102,7 +102,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-13.1';
+export const VERSION = '2026-12-16.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -760,7 +760,13 @@ export const SCORE_REPEAT_MS = 30 * 60 * 1000;   // the same pairs and games aga
 // the formulas for both set ups"). A two-set match is about 120 points (about 19 games of about 6.3
 // points), so an hour of either format moves a level about as much as one match.
 export const POINTS_PER_MATCH = 120;
-export const GAME_FORMATS = { p8: { to: 8, name: '8-point game' }, p3: { to: 3, name: 'First to 3' } };
+// whole: the game is over once all its points are played (its name, for the error). rounds: games are told
+// apart by their round, not a start time (Kevin, 16 Dec 2026: the 15 Dec Americano came as rounds 1 to 7).
+export const GAME_FORMATS = {
+  p8: { to: 8, name: '8-point game', whole: 'An 8-point game' },
+  p3: { to: 3, name: 'First to 3' },
+  a20: { to: 20, name: '20-point Americano game', whole: 'A 20-point Americano game', rounds: true },
+};
 export const isPointsGame = (kind) => Object.hasOwn(GAME_FORMATS, String(kind));
 export const isMatchKind = (kind) => !kind || kind === 'match';
 // A first-to-3 Kings and challengers game tapped on match day: about 4 points (it was a quarter of a
@@ -784,13 +790,13 @@ export function matchResult(sets) {
   if (completed) winner = setsA > setsB ? 'a' : setsB > setsA ? 'b' : gamesA > gamesB ? 'a' : gamesB > gamesA ? 'b' : null;
   return { setsA, setsB, gamesA, gamesB, completed, finished, winner, half: finished ? 1 : 0.5 };
 }
-// A points game (Kevin, 8 Dec 2026): an 8-point game is finished when all 8 points are played, and a
-// 4-4 has no winner; first to 3 is finished when a pair reaches 3. An unfinished game has no winner
-// (Nettla's rule for a match with no finished set), so it moves no level.
+// A points game (Kevin, 8 Dec 2026): an 8-point game (or a 20-point Americano game) is finished when all
+// its points are played, and a 4-4 (10-10) has no winner; first to 3 is finished when a pair reaches 3. An
+// unfinished game has no winner (Nettla's rule for a match with no finished set), so it moves no level.
 export function pointsResult(kind, sets) {
   const [x, y] = (sets && sets[0]) || [0, 0];
-  const to = GAME_FORMATS[kind].to;
-  const finished = kind === 'p8' ? x + y === to : Math.max(x, y) === to && Math.min(x, y) < to;
+  const { to, whole } = GAME_FORMATS[kind];
+  const finished = whole ? x + y === to : Math.max(x, y) === to && Math.min(x, y) < to;
   const winner = finished && x !== y ? (x > y ? 'a' : 'b') : null;
   return { gamesA: x, gamesB: y, finished, winner, half: 1 };
 }
@@ -863,20 +869,20 @@ export function cleanScore(body, people, levels, dates, admin = false) {
   const enteredBy = admin ? (intId(body.entered_by) || 0) : intId(body.entered_by);
   if (!admin && (!enteredBy || ![...a, ...b].includes(enteredBy))) return { error: 'Only someone who played can put the score in' };
   const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
-  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game or first to 3' };
+  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
   const rated = body.rated !== false;
   const unlevelled = () => [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
-  // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started, which tells
-  // two games with the same pairs and points apart.
+  // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started (an Americano
+  // game: its round, sent as R1 to R15), which tells two games with the same pairs and points apart.
   if (isPointsGame(kind)) {
-    const to = GAME_FORMATS[kind].to;
+    const { to, whole, rounds } = GAME_FORMATS[kind];
     const pts = body.points;
     if (!Array.isArray(pts) || pts.length !== 2 || !pts.every((x) => Number.isInteger(x) && x >= 0 && x <= to)) return { error: `Points are whole numbers, 0 to ${to}` };
     if (pts[0] + pts[1] === 0) return { error: 'Put in the points each pair won' };
-    if (kind === 'p8' && pts[0] + pts[1] > to) return { error: 'An 8-point game has 8 points in all' };
+    if (whole && pts[0] + pts[1] > to) return { error: `${whole} has ${to} points in all` };
     if (kind === 'p3' && pts[0] === to && pts[1] === to) return { error: 'Only one pair can reach 3' };
     const at = String(body.at || '');
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: 'When did the game start? A time like 19:30' };
+    if (rounds ? !/^R([1-9]|1[0-5])$/.test(at) : !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: rounds ? 'Which round was it? 1 to 15' : 'When did the game start? A time like 19:30' };
     if (rated && unlevelled().length) return { error: `${unlevelled().join(', ')} ${unlevelled().length === 1 ? 'has' : 'have'} no level yet: pick one first, or tick Friendly`, status: 409 };
     return { key, playedOn, a, b, sets: [pts], rated, enteredBy, kind, at };
   }
@@ -961,11 +967,13 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
 // The scores the page lists: no Kings and challengers taps, newest night first, newest score first.
 const scoreList = (matches) => matches.filter((m) => m.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1));
 // One score as the page shows it, in the last 30 days or an older month (score history, Kevin 10 Dec 2026).
-// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09").
+// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09"); an
+// Americano game carries its round ("...@a20@R3"), shown as "Round 3".
 export function scoreView(m, voted, nowMs) {
   const r = resultOf(m);
   const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
-  const at = isPointsGame(m.kind) ? ((/@(\d\d:\d\d)$/.exec(m.fingerprint || '') || [])[1] || null) : null;
+  const stamp = isPointsGame(m.kind) ? (/@(\d\d:\d\d|R\d{1,2})$/.exec(m.fingerprint || '') || [])[1] : null;
+  const at = stamp ? stamp.replace(/^R/, 'Round ') : null;
   return {
     id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
     changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
@@ -1947,7 +1955,7 @@ async function addScore(repo, body, dates, nowIso, admin) {
   }
   return null;
 }
-const NIGHT_SQL = (on) => `SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(SUM(deleted_at IS NULL), 0) FROM matches WHERE played_on = ${on} AND kind IN ('p8', 'p3')`;
+const NIGHT_SQL = (on) => `SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(SUM(deleted_at IS NULL), 0) FROM matches WHERE played_on = ${on} AND kind IN (${Object.keys(GAME_FORMATS).map((k) => `'${k}'`).join(', ')})`;
 // One single game (Kevin, 8 Dec 2026). Its identity is its kind, pairs, points and start time, so the
 // same game sent again, from either pair at any time, is refused, and 19:41 and 19:56 can both be 6-2.
 // A night's games move nobody more than KC_SESSION_CAP and count once in a player's tally of scores.

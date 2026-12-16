@@ -2158,6 +2158,42 @@ describe('single games: 8-point and first to 3, rated by their points (pure)', (
     expect(clean({ at: '24:00' }).error).toMatch(/A time like 19:30/);
     expect(clean({ kind: 'darts' }).error).toMatch(/Pick a match/);
     expect(clean({ kind: undefined, sets: [[6, 4], [6, 3]] })).not.toHaveProperty('kind');      // a match as before
+    expect(clean({ at: 'R3' }).error).toMatch(/A time like 19:30/);                            // a round is for Americano only
+  });
+});
+
+// Kevin, 16 Dec 2026: an Americano of 8 players on 2 courts, 7 rounds of 20-point games (15 Dec), entered by
+// round, not start time. The same points rule as every single game: 20 points weigh 20/120 of a match.
+// The worked example is the night's first game with its four real levels and reliabilities (names left out).
+describe('20-point Americano games (pure)', () => {
+  const p = (id, level, recent = 0) => ({ id, level, recent });
+  it('a game counts once all 20 points are played; 10-10 has no winner; it weighs a sixth of a match', () => {
+    expect(isPointsGame('a20')).toBe(true);
+    expect(pointsResult('a20', [[14, 6]])).toMatchObject({ finished: true, winner: 'a' });
+    expect(pointsResult('a20', [[5, 15]])).toMatchObject({ finished: true, winner: 'b' });
+    expect(pointsResult('a20', [[10, 10]])).toMatchObject({ finished: true, winner: null });
+    expect(pointsResult('a20', [[9, 8]])).toMatchObject({ finished: false, winner: null });
+    expect(recentWeight({ kind: 'a20', a: [1, 2], b: [3, 4], sets: [[14, 6]] })).toBe(20 / 120);
+    expect(pointsResult('p8', [[6, 2]])).toMatchObject({ finished: true, winner: 'a' });        // 8-point games unchanged
+  });
+  it('the worked example: 14-6, levels 3.01 + 2.09 beat 2.42 + 2.50, moves +0.026 +0.029 -0.029 -0.030', () => {
+    const a = [p(1, 3.01, 2.9), p(6, 2.09, 2.9)], b = [p(7, 2.42, 1.9), p(2, 2.5, 0)];
+    expect(pointsChanges({ a, b, kind: 'a20', sets: [[14, 6]] }).changes).toEqual({ 1: 0.026, 6: 0.029, 7: -0.029, 2: -0.03 });
+    expect(pointsChanges({ a, b, kind: 'a20', sets: [[10, 10]] }).changes).toEqual({});
+  });
+  it('a game as a phone sends it: 20 points in all and a round from 1 to 15', () => {
+    const people = [1, 2, 3, 4].map((id) => ({ id, name: `P${id}` }));
+    const levels = new Map([[1, 2.5], [2, 2.5], [3, 2.5], [4, 2.5]]);
+    const ok = { key: 'k-0000000001', entered_by: 1, played_on: '2026-12-15', team_a: [1, 2], team_b: [3, 4], kind: 'a20', points: [14, 6], at: 'R1' };
+    const clean = (extra) => cleanScore({ ...ok, ...extra }, people, levels, ['2026-12-16', '2026-12-15']);
+    expect(clean({})).toEqual({ key: 'k-0000000001', playedOn: '2026-12-15', a: [1, 2], b: [3, 4], sets: [[14, 6]], rated: true, enteredBy: 1, kind: 'a20', at: 'R1' });
+    expect(clean({ at: 'R15' }).at).toBe('R15');
+    expect(clean({ points: [14, 7] }).error).toBe('A 20-point Americano game has 20 points in all');
+    expect(clean({ points: [21, 0] }).error).toMatch(/0 to 20/);
+    expect(clean({ at: 'R0' }).error).toMatch(/Which round/);
+    expect(clean({ at: 'R16' }).error).toMatch(/Which round/);
+    expect(clean({ at: '19:30' }).error).toMatch(/Which round/);
+    expect(clean({ at: '' }).error).toMatch(/Which round/);
   });
 });
 
@@ -2265,6 +2301,52 @@ describe('single games on the live database shape (makeRepo SQL on SQLite)', () 
     expect(boards.wins).toEqual([]);
     expect(boards.partners).toEqual([]);
     expect(boards.climbers.map((c) => c.id).sort()).toEqual([ids[0], ids[1]].sort());
+  });
+});
+
+// The 15 Dec 2026 Americano's real schedule and points (7 rounds, 2 courts, every player once a round, a new
+// partner each round), played here by 8 invented new players at 2.5.
+describe('an Americano night on the live database shape (makeRepo SQL on SQLite)', () => {
+  let t;
+  let ids;
+  beforeEach(async () => {
+    t = harness(sqlRepo);
+    t.setNow(Date.parse('2026-12-16T00:10:00Z'));
+    ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five', 'Flo Six', 'Gus Seven', 'Hal Eight']);
+  });
+  const NIGHT = [
+    [1, [0, 2], [3, 1], 14, 6], [1, [4, 5], [6, 7], 5, 15], [2, [7, 0], [6, 2], 11, 9], [2, [3, 5], [1, 4], 13, 7],
+    [3, [1, 2], [4, 6], 14, 6], [3, [5, 7], [3, 0], 7, 13], [4, [6, 1], [3, 7], 6, 14], [4, [5, 0], [2, 4], 12, 8],
+    [5, [2, 5], [7, 1], 9, 11], [5, [4, 0], [3, 6], 9, 11], [6, [0, 1], [4, 7], 6, 14], [6, [5, 6], [3, 2], 7, 13],
+    [7, [0, 6], [1, 5], 13, 7], [7, [4, 3], [7, 2], 9, 11],
+  ];
+  const game = ([round, a, b, x, y], i, extra = {}) => t.call('/api/score', { key: `key-amer-${i}-0000`, entered_by: ids[a[0]], played_on: '2026-12-15', kind: 'a20',
+    team_a: a.map((j) => ids[j]), team_b: b.map((j) => ids[j]), points: [x, y], at: `R${round}`, ...extra });
+
+  it('all 14 games go in by round, show as Round 1 to 7, and the night moves each level once', async () => {
+    const lv = (state, j) => state.levels.players.find((x) => x.id === ids[j]);
+    const first = await game(NIGHT[0], 0);
+    expect(first.status).toBe(200);
+    expect(lv(first.json, 0)).toMatchObject({ last: 0.032, matches: 1 });                          // 0.4275 x 0.5 x 0.9 x 20/120
+    for (const [i, g] of NIGHT.entries()) if (i) expect((await game(g, i)).status).toBe(200);
+    const s = (await t.call('/api/state')).json;
+    const night = s.levels.scores.filter((x) => x.on === '2026-12-15');
+    expect(night).toHaveLength(14);
+    expect(night.every((x) => x.kind === 'a20' && x.finished && x.winner)).toBe(true);
+    expect([...new Set(night.map((x) => x.at))].sort()).toEqual(['Round 1', 'Round 2', 'Round 3', 'Round 4', 'Round 5', 'Round 6', 'Round 7']);
+    expect(ids.map((_, j) => lv(s, j).last)).toEqual([0.078, -0.097, 0.045, 0.082, -0.128, -0.087, -0.027, 0.133]);
+    expect(ids.map((_, j) => lv(s, j).level)).toEqual([2.58, 2.4, 2.55, 2.58, 2.37, 2.41, 2.47, 2.63]);
+    expect(ids.every((_, j) => lv(s, j).matches === 1)).toBe(true);
+  });
+
+  it('the same game again, from the other pair or later, is refused; another round with the same pairs is not', async () => {
+    expect((await game(NIGHT[0], 0)).status).toBe(200);
+    t.setNow(Date.parse('2026-12-16T01:10:00Z'));
+    const [round, a, b, x, y] = NIGHT[0];
+    const again = await game([round, b, a, y, x], 'again');
+    expect(again.status).toBe(409);
+    expect(again.json.error).toBe('That game is already in');
+    expect((await game([2, a, b, x, y], 'r2')).status).toBe(200);
   });
 });
 
@@ -2906,6 +2988,8 @@ describe('scoreView (pure)', () => {
     expect(scoreView({ ...m, kind: 'p3', sets: [[3, 1]], fingerprint: '1,2|3,4|3-1@p3@20:41' }, [], 0).at).toBe('20:41');
     expect(scoreView({ ...m, kind: 'match', sets: [[6, 1], [6, 1]], fingerprint: '1,2|3,4|6-1 6-1#99' }, [], 0)).toMatchObject({ at: null, winner: 'a' });
     expect(scoreView({ ...m, fingerprint: null }, [], 0).at).toBeNull();
+    expect(scoreView({ ...m, kind: 'a20', sets: [[14, 6]], fingerprint: '1,2|3,4|14-6@a20@R3' }, [], 0).at).toBe('Round 3');
+    expect(scoreView({ ...m, kind: 'a20', sets: [[14, 6]], fingerprint: '1,2|3,4|14-6@a20@R12' }, [], 0).at).toBe('Round 12');
   });
   it('feedback is open only on a rated match with a winner, inside a day of it going in', () => {
     const match = { ...m, kind: 'match', sets: [[6, 1], [6, 1]] };
