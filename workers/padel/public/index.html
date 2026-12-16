@@ -840,6 +840,8 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const pts = f.pts.map((x) => Number(String(x).trim() === '' ? NaN : x));
       if (pts.some((x) => !Number.isInteger(x) || x < 0 || x > game.to)) { toast('Points are whole numbers, 0 to ' + game.to + '.'); return; }
       if (game.rounds ? !/^([1-9]|1[0-5])$/.test(f.at || '') : !/^\d\d:\d\d$/.test(f.at || '')) { toast(game.rounds ? 'Put in the round, 1 to 15.' : 'Put in the time the game started, from your scoring app.'); return; }
+      // Two-digit points make a typo likelier (review, 16 Dec 2026): a game short of its 20 points moves nobody.
+      if (game.rounds && pts[0] + pts[1] < game.to && !window.confirm(pts.join('-') + ' is under ' + game.to + ' points, so this game moves nobody. Save it anyway?')) return;
       // The same two pairs with the same points facing the same pair that day is probably the same game,
       // put in from the other pair with a different time.
       const sameGame = gameId(f.a, f.b, pts);
@@ -1703,9 +1705,15 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const k = ds.sf;
       if (scoreForm.sent) { scoreForm.key = newKey(); scoreForm.sent = false; }
       if (k === 'on') scoreForm.on = el.value;
-      else if (k === 'kind') { if (scoreForm.kind !== el.value) { if (roundsKind(scoreForm.kind) !== roundsKind(el.value)) scoreForm.at = ''; scoreForm.kind = el.value; keepFocus(renderScores); } }
+      else if (k === 'kind') {
+        if (scoreForm.kind !== el.value) {
+          if (roundsKind(scoreForm.kind) !== roundsKind(el.value)) scoreForm.at = '';
+          if ((GAME_KINDS[scoreForm.kind] || {}).to !== (GAME_KINDS[el.value] || {}).to) scoreForm.pts = ['', ''];   // an 8-point 6-2 is no Americano score
+          scoreForm.kind = el.value; keepFocus(renderScores);
+        }
+      }
       else if (k === 'pa' || k === 'pb') scoreForm.pts[k === 'pa' ? 0 : 1] = el.value.replace(/[^0-9]/g, '');
-      else if (k === 'at') scoreForm.at = roundsKind(scoreForm.kind) ? el.value.replace(/[^0-9]/g, '') : el.value;
+      else if (k === 'at') scoreForm.at = roundsKind(scoreForm.kind) ? el.value.replace(/[^0-9]/g, '').replace(/^0+/, '') : el.value;
       else if (k === 'friendly') scoreForm.friendly = el.checked;
       else if (/^[ab][01]$/.test(k)) scoreForm[k[0]][Number(k[1])] = el.value ? Number(el.value) : null;
       else if (/^s[012][ab]$/.test(k)) scoreForm.sets[Number(k[1])][k[2] === 'a' ? 0 : 1] = el.value.replace(/[^0-9]/g, '');

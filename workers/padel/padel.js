@@ -1969,6 +1969,13 @@ async function addGame(repo, clean, rows, levels, today, nowIso) {
     const night = recentMatches.filter((m) => m.playedOn === clean.playedOn && isPointsGame(m.kind));
     if (await repo.getMatchByKey(clean.key)) return null;                 // this very form went in meanwhile
     if (night.some((m) => m.fingerprint === fingerprint)) return fail('That game is already in', 409);
+    // An Americano round: everyone plays once (review, 16 Dec 2026), so a second game for any of the four
+    // in that round is a mistyped round, or the other pair's copy of the same game with a points typo.
+    const players = [...clean.a, ...clean.b];
+    const round = `@${clean.kind}@${clean.at}`;
+    if (GAME_FORMATS[clean.kind].rounds && night.some((m) => String(m.fingerprint || '').endsWith(round) && [...m.a, ...m.b].some((id) => players.includes(id)))) {
+      return fail(`Someone in this game already has a game in round ${clean.at.slice(1)}: check the round`, 409);
+    }
     const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
     const side = (ids) => ids.map((id) => ({ id, level: levels.get(id), recent: recent.get(id) || 0 }));
     const soFar = new Map();

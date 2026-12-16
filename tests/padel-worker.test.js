@@ -2348,6 +2348,34 @@ describe('an Americano night on the live database shape (makeRepo SQL on SQLite)
     expect(again.json.error).toBe('That game is already in');
     expect((await game([2, a, b, x, y], 'r2')).status).toBe(200);
   });
+
+  // Review, 16 Dec 2026: everyone plays once a round, so the other pair's copy with a points typo, or a
+  // game left on the last round, is refused rather than counted twice.
+  it('a second game in one round for any of the four is refused', async () => {
+    expect((await game(NIGHT[0], 0)).status).toBe(200);
+    const [round, a, b] = NIGHT[0];
+    const typo = await game([round, b, a, 7, 13], 'typo');
+    expect(typo.status).toBe(409);
+    expect(typo.json.error).toBe('Someone in this game already has a game in round 1: check the round');
+    const other = NIGHT[1];
+    const clash = await game([1, [other[1][0], a[0]], other[2], 10, 10], 'clash');           // one of the four was in round 1 already
+    expect(clash.status).toBe(409);
+    expect((await game(NIGHT[1], 1)).status).toBe(200);                                       // the other court's round 1 game
+  });
+
+  // Review, 16 Dec 2026: an Americano game is one of the night's games for the write guard and for a delete.
+  it('a game changes the night the write guard reads, and a delete takes its changes back', async () => {
+    const before = await t.repo.nightState('2026-12-15');
+    const one = await game(NIGHT[0], 0);
+    expect(await t.repo.nightState('2026-12-15')).not.toBe(before);
+    const id = one.json.levels.scores[0].id;
+    const lv = (state, j) => state.levels.players.find((x) => x.id === ids[j]);
+    expect(lv(one.json, 0)).toMatchObject({ matches: 1, last: 0.032 });
+    expect((await t.call('/api/admin', { action: 'score-delete', id }, { admin: ADMIN })).status).toBe(200);
+    const s = (await t.call('/api/state')).json;
+    expect(lv(s, 0)).toMatchObject({ level: 2.5, matches: 0 });
+    expect(s.levels.scores.filter((x) => x.on === '2026-12-15')).toHaveLength(0);
+  });
 });
 
 describe('match day: formats, fair teams and Kings and challengers (pure)', () => {
