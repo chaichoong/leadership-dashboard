@@ -727,6 +727,8 @@
   "note": "Kevin's audit, 14 Sep 2026: 'I have no clue what is published and when, or when agents are not working and when they are.' scripts/estate-status.py mirrors job-status.jsonl, queue-events.jsonl and job-schedule.json into the Estate Status table (one row per live job: last run, worked or not, why in plain words, next due, 24h counts) plus the loop-health not-moving list, and the Estate status tab on the AI Agents page reads it live. LOCK-EXEMPT: it reads the logs and writes Airtable only, never the repo or the queue, so it never waits behind a four-hour render. The page shows 'the status writer itself has stopped' when its rows are older than 30 minutes, so this job cannot fail silently."
  },
  "utilita-balance": {
+  "enabled": false,
+  "retiredNote": "SWITCHED OFF 16 Dec 2026 (Kevin, brain Decisions/2026-12-16 Slack paused for everyone, carrying out Decisions/2026-12-07 Instinct does the Duckworth Utilita check): Instinct reads both Duckworth meters and texts Roy at 08:00, so this job only kept sending SIGN-IN NEEDED to Kevin and Roy every day from 6 to 15 Dec after the 7 Dec pause was ruled and never carried out (finding 20261208-ceo-memory-sweep-1621). launchd job com.kevinbrittain.utilita-balance unloaded and its plist parked in ~/Library/LaunchAgents.parked/ with install-slot-jobs.sh --prune. Fields kept so the tests that read them still do. Never re-enable to silence a missing-run alarm.",
   "cron": "5,35 * * * *",
   "maxLateMinutes": 25,
   "mode": "wrapped",

@@ -23,7 +23,7 @@ import {
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
   pointsResult, pointsChanges, POINTS_PER_MATCH, KC_WEIGHT, isPointsGame,
-  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView,
+  monthBoards, awardsText, monthBefore, monthLabel, computeLevels, scoreView, applySubs, MATCH_DAY_MAX,
 } from '../workers/padel/padel.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -2158,6 +2158,42 @@ describe('single games: 8-point and first to 3, rated by their points (pure)', (
     expect(clean({ at: '24:00' }).error).toMatch(/A time like 19:30/);
     expect(clean({ kind: 'darts' }).error).toMatch(/Pick a match/);
     expect(clean({ kind: undefined, sets: [[6, 4], [6, 3]] })).not.toHaveProperty('kind');      // a match as before
+    expect(clean({ at: 'R3' }).error).toMatch(/A time like 19:30/);                            // a round is for Americano only
+  });
+});
+
+// Kevin, 16 Dec 2026: an Americano of 8 players on 2 courts, 7 rounds of 20-point games (15 Dec), entered by
+// round, not start time. The same points rule as every single game: 20 points weigh 20/120 of a match.
+// The worked example is the night's first game with its four real levels and reliabilities (names left out).
+describe('20-point Americano games (pure)', () => {
+  const p = (id, level, recent = 0) => ({ id, level, recent });
+  it('a game counts once all 20 points are played; 10-10 has no winner; it weighs a sixth of a match', () => {
+    expect(isPointsGame('a20')).toBe(true);
+    expect(pointsResult('a20', [[14, 6]])).toMatchObject({ finished: true, winner: 'a' });
+    expect(pointsResult('a20', [[5, 15]])).toMatchObject({ finished: true, winner: 'b' });
+    expect(pointsResult('a20', [[10, 10]])).toMatchObject({ finished: true, winner: null });
+    expect(pointsResult('a20', [[9, 8]])).toMatchObject({ finished: false, winner: null });
+    expect(recentWeight({ kind: 'a20', a: [1, 2], b: [3, 4], sets: [[14, 6]] })).toBe(20 / 120);
+    expect(pointsResult('p8', [[6, 2]])).toMatchObject({ finished: true, winner: 'a' });        // 8-point games unchanged
+  });
+  it('the worked example: 14-6, levels 3.01 + 2.09 beat 2.42 + 2.50, moves +0.026 +0.029 -0.029 -0.030', () => {
+    const a = [p(1, 3.01, 2.9), p(6, 2.09, 2.9)], b = [p(7, 2.42, 1.9), p(2, 2.5, 0)];
+    expect(pointsChanges({ a, b, kind: 'a20', sets: [[14, 6]] }).changes).toEqual({ 1: 0.026, 6: 0.029, 7: -0.029, 2: -0.03 });
+    expect(pointsChanges({ a, b, kind: 'a20', sets: [[10, 10]] }).changes).toEqual({});
+  });
+  it('a game as a phone sends it: 20 points in all and a round from 1 to 15', () => {
+    const people = [1, 2, 3, 4].map((id) => ({ id, name: `P${id}` }));
+    const levels = new Map([[1, 2.5], [2, 2.5], [3, 2.5], [4, 2.5]]);
+    const ok = { key: 'k-0000000001', entered_by: 1, played_on: '2026-12-15', team_a: [1, 2], team_b: [3, 4], kind: 'a20', points: [14, 6], at: 'R1' };
+    const clean = (extra) => cleanScore({ ...ok, ...extra }, people, levels, ['2026-12-16', '2026-12-15']);
+    expect(clean({})).toEqual({ key: 'k-0000000001', playedOn: '2026-12-15', a: [1, 2], b: [3, 4], sets: [[14, 6]], rated: true, enteredBy: 1, kind: 'a20', at: 'R1' });
+    expect(clean({ at: 'R15' }).at).toBe('R15');
+    expect(clean({ points: [14, 7] }).error).toBe('A 20-point Americano game has 20 points in all');
+    expect(clean({ points: [21, 0] }).error).toMatch(/0 to 20/);
+    expect(clean({ at: 'R0' }).error).toMatch(/Which round/);
+    expect(clean({ at: 'R16' }).error).toMatch(/Which round/);
+    expect(clean({ at: '19:30' }).error).toMatch(/Which round/);
+    expect(clean({ at: '' }).error).toMatch(/Which round/);
   });
 });
 
@@ -2265,6 +2301,80 @@ describe('single games on the live database shape (makeRepo SQL on SQLite)', () 
     expect(boards.wins).toEqual([]);
     expect(boards.partners).toEqual([]);
     expect(boards.climbers.map((c) => c.id).sort()).toEqual([ids[0], ids[1]].sort());
+  });
+});
+
+// The 15 Dec 2026 Americano's real schedule and points (7 rounds, 2 courts, every player once a round, a new
+// partner each round), played here by 8 invented new players at 2.5.
+describe('an Americano night on the live database shape (makeRepo SQL on SQLite)', () => {
+  let t;
+  let ids;
+  beforeEach(async () => {
+    t = harness(sqlRepo);
+    t.setNow(Date.parse('2026-12-16T00:10:00Z'));
+    ids = await t.addPeople(['Ann One', 'Bo Two', 'Cy Three', 'Di Four', 'Ed Five', 'Flo Six', 'Gus Seven', 'Hal Eight']);
+  });
+  const NIGHT = [
+    [1, [0, 2], [3, 1], 14, 6], [1, [4, 5], [6, 7], 5, 15], [2, [7, 0], [6, 2], 11, 9], [2, [3, 5], [1, 4], 13, 7],
+    [3, [1, 2], [4, 6], 14, 6], [3, [5, 7], [3, 0], 7, 13], [4, [6, 1], [3, 7], 6, 14], [4, [5, 0], [2, 4], 12, 8],
+    [5, [2, 5], [7, 1], 9, 11], [5, [4, 0], [3, 6], 9, 11], [6, [0, 1], [4, 7], 6, 14], [6, [5, 6], [3, 2], 7, 13],
+    [7, [0, 6], [1, 5], 13, 7], [7, [4, 3], [7, 2], 9, 11],
+  ];
+  const game = ([round, a, b, x, y], i, extra = {}) => t.call('/api/score', { key: `key-amer-${i}-0000`, entered_by: ids[a[0]], played_on: '2026-12-15', kind: 'a20',
+    team_a: a.map((j) => ids[j]), team_b: b.map((j) => ids[j]), points: [x, y], at: `R${round}`, ...extra });
+
+  it('all 14 games go in by round, show as Round 1 to 7, and the night moves each level once', async () => {
+    const lv = (state, j) => state.levels.players.find((x) => x.id === ids[j]);
+    const first = await game(NIGHT[0], 0);
+    expect(first.status).toBe(200);
+    expect(lv(first.json, 0)).toMatchObject({ last: 0.032, matches: 1 });                          // 0.4275 x 0.5 x 0.9 x 20/120
+    for (const [i, g] of NIGHT.entries()) if (i) expect((await game(g, i)).status).toBe(200);
+    const s = (await t.call('/api/state')).json;
+    const night = s.levels.scores.filter((x) => x.on === '2026-12-15');
+    expect(night).toHaveLength(14);
+    expect(night.every((x) => x.kind === 'a20' && x.finished && x.winner)).toBe(true);
+    expect([...new Set(night.map((x) => x.at))].sort()).toEqual(['Round 1', 'Round 2', 'Round 3', 'Round 4', 'Round 5', 'Round 6', 'Round 7']);
+    expect(ids.map((_, j) => lv(s, j).last)).toEqual([0.078, -0.097, 0.045, 0.082, -0.128, -0.087, -0.027, 0.133]);
+    expect(ids.map((_, j) => lv(s, j).level)).toEqual([2.58, 2.4, 2.55, 2.58, 2.37, 2.41, 2.47, 2.63]);
+    expect(ids.every((_, j) => lv(s, j).matches === 1)).toBe(true);
+  });
+
+  it('the same game again, from the other pair or later, is refused; another round with the same pairs is not', async () => {
+    expect((await game(NIGHT[0], 0)).status).toBe(200);
+    t.setNow(Date.parse('2026-12-16T01:10:00Z'));
+    const [round, a, b, x, y] = NIGHT[0];
+    const again = await game([round, b, a, y, x], 'again');
+    expect(again.status).toBe(409);
+    expect(again.json.error).toBe('That game is already in');
+    expect((await game([2, a, b, x, y], 'r2')).status).toBe(200);
+  });
+
+  // Review, 16 Dec 2026: everyone plays once a round, so the other pair's copy with a points typo, or a
+  // game left on the last round, is refused rather than counted twice.
+  it('a second game in one round for any of the four is refused', async () => {
+    expect((await game(NIGHT[0], 0)).status).toBe(200);
+    const [round, a, b] = NIGHT[0];
+    const typo = await game([round, b, a, 7, 13], 'typo');
+    expect(typo.status).toBe(409);
+    expect(typo.json.error).toBe('Someone in this game already has a game in round 1: check the round');
+    const other = NIGHT[1];
+    const clash = await game([1, [other[1][0], a[0]], other[2], 10, 10], 'clash');           // one of the four was in round 1 already
+    expect(clash.status).toBe(409);
+    expect((await game(NIGHT[1], 1)).status).toBe(200);                                       // the other court's round 1 game
+  });
+
+  // Review, 16 Dec 2026: an Americano game is one of the night's games for the write guard and for a delete.
+  it('a game changes the night the write guard reads, and a delete takes its changes back', async () => {
+    const before = await t.repo.nightState('2026-12-15');
+    const one = await game(NIGHT[0], 0);
+    expect(await t.repo.nightState('2026-12-15')).not.toBe(before);
+    const id = one.json.levels.scores[0].id;
+    const lv = (state, j) => state.levels.players.find((x) => x.id === ids[j]);
+    expect(lv(one.json, 0)).toMatchObject({ matches: 1, last: 0.032 });
+    expect((await t.call('/api/admin', { action: 'score-delete', id }, { admin: ADMIN })).status).toBe(200);
+    const s = (await t.call('/api/state')).json;
+    expect(lv(s, 0)).toMatchObject({ level: 2.5, matches: 0 });
+    expect(s.levels.scores.filter((x) => x.on === '2026-12-15')).toHaveLength(0);
   });
 });
 
@@ -2415,6 +2525,102 @@ describe('match day on the live database shape (makeRepo SQL on SQLite)', () => 
     expect([...g2.a, ...g2.b].sort()).toEqual(ids.slice(0, 4).sort());
     expect(g2.a.includes(ids[1]) ? g2.a : g2.b).toContain(ids[3]);          // Bo took Ann's place beside Di
     expect((await md({ action: 'start', mode: 'shuffle' })).status).toBe(200);
+  });
+
+  // Kevin, 13 Dec 2026: a booked player could not make it and someone not on the booking came in.
+  it('swap brings in anyone on the list for a player who cannot make it; they stay in when the teams are picked again', async () => {
+    await levelsAll([5, 4, 3, 2, 3]);
+    await book(ids.slice(0, 4));
+    expect((await md({ action: 'start' })).status).toBe(200);
+    expect((await md({ action: 'start', person_id: ids[4] })).status).toBe(400);           // not playing yet
+    let g = (await md({ action: 'swap', a: ids[3], b: ids[4] })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    expect(g.a.includes(ids[0]) ? g.a : g.b).toContain(ids[4]);                            // Ed took Di's place beside Ann
+    // Fair teams again keeps Ed, and Ed can now run match day himself.
+    g = (await md({ action: 'start', person_id: ids[4] })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    // Di makes it after all: swapped back, and back after Shuffle too.
+    expect((await md({ action: 'swap', a: ids[4], b: ids[3] })).status).toBe(200);
+    g = (await md({ action: 'start', mode: 'shuffle' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual(ids.slice(0, 4).sort());
+    // A removed player, or nobody, never comes in.
+    expect((await t.call('/api/admin', { action: 'remove', id: ids[5] }, { admin: ADMIN })).status).toBe(200);
+    expect((await md({ action: 'swap', a: ids[0], b: ids[5] })).status).toBe(404);
+    expect((await md({ action: 'swap', a: ids[0], b: 9999 })).status).toBe(404);
+    expect((await md({ action: 'swap', a: ids[5], b: ids[0] })).status).toBe(400);         // a must be on a court
+    expect([...(await t.call('/api/state')).json.matchday[TODAY_SLOT].groups[0].players].sort()).toEqual(ids.slice(0, 4).sort());
+  });
+
+  it('swap with someone sitting out puts them on court and the other on the bench; Fair teams keeps the bench right', async () => {
+    const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten', 'Ka Eleven', 'Lu Twelve', 'Mo Thirteen']);
+    await t.call('/api/booked', { slot: TODAY_SLOT, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 90, courts: 2 });
+    await t.call('/api/admin', { action: 'paid', slot: TODAY_SLOT, price: 60, players: [...ids, ...more] }, { admin: ADMIN });
+    expect((await md({ action: 'start' })).json.matchday[TODAY_SLOT].sitOut).toEqual([more[6]]);
+    const day = (await md({ action: 'swap', a: ids[1], b: more[6] })).json.matchday[TODAY_SLOT];
+    expect(day.sitOut).toEqual([ids[1]]);
+    const on = day.groups.flatMap((x) => x.players);
+    expect(on).toContain(more[6]);
+    expect(on).not.toContain(ids[1]);
+    expect(on).toHaveLength(12);
+    const again = (await md({ action: 'start' })).json.matchday[TODAY_SLOT];
+    expect(again.sitOut).toEqual([ids[1]]);
+    expect(again.groups.flatMap((x) => x.players)).toContain(more[6]);
+  });
+
+  it('applySubs: a swap-in replaces, a bench swap trades places, a swap back undoes it, later paid-list changes keep who came in', () => {
+    // Whoever came onto a court by a swap goes first; everyone else keeps their booked order.
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);
+    expect(applySubs([1, 2, 3, 4], [[4, 9, 'in'], [9, 4, 'in']])).toEqual([4, 1, 2, 3]);              // swapped back
+    expect(applySubs([1, 2, 3, 4, 5], [[2, 5, 'bench']])).toEqual([5, 1, 3, 4, 2]);
+    expect(applySubs([1, 2, 3, 4], [[2, 5, 'bench']])).toEqual([1, 2, 3, 4]);                          // the bench player left the booking
+    expect(applySubs([1, 2, 3, 4, 9], [[4, 9, 'in']])).toEqual([9, 1, 2, 3]);                          // 9 added to the paid list since: 4 still out
+    expect(applySubs([1, 2, 3, 4], [[7, 9, 'in']])).toEqual([9, 1, 2, 3, 4]);                          // 7 taken off it since: 9 still plays
+    expect(applySubs([1, 2, 3, 4, 5, 6, 7, 8], [[5, 9, 'in'], [4, 5, 'in']])).toEqual([5, 9, 1, 2, 3, 6, 7, 8]);   // in the order made
+    // More than 12 booked: whoever came in is inside the first 12, and the booked order decides who sits out.
+    const firstTwelve = (list) => list.slice(0, MATCH_DAY_MAX).sort((x, y) => x - y);
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    expect(firstTwelve(applySubs([...range(1, 13), 14], [[1, 14, 'in']]))).toEqual(range(2, 14).filter((id) => id !== 13));   // 14 booked since: 13 still out
+    expect(firstTwelve(applySubs(range(2, 13), [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                          // 1 taken off since: 13 still out
+    expect(firstTwelve(applySubs(range(3, 14), [[1, 99, 'in'], [2, 98, 'in']]))).toEqual([...range(3, 12), 98, 99]);         // two came in, both replaced players since gone
+    expect(firstTwelve(applySubs([...range(2, 13), 99], [[1, 99, 'in']]))).toEqual([...range(2, 12), 99]);                  // paid list rewritten with 99 last
+  });
+
+  // Review of PR #1113: swaps on two courts, two phones at once, and the paid list changing after a swap.
+  it('swaps on two courts are kept in the order made; two phones bringing the same player in at once: one is told', async () => {
+    const more = await t.addPeople(['Gu Seven', 'Hy Eight', 'Io Nine', 'Jo Ten']);
+    const eight = [...ids, more[0], more[1]];
+    await t.call('/api/booked', { slot: TODAY_SLOT, person_id: ids[0], venue: 'pdl', booked: true, start: '19:00', minutes: 90, courts: 2 });
+    await t.call('/api/admin', { action: 'paid', slot: TODAY_SLOT, price: 60, players: eight }, { admin: ADMIN });
+    let gs = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups;
+    expect(gs.map((g) => g.kind)).toEqual(['match', 'match']);
+    const [x, y] = [gs[1].players[0], gs[0].players[0]];                       // one on court 2, then one on court 1
+    expect((await md({ action: 'swap', a: x, b: more[2] })).status).toBe(200);
+    expect((await md({ action: 'swap', a: y, b: x })).status).toBe(200);      // x comes back, in y's place
+    gs = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups;
+    expect(gs.flatMap((g) => g.players).sort()).toEqual([...eight.filter((id) => id !== y), more[2]].sort());
+    // Two phones: each brings Jo in on a different court; the second's write meets the first's on court 1.
+    const [p, q] = [gs[0].players[0], gs[1].players[0]];
+    const set = t.repo.setSessions.bind(t.repo);
+    t.repo.setSessions = async (list, now) => { t.repo.setSessions = set; expect((await md({ action: 'swap', a: q, b: more[3] })).status).toBe(200); return set(list, now); };
+    expect((await md({ action: 'swap', a: p, b: more[3] })).status).toBe(409);
+    const on = (await t.call('/api/state')).json.matchday[TODAY_SLOT].groups.flatMap((g) => g.players);
+    expect(on.filter((id) => id === more[3])).toHaveLength(1);
+  });
+
+  it('a paid list changed after a swap-in keeps who came in and who could not make it', async () => {
+    await levelsAll([3, 3, 3, 3, 3, 3]);
+    await book(ids.slice(0, 4));
+    await md({ action: 'start' });
+    expect((await md({ action: 'swap', a: ids[3], b: ids[4] })).status).toBe(200);
+    // Ed is added to the paid list later, Di still on it: Di stays out.
+    t.exec(`UPDATE booked SET players = '${JSON.stringify(ids.slice(0, 5))}' WHERE slot = '${TODAY_SLOT}'`);
+    let g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4]].sort());
+    // Di is taken off it instead and Fi booked: Ed still plays.
+    t.exec(`UPDATE booked SET players = '${JSON.stringify([ids[0], ids[1], ids[2], ids[5]])}' WHERE slot = '${TODAY_SLOT}'`);
+    g = (await md({ action: 'start' })).json.matchday[TODAY_SLOT].groups[0];
+    expect([...g.players].sort()).toEqual([ids[0], ids[1], ids[2], ids[4], ids[5]].sort());
+    expect((await md({ action: 'start', person_id: ids[4] })).status).toBe(200);           // and can run it
   });
 
   it('5 players: Kings and challengers runs Kevin\'s rules, keeps the points tally, and each game moves levels a quarter', async () => {
@@ -2810,6 +3016,8 @@ describe('scoreView (pure)', () => {
     expect(scoreView({ ...m, kind: 'p3', sets: [[3, 1]], fingerprint: '1,2|3,4|3-1@p3@20:41' }, [], 0).at).toBe('20:41');
     expect(scoreView({ ...m, kind: 'match', sets: [[6, 1], [6, 1]], fingerprint: '1,2|3,4|6-1 6-1#99' }, [], 0)).toMatchObject({ at: null, winner: 'a' });
     expect(scoreView({ ...m, fingerprint: null }, [], 0).at).toBeNull();
+    expect(scoreView({ ...m, kind: 'a20', sets: [[14, 6]], fingerprint: '1,2|3,4|14-6@a20@R3' }, [], 0).at).toBe('Round 3');
+    expect(scoreView({ ...m, kind: 'a20', sets: [[14, 6]], fingerprint: '1,2|3,4|14-6@a20@R12' }, [], 0).at).toBe('Round 12');
   });
   it('feedback is open only on a rated match with a winner, inside a day of it going in', () => {
     const match = { ...m, kind: 'match', sets: [[6, 1], [6, 1]] };

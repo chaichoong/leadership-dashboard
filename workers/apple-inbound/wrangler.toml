@@ -14,3 +14,10 @@ bucket_name = "apple-inbound-attachments"
 [vars]
 AI_MODEL_DEFAULT = "claude-sonnet-4-6"
 AI_MODEL_LIGHT = "claude-haiku-4-5-20251001"
+# Slack paused for everyone (Kevin, 16 Dec 2026): "Let's stop all of the Slack
+# notifications at the moment because they're no longer being used." While this
+# is set, this Worker sends no Slack message to anyone (slack-pause.js). To turn
+# Slack back on, blank it here AND in every Slack Worker
+# (contractor-bot, money-confidence-daily, slack-notify, apple-inbound), then
+# redeploy all four.
+SLACK_PAUSED = "2026-12-16 Kevin: everyone"
