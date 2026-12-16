@@ -937,3 +937,34 @@ result = {"out": out, "calls": calls}`);
     expect(r.calls.comments).toEqual([]);
   });
 });
+
+// Task rec0D9orcFuQmb8I6 (found 19 Nov 2026 in the back-fill dry run): "Payment reference: OReilly ... for
+// George O&#39;Reilly" read as two people. The mail is HTML-encoded and DWP drops the apostrophe from the
+// reference. An invented surname here; every case fails on the reader before the fix.
+describe('an apostrophe surname is one person', () => {
+  const REF = 'Payment reference: OTavish\\nWe received your application for direct rent payments for ';
+  it('reads one tenant whether the apostrophe is &#39;, &#x27;, &apos;, a plain quote or a curly one', () => {
+    const r = py(`result = [d.read_names("x", "${REF}" + n + ".") for n in [
+        "George O&#39;Tavish", "George O&#x27;Tavish", "George O&apos;Tavish", "George O'Tavish", "George O’Tavish"]]`);
+    expect(r.map((x) => x.unsure)).toEqual(['', '', '', '', '']);
+    expect(r.slice(0, 4).map((x) => x.tenant)).toEqual(["George O'Tavish", "George O'Tavish", "George O'Tavish",
+      "George O'Tavish"]);
+    expect(r[4].tenant).toBe('George O’Tavish');
+  });
+
+  it('control: the reference and a different person are still two people', () => {
+    const r = py(`result = d.read_names("x", "${REF}Sam Birch.")`);
+    expect(r.tenant).toBe('');
+    expect(r.unsure).toMatch(/more than one person \(OTavish, Sam Birch\)/);
+  });
+
+  it('the notice comments on the live tenancy of a tenant stored as "George O\'Tavish", no task', () => {
+    const r = py(`
+tenant("recTNOTAVIS000001", "George O'Tavish"); tenancy("recTYOTAVIS000001", ["recTNOTAVIS000001"])
+out = d.record("m9", ctx("${UC}", "${SUBJ}", "${REF}George O&#39;Tavish."), TODAY)
+result = {"out": out, "calls": calls}`);
+    expect(r.out.done).toBe('commented');
+    expect(r.calls.comments.map((c) => c.tenancy)).toEqual(['recTYOTAVIS000001']);
+    expect(r.calls.tasks).toEqual([]);
+  });
+});

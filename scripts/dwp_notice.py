@@ -42,6 +42,7 @@ retry.json beside it (DWP_NOTICE_RETRY overrides it); one lock file per message 
 """
 import contextlib
 import fcntl
+import html
 import importlib.util
 import io
 import json
@@ -155,8 +156,10 @@ def _fold(s):
 
 
 def name_tokens(name):
-    """The words of a person's name, folded, titles and joins dropped: 'Mr J. Bloggs' -> ['j', 'bloggs']."""
-    return [w for w in NAME_WORD_RE.findall(_fold(name)) if w not in TITLES and w not in JOINS]
+    """The words of a person's name, folded, titles and joins dropped: 'Mr J. Bloggs' -> ['j', 'bloggs'].
+    Apostrophes go (task rec0D9orcFuQmb8I6): DWP writes the reference as 'OReilly' for George O'Reilly,
+    so 'o'reilly' and 'oreilly' must be one surname, on the notice and on the tenant record alike."""
+    return [w.replace("'", "") for w in NAME_WORD_RE.findall(_fold(name)) if w not in TITLES and w not in JOINS]
 
 
 def surname_last(tokens):
@@ -248,7 +251,11 @@ def read_names(subject, body):
     people are named, or a name-like run of capitals could not be read cleanly ('Will Alder', 'Jo March',
     'Jo Alder and Sam Birch'): the reader never falls back to part of a name. Otherwise the fullest name
     wins, so a first name on one line can break a tie the surname on another cannot."""
-    text = "%s\n%s" % (subject or "", body or "")
+    # The mail arrives HTML-encoded: O&#39;Reilly failed the name-word match and cut the name in two
+    # (task rec0D9orcFuQmb8I6). Unescape first: &#39; &#x27; &apos; &amp;.
+    subject = html.unescape(str(subject or ""))
+    body = html.unescape(str(body or ""))
+    text = "%s\n%s" % (subject, body)
     names, dropped = [], []
     for rx, src, capitalised, may_be_us in ((PAYMENT_REF_RE, text, False, False), (DIRECT_FOR_RE, text, False, False),
                                             (FOR_NAME_RE, text, True, False), (RE_LINE_RE, str(body or ""), True, True),
