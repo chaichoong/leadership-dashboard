@@ -46,7 +46,8 @@
 //        of a rated score, each of the four marks the other three; 2 matching votes move a player 0.05.
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
-//        the first Kings and challengers game); swap { a, b }; kc-game { group, version, winner: kings|
+//        the first Kings and challengers game); swap { a, b } (b may be anyone on the list: they come in for a,
+//        and stay in when the teams are picked again); kc-game { group, version, winner: kings|
 //        challengers, lost_by, stay_king?, cross? } runs his rules and moves levels a quarter (stay_king and
 //        cross only on a third kings' win in a row with five players); kc-undo { group, version };
 //        kc-tally { group, version, points: { <id>: n } } (Kevin, 28 Nov 2026: no phones on court) types
@@ -55,6 +56,8 @@
 //        tapped, and once the points are in no game can be tapped.
 //   GET  /api/boards -> { ok, today, months: [this month, last month] }   the league boards (Kevin, 28 Nov
 //        2026): climbers, Kings of the month, match wins, best partnership, giant killers, turned up most.
+//   GET  /api/scores?month=YYYY-MM -> { ok, month, scores, older }   one month's scores for the score history
+//        (Kevin, 10 Dec 2026), newest first; older is the month of the newest score before it, or null.
 //   GET  /api/robot/awards (X-Robot-Key) -> { ok, month, text, people }   last month's winners as one text
 //        (text '' when every board is empty), and who is on the list, for the robot's text on the 1st.
 //   GET  /api/robot/setup (X-Robot-Key) -> { ok, people }   who is on the list, for the robot's setup check
@@ -99,7 +102,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-11-28.7';
+export const VERSION = '2026-12-16.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -753,7 +756,22 @@ export const FEEDBACK_STEP = 0.05;
 export const FEEDBACK_MS = 24 * 3600 * 1000;
 export const SCORE_DAYS = 7;           // a score can go in for today and the 6 days before
 export const SCORE_REPEAT_MS = 30 * 60 * 1000;   // the same pairs and games again within this is the same match entered twice
-export const KC_WEIGHT = 0.25;         // Stage 3: a first-to-3 Kings and challengers game counts a quarter
+// Every game counts by the points in it (Kevin, 8 Dec 2026: 8-point games as well as first to 3, "adjust
+// the formulas for both set ups"). A two-set match is about 120 points (about 19 games of about 6.3
+// points), so an hour of either format moves a level about as much as one match.
+export const POINTS_PER_MATCH = 120;
+// whole: the game is over once all its points are played (its name, for the error). rounds: games are told
+// apart by their round, not a start time (Kevin, 16 Dec 2026: the 15 Dec Americano came as rounds 1 to 7).
+export const GAME_FORMATS = {
+  p8: { to: 8, name: '8-point game', whole: 'An 8-point game' },
+  p3: { to: 3, name: 'First to 3' },
+  a20: { to: 20, name: '20-point Americano game', whole: 'A 20-point Americano game', rounds: true },
+};
+export const isPointsGame = (kind) => Object.hasOwn(GAME_FORMATS, String(kind));
+export const isMatchKind = (kind) => !kind || kind === 'match';
+// A first-to-3 Kings and challengers game tapped on match day: about 4 points (it was a quarter of a
+// match until 8 Dec 2026, more than a whole 8-point game).
+export const KC_WEIGHT = 4 / POINTS_PER_MATCH;
 export const VOTES = ['higher', 'expected', 'lower'];
 const r3 = (x) => Math.round(x * 1000) / 1000;
 export const clampLevel = (x) => Math.min(LEVEL_MAX, Math.max(LEVEL_MIN, x));
@@ -772,6 +790,18 @@ export function matchResult(sets) {
   if (completed) winner = setsA > setsB ? 'a' : setsB > setsA ? 'b' : gamesA > gamesB ? 'a' : gamesB > gamesA ? 'b' : null;
   return { setsA, setsB, gamesA, gamesB, completed, finished, winner, half: finished ? 1 : 0.5 };
 }
+// A points game (Kevin, 8 Dec 2026): an 8-point game (or a 20-point Americano game) is finished when all
+// its points are played, and a 4-4 (10-10) has no winner; first to 3 is finished when a pair reaches 3. An
+// unfinished game has no winner (Nettla's rule for a match with no finished set), so it moves no level.
+export function pointsResult(kind, sets) {
+  const [x, y] = (sets && sets[0]) || [0, 0];
+  const { to, whole } = GAME_FORMATS[kind];
+  const finished = whole ? x + y === to : Math.max(x, y) === to && Math.min(x, y) < to;
+  const winner = finished && x !== y ? (x > y ? 'a' : 'b') : null;
+  return { gamesA: x, gamesB: y, finished, winner, half: 1 };
+}
+// The result of any stored score: a points game, or a match by its sets.
+export const resultOf = (m) => (isPointsGame(m.kind) ? pointsResult(m.kind, m.sets) : matchResult(m.sets));
 export const expectedWin = (win, lose) => 1 / (1 + 10 ** ((lose - win) / LEVEL_SCALE));
 export const reliabilityOf = (recent) => Math.min(1, recent / RELIABLE_AT);
 // Lower levels and fewer matches move faster: up to three times for a new player.
@@ -785,6 +815,16 @@ export function levelChanges({ a, b, sets, weight = 1 }) {
   const [gw, gl] = res.winner === 'a' ? [res.gamesA, res.gamesB] : [res.gamesB, res.gamesA];
   const margin = Math.max(0.25, 0.5 + (gw - gl) / (gw + gl));   // a close match counts for less than a clear one
   return { ...res, changes: pairChanges({ win, lose, margin, half: res.half, weight }) };
+}
+// The change for one points game: the same rule as a match, the margin from the points (5-3 counts for
+// less than 8-0), the weight its points out of a match's POINTS_PER_MATCH.
+export function pointsChanges({ a, b, kind, sets }) {
+  const res = pointsResult(kind, sets);
+  if (!res.winner) return { ...res, changes: {} };
+  const [win, lose] = res.winner === 'a' ? [a, b] : [b, a];
+  const [pw, pl] = res.winner === 'a' ? [res.gamesA, res.gamesB] : [res.gamesB, res.gamesA];
+  const margin = Math.max(0.25, 0.5 + (pw - pl) / (pw + pl));
+  return { ...res, changes: pairChanges({ win, lose, margin, weight: (pw + pl) / POINTS_PER_MATCH }) };
 }
 // The change for each player when one pair beat the other: the less likely the win, the bigger it is.
 export function pairChanges({ win, lose, margin = 1, half = 1, weight = 1 }) {
@@ -828,6 +868,24 @@ export function cleanScore(body, people, levels, dates, admin = false) {
   if ([...a, ...b].some((x) => !known.has(x))) return { error: 'One of those players is not on the list' };
   const enteredBy = admin ? (intId(body.entered_by) || 0) : intId(body.entered_by);
   if (!admin && (!enteredBy || ![...a, ...b].includes(enteredBy))) return { error: 'Only someone who played can put the score in' };
+  const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
+  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
+  const rated = body.rated !== false;
+  const unlevelled = () => [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
+  // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started (an Americano
+  // game: its round, sent as R1 to R15), which tells two games with the same pairs and points apart.
+  if (isPointsGame(kind)) {
+    const { to, whole, rounds } = GAME_FORMATS[kind];
+    const pts = body.points;
+    if (!Array.isArray(pts) || pts.length !== 2 || !pts.every((x) => Number.isInteger(x) && x >= 0 && x <= to)) return { error: `Points are whole numbers, 0 to ${to}` };
+    if (pts[0] + pts[1] === 0) return { error: 'Put in the points each pair won' };
+    if (whole && pts[0] + pts[1] > to) return { error: `${whole} has ${to} points in all` };
+    if (kind === 'p3' && pts[0] === to && pts[1] === to) return { error: 'Only one pair can reach 3' };
+    const at = String(body.at || '');
+    if (rounds ? !/^R([1-9]|1[0-5])$/.test(at) : !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return { error: rounds ? 'Which round was it? 1 to 15' : 'When did the game start? A time like 19:30' };
+    if (rated && unlevelled().length) return { error: `${unlevelled().join(', ')} ${unlevelled().length === 1 ? 'has' : 'have'} no level yet: pick one first, or tick Friendly`, status: 409 };
+    return { key, playedOn, a, b, sets: [pts], rated, enteredBy, kind, at };
+  }
   if (!Array.isArray(body.sets) || !body.sets.length || body.sets.length > 3) return { error: 'Put in 1 to 3 sets' };
   const sets = [];
   let wonA = 0, wonB = 0;
@@ -843,9 +901,8 @@ export function cleanScore(body, people, levels, dates, admin = false) {
     if (setDone(x, y)) { if (x > y) wonA += 1; else wonB += 1; }
     sets.push([x, y]);
   }
-  const rated = body.rated !== false;
   if (rated) {
-    const none = [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
+    const none = unlevelled();
     if (none.length) return { error: `${none.join(', ')} ${none.length === 1 ? 'has' : 'have'} no level yet: pick one first, or tick Friendly`, status: 409 };
   }
   return { key, playedOn, a, b, sets, rated, enteredBy };
@@ -863,7 +920,8 @@ export function scoreFingerprint(a, b, sets) {
 }
 // Rated scores in the window, a Kings and challengers game counting a quarter (Kevin, 28 Nov 2026), and a
 // session's points typed in at the end (stored with every player in team_a and nobody in team_b) one.
-export const recentWeight = (m) => (m.kind === 'kc' && m.b.length ? KC_WEIGHT : 1);
+export const recentWeight = (m) => (m.kind === 'kc' && m.b.length ? KC_WEIGHT
+  : isPointsGame(m.kind) ? ((m.sets[0] || [0, 0])[0] + (m.sets[0] || [0, 0])[1]) / POINTS_PER_MATCH : 1);
 const countRecent = (matches, from) => {
   const n = new Map();
   for (const m of matches) if (m.rated && m.playedOn >= from) for (const id of [...m.a, ...m.b]) n.set(id, (n.get(id) || 0) + recentWeight(m));
@@ -874,20 +932,23 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
   const recent = countRecent(matches, addDays(today, -RELIABLE_DAYS));
   // Each player's last change: a score's, or a whole Kings and challengers session's net.
   const last = new Map();
-  const lastSession = new Map();
-  for (const m of [...matches].sort((x, y) => (x.playedOn === y.playedOn ? x.id - y.id : x.playedOn < y.playedOn ? -1 : 1))) {
+  // A Kings and challengers session, or a night's single games, adds up as one change, whatever else
+  // the player played in between (review of the 8 Dec 2026 change).
+  const groupOf = (m) => (m.kind === 'kc' && m.sessionId != null ? `kc:${m.sessionId}` : isPointsGame(m.kind) ? `pt:${m.playedOn}` : `m:${m.id}`);
+  const events = new Map();                       // player -> group -> { sum, at }
+  [...matches].sort((x, y) => (x.playedOn === y.playedOn ? x.id - y.id : x.playedOn < y.playedOn ? -1 : 1)).forEach((m, at) => {
     for (const id of [...m.a, ...m.b]) {
       if (!m.rated || (m.changes[id] == null && m.feedback[id] == null)) continue;
-      const d = r3((m.changes[id] || 0) + (m.feedback[id] || 0));
-      if (m.kind === 'kc' && m.sessionId != null && lastSession.get(id) === m.sessionId) last.set(id, r3(last.get(id) + d));
-      else last.set(id, d);
-      lastSession.set(id, m.kind === 'kc' ? m.sessionId : null);
+      if (!events.has(id)) events.set(id, new Map());
+      const e = events.get(id).get(groupOf(m)) || { sum: 0, at };
+      events.get(id).set(groupOf(m), { sum: r3(e.sum + (m.changes[id] || 0) + (m.feedback[id] || 0)), at });
     }
-  }
+  });
+  for (const [id, byGroup] of events) last.set(id, [...byGroup.values()].sort((x, y) => y.at - x.at)[0].sum);
   // Each player's current run of match wins (friendlies too), newest first, ended by their latest loss.
   const streak = new Map();
   const over = new Set();
-  for (const m of [...matches].filter((x) => x.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1))) {
+  for (const m of [...matches].filter((x) => isMatchKind(x.kind)).sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1))) {
     const r = matchResult(m.sets);
     if (!r.winner) continue;
     const [win, lose] = r.winner === 'a' ? [m.a, m.b] : [m.b, m.a];
@@ -900,15 +961,30 @@ export function computeLevels({ levels, matches, voters = [], today, nowMs }) {
   }));
   const votedBy = new Map();
   for (const v of voters) { if (!votedBy.has(v.match_id)) votedBy.set(v.match_id, new Set()); votedBy.get(v.match_id).add(v.from_id); }
-  const scores = matches.filter((m) => m.kind !== 'kc' && m.playedOn >= addDays(today, -30)).sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1)).map((m) => {
-    const r = matchResult(m.sets);
-    const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
-    return {
-      id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished,
-      changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: m.rated && !!r.winner && nowMs < until, voted: [...(votedBy.get(m.id) || [])],
-    };
-  });
+  const scores = scoreList(matches.filter((m) => m.playedOn >= addDays(today, -30))).map((m) => scoreView(m, [...(votedBy.get(m.id) || [])], nowMs));
   return { players, scores };
+}
+// The scores the page lists: no Kings and challengers taps, newest night first, newest score first.
+const scoreList = (matches) => matches.filter((m) => m.kind !== 'kc').sort((x, y) => (x.playedOn === y.playedOn ? y.id - x.id : x.playedOn < y.playedOn ? 1 : -1));
+// One score as the page shows it, in the last 30 days or an older month (score history, Kevin 10 Dec 2026).
+// A single game carries the time it started, which is part of its stored identity ("...@p8@19:09"); an
+// Americano game carries its round ("...@a20@R3"), shown as "Round 3".
+export function scoreView(m, voted, nowMs) {
+  const r = resultOf(m);
+  const until = Date.parse(m.enteredAt) + FEEDBACK_MS;
+  const stamp = isPointsGame(m.kind) ? (/@(\d\d:\d\d|R\d{1,2})$/.exec(m.fingerprint || '') || [])[1] : null;
+  const at = stamp ? stamp.replace(/^R/, 'Round ') : null;
+  return {
+    id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
+    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
+  };
+}
+// The first day of the month after this one.
+const monthAfter = (month) => { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+// One month's scores for the score history. Feedback is given in the last 30 days' list, never here.
+export async function monthScores(repo, month, nowMs) {
+  const [matches, before] = await Promise.all([repo.listMatchesIn(`${month}-01`, `${monthAfter(month)}-01`), repo.lastScoreBefore(`${month}-01`)]);
+  return { month, scores: scoreList(matches).map((m) => ({ ...scoreView(m, [], nowMs), feedbackOpen: false })), older: before ? before.slice(0, 7) : null };
 }
 
 // ── Match day (Stage 3, Kevin 28 Nov 2026) ──
@@ -1048,7 +1124,9 @@ export function capSession(changes, soFar) {
 }
 // Points typed in at the end of a Kings and challengers session (Kevin, 28 Nov 2026: "people don't have
 // to have their phones on court"): every player on the court, a whole number of points each.
-export const KC_TALLY_STEP = 0.05;     // a level moves this much per point above or below the group's average
+// A level moves this much per point above or below the group's average: about one tapped game's change.
+// It was 0.05 while a tapped game counted a quarter of a match; scaled with KC_WEIGHT on 8 Dec 2026.
+export const KC_TALLY_STEP = 0.007;
 export const KC_TALLY_MAX = 99;
 export function cleanTally(players, raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: "Type each player's points" };
@@ -1108,7 +1186,7 @@ export function monthBoards({ matches, sessions, attendance, month, today }) {
   const won = new Map(), lost = new Map(), pairWon = new Map(), pairPlayed = new Map();
   const upsets = [];
   for (const m of matches) {
-    if (m.kind === 'kc' || !inMonth(m.playedOn)) continue;
+    if (!isMatchKind(m.kind) || !inMonth(m.playedOn)) continue;
     const r = matchResult(m.sets);
     if (!r.winner) continue;
     const [win, lose] = r.winner === 'a' ? [m.a, m.b] : [m.b, m.a];
@@ -1308,6 +1386,15 @@ export function makeRepo(db) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE played_on >= ? AND deleted_at IS NULL ORDER BY played_on, id`).bind(fromDate).all();
       return (r.results || []).map(toMatch);
     },
+    async listMatchesIn(fromDate, toDate) {
+      const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE played_on >= ?1 AND played_on < ?2 AND deleted_at IS NULL ORDER BY played_on, id`).bind(fromDate, toDate).all();
+      return (r.results || []).map(toMatch);
+    },
+    // The day of the newest listed score before a date, or null: where the score history goes next.
+    async lastScoreBefore(date) {
+      const r = await db.prepare("SELECT MAX(played_on) AS d FROM matches WHERE played_on < ?1 AND deleted_at IS NULL AND COALESCE(kind, 'match') != 'kc'").bind(date).first();
+      return (r && r.d) || null;
+    },
     async getMatch(id) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE id = ?`).bind(id).first();
       return r ? toMatch(r) : null;
@@ -1315,6 +1402,23 @@ export function makeRepo(db) {
     async getMatchByKey(key) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE key = ?`).bind(key).first();
       return r ? toMatch(r) : null;
+    },
+    // A night's single games as the guards read them: the newest id, deleted ones too, and how many are live.
+    async nightState(playedOn) {
+      const r = await db.prepare(`SELECT (${NIGHT_SQL('?1')}) AS s`).bind(playedOn).first();
+      return String(r && r.s);
+    },
+    // A single game goes in only while the night is still as read, and the levels move only if it went in
+    // (the row with this request's key exists inside the same transaction). The same key sent twice at
+    // once always tries the insert, so the second one fails on the unique key and changes nothing.
+    async addGame(m, updates, nowIso, seen) {
+      const went = 'EXISTS (SELECT 1 FROM matches WHERE key = ?5)';
+      await db.batch([
+        db.prepare(`INSERT INTO matches (key, played_on, team_a, team_b, sets, rated, kind, entered_by, entered_at, changes, fingerprint) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11 WHERE (${NIGHT_SQL('?2')}) = ?12 OR EXISTS (SELECT 1 FROM matches WHERE key = ?1)`)
+          .bind(m.key, m.playedOn, JSON.stringify(m.a), JSON.stringify(m.b), JSON.stringify(m.sets), m.rated ? 1 : 0, m.kind, m.enteredBy, nowIso, JSON.stringify(m.changes || {}), m.fingerprint, seen),
+        ...updates.filter((u) => u.settle).map((u) => db.prepare(`${PEOPLE_SETTLE_SQL} AND ${went.replace('?5', '?4')}`).bind(u.id, u.settle, u.readActive, m.key)),
+        ...updates.map((u) => db.prepare(`${PEOPLE_LEVEL_SQL} AND ${went}`).bind(u.id, u.delta, u.matches, u.activeAt, m.key)),
+      ]);
     },
     async getLiveMatchByFingerprint(playedOn, fingerprint) {
       const r = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE played_on = ?1 AND fingerprint = ?2 AND deleted_at IS NULL`).bind(playedOn, fingerprint).first();
@@ -1339,9 +1443,11 @@ export function makeRepo(db) {
     // The levels move back only if THIS request marked the score deleted (token), and only from the
     // feedback version it read: a second delete, or a feedback swap landing meanwhile, changes nothing here
     // (the caller reads again and retries).
-    async deleteScore(id, token, feedbackRaw, updates) {
+    async deleteScore(id, token, feedbackRaw, updates, night = null) {
       await db.batch([
-        db.prepare('UPDATE matches SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL AND feedback_changes = ?3').bind(id, token, feedbackRaw),
+        night
+          ? db.prepare(`UPDATE matches SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL AND feedback_changes = ?3 AND (${NIGHT_SQL('?4')}) = ?5`).bind(id, token, feedbackRaw, night.playedOn, night.state)
+          : db.prepare('UPDATE matches SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL AND feedback_changes = ?3').bind(id, token, feedbackRaw),
         ...updates.map((u) => db.prepare(PEOPLE_LEVEL_IF_SQL('deleted_at')).bind(u.id, u.delta, u.matches, null, id, token)),
       ]);
     },
@@ -1821,6 +1927,7 @@ async function addScore(repo, body, dates, nowIso, admin) {
   const clean = cleanScore(body, people, levels, dates, admin);
   if (clean.error) return fail(clean.error, clean.status || 400);
   if (await repo.getMatchByKey(clean.key)) return null;                    // the same form sent twice: already in
+  if (isPointsGame(clean.kind)) return addGame(repo, clean, rows, levels, today, nowIso);
   const base = scoreFingerprint(clean.a, clean.b, clean.sets);
   const nowMs = Date.parse(nowIso);
   const fingerprint = `${base}#${Math.floor(nowMs / SCORE_REPEAT_MS)}`;
@@ -1848,6 +1955,48 @@ async function addScore(repo, body, dates, nowIso, admin) {
   }
   return null;
 }
+const NIGHT_SQL = (on) => `SELECT COALESCE(MAX(id), 0) || ':' || COALESCE(SUM(deleted_at IS NULL), 0) FROM matches WHERE played_on = ${on} AND kind IN (${Object.keys(GAME_FORMATS).map((k) => `'${k}'`).join(', ')})`;
+// One single game (Kevin, 8 Dec 2026). Its identity is its kind, pairs, points and start time, so the
+// same game sent again, from either pair at any time, is refused, and 19:41 and 19:56 can both be 6-2.
+// A night's games move nobody more than KC_SESSION_CAP and count once in a player's tally of scores.
+// The write goes in only if no other game for that night went in since the night was read (the
+// newest game id read), so two games saved at the same moment are taken one after the other.
+async function addGame(repo, clean, rows, levels, today, nowIso) {
+  const fingerprint = `${scoreFingerprint(clean.a, clean.b, clean.sets)}@${clean.kind}@${clean.at}`;
+  for (let tries = 0; tries < 4; tries += 1) {
+    const seen = await repo.nightState(clean.playedOn);
+    const recentMatches = await repo.listMatches(addDays(today, -RELIABLE_DAYS));
+    const night = recentMatches.filter((m) => m.playedOn === clean.playedOn && isPointsGame(m.kind));
+    if (await repo.getMatchByKey(clean.key)) return null;                 // this very form went in meanwhile
+    if (night.some((m) => m.fingerprint === fingerprint)) return fail('That game is already in', 409);
+    // An Americano round: everyone plays once (review, 16 Dec 2026), so a second game for any of the four
+    // in that round is a mistyped round, or the other pair's copy of the same game with a points typo.
+    const players = [...clean.a, ...clean.b];
+    const round = `@${clean.kind}@${clean.at}`;
+    if (GAME_FORMATS[clean.kind].rounds && night.some((m) => String(m.fingerprint || '').endsWith(round) && [...m.a, ...m.b].some((id) => players.includes(id)))) {
+      return fail(`Someone in this game already has a game in round ${clean.at.slice(1)}: check the round`, 409);
+    }
+    const recent = countRecent(recentMatches, addDays(today, -RELIABLE_DAYS));
+    const side = (ids) => ids.map((id) => ({ id, level: levels.get(id), recent: recent.get(id) || 0 }));
+    const soFar = new Map();
+    for (const m of night) for (const [id, d] of Object.entries(m.changes)) soFar.set(Number(id), (soFar.get(Number(id)) || 0) + d);
+    const changes = clean.rated ? capSession(pointsChanges({ a: side(clean.a), b: side(clean.b), kind: clean.kind, sets: clean.sets }).changes, soFar) : {};
+    const byId = new Map(rows.map((l) => [l.id, l]));
+    const updates = Object.entries(changes).map(([id, d]) => {
+      const n = Number(id);
+      return { id: n, settle: r3(levels.get(n) - (byId.get(n).level ?? START_LEVEL)), readActive: byId.get(n).level_active_at, delta: d, matches: night.some((m) => m.changes[n] != null) ? 0 : 1, activeAt: clean.playedOn };
+    });
+    try {
+      await repo.addGame({ ...clean, changes, fingerprint }, updates, nowIso, seen);
+    } catch (e) {
+      if (await repo.getMatchByKey(clean.key)) return null;                // the same form sent twice at once: one game
+      if (await repo.getLiveMatchByFingerprint(clean.playedOn, fingerprint)) return fail('That game is already in', 409);
+      throw e;
+    }
+    if (await repo.getMatchByKey(clean.key)) return null;
+  }
+  return fail('Other games kept going in at the same moment: try again', 409);
+}
 // Kevin's phone: a wrong score comes off, and every change it (and its feedback) made is reversed. A
 // 90-day drop the score settled stays settled, and a level Kevin set by hand after the score is moved
 // by the reversal too: delete a wrong score first, then set the level.
@@ -1857,9 +2006,12 @@ async function deleteScore(repo, id, nowIso) {
     if (!m || m.deletedAt) return tries ? null : fail('No such score', 404);
     if (m.kind === 'kc') return fail('A Kings and challengers game comes off with Undo on its match day', 400);
     const ids = new Set([...Object.keys(m.changes), ...Object.keys(m.feedback)].map(Number));
-    const updates = [...ids].map((pid) => ({ id: pid, delta: -r3((m.changes[pid] || 0) + (m.feedback[pid] || 0)), matches: m.changes[pid] != null ? -1 : 0 }));
+    const others = new Set();
+    const night = isPointsGame(m.kind) ? { playedOn: m.playedOn, state: await repo.nightState(m.playedOn) } : null;
+    if (night) for (const g of await repo.listMatches(m.playedOn)) if (g.id !== m.id && g.playedOn === m.playedOn && isPointsGame(g.kind)) for (const id of Object.keys(g.changes)) others.add(Number(id));
+    const updates = [...ids].map((pid) => ({ id: pid, delta: -r3((m.changes[pid] || 0) + (m.feedback[pid] || 0)), matches: m.changes[pid] != null && !others.has(pid) ? -1 : 0 }));
     const token = `${nowIso}#${Math.random().toString(36).slice(2, 10)}`;
-    await repo.deleteScore(m.id, token, m.feedbackRaw, updates);
+    await repo.deleteScore(m.id, token, m.feedbackRaw, updates, night);
     const after = await repo.getMatch(m.id);
     if (after && after.deletedAt) return null;        // ours, or another delete's: either way reversed once
   }
@@ -1870,6 +2022,7 @@ async function deleteScore(repo, id, nowIso) {
 async function addFeedback(repo, body, nowMs, nowIso) {
   const m = intId(body.match_id) ? await repo.getMatch(intId(body.match_id)) : null;
   if (!m || m.deletedAt) return fail('No such score', 404);
+  if (!isMatchKind(m.kind)) return fail('Feedback is for matches, not single games', 400);
   if (!m.rated || !matchResult(m.sets).winner) return fail('This score changed no level, so it takes no feedback', 400);
   if (nowMs >= Date.parse(m.enteredAt) + FEEDBACK_MS) return fail('Feedback closes 24 hours after the score goes in', 409);
   const four = [...m.a, ...m.b];
@@ -1921,6 +2074,25 @@ async function bookingPlayers(repo, slot, dates) {
   if (paid.length) return { players: paid, courts: b.courts || 1 };
   return { players: playersFor(slot, b.venue, b.person_id, await repo.listVotes(dates[0]), await repo.listPeople()), courts: b.courts || 1 };
 }
+// The booked players with each swap applied in order, so it survives the teams being picked again.
+// [out, in, 'bench']: the two trade places (both booked). [out, in, 'in']: in plays and out does not,
+// whatever the paid list says since (in added to it, or out taken off it). Whoever came onto a court
+// by a swap goes first, so with more than MATCH_DAY_MAX booked they are never the one sitting out.
+export function applySubs(players, subs) {
+  let list = [...players];
+  const kept = new Set();
+  for (const [out, inn, kind] of subs) {
+    if (kind === 'bench') {
+      if (!list.includes(out) || !list.includes(inn)) continue;
+      list = list.map((id) => (id === out ? inn : id === inn ? out : id));
+    } else if (list.includes(inn)) list = list.filter((id) => id !== out);
+    else if (list.includes(out)) list = list.map((id) => (id === out ? inn : id));
+    else list.push(inn);
+    kept.delete(out);
+    kept.add(inn);
+  }
+  return [...list.filter((id) => kept.has(id)), ...list.filter((id) => !kept.has(id))];
+}
 async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.random) {
   const slot = String(body.slot || '');
   const m = SLOT_RE.exec(slot);
@@ -1928,9 +2100,14 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   const booking = await bookingPlayers(repo, slot, dates);
   if (!booking) return fail('That hour is not booked', 404);
   const who = intId(body.person_id);
-  if (!admin && (!who || !booking.players.includes(who))) return fail('Only someone playing can run match day', 400);
   const today = dates[0];
   const [rows, recentMatches, sessions] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.listSessions([slot])]);
+  // Someone who came in for a player who could not make it (Kevin, 13 Dec 2026) stays in when the teams are picked again.
+  // One list, on court 1, in the order the swaps were made.
+  const first = sessions.find((x) => x.no === 1);
+  const subs = (first && first.state.subs) || [];
+  const players = applySubs(booking.players, subs);
+  if (!admin && (!who || !(players.includes(who) || booking.players.includes(who)))) return fail('Only someone playing can run match day', 400);
   const levels = levelMap(rows, today);
   const levelOf = (id) => levels.get(id) ?? null;
   const started = sessions.some((x) => x.kind === 'kc' && ((x.state.games || 0) > 0 || x.state.tallied));
@@ -1938,15 +2115,15 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
   if (action === 'start') {
     if (started) return fail('Kings and challengers has started: the teams stay as they are', 409);
     const mode = body.mode === 'shuffle' ? 'shuffle' : 'fair';
-    const plan = formatPlan(booking.players.length, booking.courts);
+    const plan = formatPlan(players.length, booking.courts);
     if (!plan.groups.length) return fail(plan.note, 400);
     const partners = partnerCounts(recentMatches, addDays(today, -PARTNER_DAYS));
-    const take = booking.players.slice(0, MATCH_DAY_MAX);
-    const sitOut = booking.players.slice(MATCH_DAY_MAX);
+    const take = players.slice(0, MATCH_DAY_MAX);
+    const sitOut = players.slice(MATCH_DAY_MAX);
     const split = splitGroups(take, plan.groups.map((g) => g.size), levelOf, mode, rng);
     const groups = plan.groups.map((g, i) => ({
       no: i + 1, kind: g.kind,
-      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [] },
+      state: { ...(g.kind === 'match' ? { players: split[i], ...bestPairs(split[i], levelOf, partners, mode, rng) } : kcStart(split[i], levelOf, partners, mode, rng)), mode, note: plan.note, sitOut: i === 0 ? sitOut : [], ...(i === 0 && subs.length ? { subs } : {}) },
     }));
     // Replaced only while no Kings and challengers game is in, checked inside the same transaction.
     try { await repo.replaceSessions(slot, groups, nowIso); } catch (e) {
@@ -1962,11 +2139,20 @@ async function handleMatchDay(body, repo, dates, nowIso, admin, rng = Math.rando
     const a = intId(body.a), b = intId(body.b);
     const where = (id) => sessions.find((x) => (x.state.players || []).includes(id));
     const sa = where(a), sb = where(b);
-    if (!a || !b || a === b || !sa || !sb) return fail('Pick two players on match day to swap', 400);
+    if (!a || !b || a === b || !sa) return fail('Pick two players on match day to swap', 400);
+    // b not on a court: someone sitting out, or anyone on the list coming in for a player who cannot make it.
+    const benched = sessions.find((x) => (x.state.sitOut || []).includes(b));
+    if (!sb && !benched && !(await repo.getPerson(b))) return fail('That player is not on the list', 404);
     const swap = (list) => (list || []).map((id) => (id === a ? b : id === b ? a : id));
-    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }) });
-    const both = sa === sb ? [sa] : [sa, sb];
-    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: next(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
+    // A swap with someone not on a court is kept on court 1, which is always written too, so two phones
+    // bringing people in at once clash there and one is told.
+    const noted = !sb ? [a, b, benched ? 'bench' : 'in'] : null;
+    const next = (x) => ({ ...x.state, players: swap(x.state.players), ...(x.kind === 'match' ? { a: swap(x.state.a), b: swap(x.state.b) } : { kings: swap(x.state.kings), challengers: swap(x.state.challengers), queue: swap(x.state.queue), points: Object.fromEntries(swap(x.state.players).map((id) => [id, 0])) }),
+      ...(x === benched ? { sitOut: swap(x.state.sitOut) } : {}), ...(noted && x === first ? { subs: [...(x.state.subs || []), noted] } : {}) });
+    const both = [...new Set([sa, sb || benched, noted ? first : null].filter(Boolean))];
+    // Court 1 is written as it was read when only its swap list changes.
+    const stateOf = (x) => (x === sa || x === sb || x === benched ? next(x) : { ...x.state, subs: [...(x.state.subs || []), noted] });
+    if (!(await repo.setSessions(both.map((x) => ({ id: x.id, version: x.version, state: stateOf(x) })), nowIso))) return fail('Someone else changed match day: here is the latest', 409);
     return null;
   }
   if (!session || session.kind !== 'kc') return fail('Pick a Kings and challengers court', 400);
@@ -2273,9 +2459,10 @@ async function loadState(env, repo, nowMs, admin = false) {
 }
 // Everyone's page: the league table and the last month's scores.
 async function loadLevels(repo, today, nowMs) {
-  const [levels, matches] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS))]);
+  const [levels, matches, before] = await Promise.all([repo.listLevels(), repo.listMatches(addDays(today, -RELIABLE_DAYS)), repo.lastScoreBefore(addDays(today, -30))]);
   const voters = await repo.listFeedback(matches.filter((m) => m.playedOn >= addDays(today, -30)).map((m) => m.id));
-  return computeLevels({ levels, matches, voters: voters.map((v) => ({ match_id: v.match_id, from_id: v.from_id })), today, nowMs });
+  // older: the month the score history's "Show <month>" button loads first, or null when nothing is older.
+  return { ...computeLevels({ levels, matches, voters: voters.map((v) => ({ match_id: v.match_id, from_id: v.from_id })), today, nowMs }), older: before ? before.slice(0, 7) : null };
 }
 
 // The league boards for this month and last month (28 Nov 2026), read once when the page opens.
@@ -2402,6 +2589,11 @@ export async function handleRequest(request, env, ctx, repo, deps = {}) {
     if (path === '/api/boards' && request.method === 'GET') {
       const today = londonDates(nowMs)[0];
       return json({ ok: true, today, months: await loadBoards(repo, today) });
+    }
+    if (path === '/api/scores' && request.method === 'GET') {
+      const month = url.searchParams.get('month') || '';
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail('Pick a month like 2026-11', 400);
+      return json({ ok: true, ...(await monthScores(repo, month, nowMs)) });
     }
     if (path === '/api/state' && request.method === 'GET') {
       const state = await loadState(env, repo, nowMs, admin);

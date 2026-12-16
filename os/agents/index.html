@@ -200,6 +200,9 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 /* Instinct does this (7 Dec 2026): last on the not-yet row, a hand-over rather than a date. */
 .apv-instinct{display:flex;align-items:center;gap:5px}
 .apv-instinct-btn{border-color:var(--accent);color:var(--accent);font-weight:var(--fw-semibold)}
+.apv-instinct-hint{flex-basis:100%;font-size:var(--fs-xs);color:var(--text-secondary)}
+.apv-instinct-hint[data-apv-instinct-ask]{color:var(--accent);font-weight:var(--fw-semibold)}
+.apv-note.apv-note-ask{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
 .apv-instinct-back{border:1px solid var(--info-border);background:var(--info-bg);color:var(--info);border-radius:var(--radius-md);padding:8px 12px;font-size:var(--fs-xs);font-weight:var(--fw-semibold);margin-bottom:8px}
 .apv-defer-on{display:flex;align-items:center;gap:5px;font-size:var(--fs-xs);color:var(--text-muted)}
 .apv-defer-on input{font-family:inherit;font-size:var(--fs-xs);padding:3px 6px;color:var(--text-primary);
@@ -253,6 +256,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 }
 .apv-card.apv-saving{opacity:.6;pointer-events:none}
 .apv-state{display:flex;align-items:center;gap:10px;border-radius:var(--radius-md);padding:10px 14px;font-size:var(--fs-sm);font-weight:var(--fw-semibold)}
+.apv-state > span{min-width:0;overflow-wrap:anywhere}   /* a long link in his note wraps, so Undo stays on screen */
 .apv-state.saving{background:var(--bg-subtle);color:var(--text-secondary)}
 .apv-state.saved{background:var(--success-bg);color:var(--success)}
 .apv-state.failed{background:var(--danger-bg);color:var(--danger)}
@@ -644,7 +648,7 @@ html.home-embed .main{max-width:none;margin:0;padding:0}
 <!-- Shared accuracy scoring (per agent PER TASK TYPE) — same maths as the
      Leadership Dashboard card. Pure IIFE, safe to load here. -->
 <script src="../../js/agent-accuracy.js?v=9"></script>
-<script src="../../js/automations-data.js?v=30"></script>
+<script src="../../js/automations-data.js?v=31"></script>
 <script src="../../js/mcp-tools-data.js?v=1"></script>
 <script src="../../js/sync-bar.js?v=6"></script>
 <!-- A tab older than the live page reloads instead of saving a decision (7 Oct 2026). -->
@@ -2975,11 +2979,11 @@ function apvCardHtml(t){
             ${apvDecideForHtml(t)}
             ${signIn ? `<div class="apv-actions" data-apv-signin-actions>
                 <a class="btn btn-success" href="${esc(apvSignInLink(signIn))}" title="Opens the Robot sign-in app on your Mac at this site. Sign in, then Cmd+Q.">Sign in now</a>
-                ${apvNoteRowHtml(t.id, 'Optional note. Kept with a knock-back or a close.', false)}
+                ${apvNoteRowHtml(t.id, apvInstinctAnswerWanted(t) ? APV_INSTINCT_ANSWER : 'Optional note. Kept with a knock-back or a close.', false)}
             </div>
             ${apvReasonChips(t.id)}` : `<div class="apv-actions">
                 <button class="btn btn-success" data-apv-btn onclick="agDecide('${t.id}','Approved as-is')" title="Approved as it is. The agent carries it out.">Approve</button>
-                ${apvNoteRowHtml(t.id, 'Feedback or an edit for the agent', true)}
+                ${apvNoteRowHtml(t.id, apvInstinctAnswerWanted(t) ? APV_INSTINCT_ANSWER : 'Feedback or an edit for the agent', true)}
                 <button class="btn" data-apv-btn onclick="agDecide('${t.id}','Approved with minor edits')" title="Approved, but you tidied it first. Say the edit in the box; the agent applies exactly that. Still counts as accurate.">Approve with minor edits</button>
                 <button class="btn" data-apv-btn onclick="agDecide('${t.id}','Changes requested')" title="Goes back to the agent to redo. Say what needs changing in the box. The agent must answer every point you make.">Request changes</button>
             </div>
@@ -3123,7 +3127,7 @@ function apvStepCardHtml(t, ys){
         <div class="apv-decide" data-apv-decide>
             ${apvDecideForHtml(t)}
             <div class="apv-actions" data-apv-step-actions>
-                ${apvNoteRowHtml(t.id, ys.robot ? "Only if you can't: say why (no account, no password, the wrong site)" : "What proves it is done (the receipt, the reference, where the signed copy went), or why you can't do it", true, false)}
+                ${apvNoteRowHtml(t.id, apvInstinctAnswerWanted(t) ? APV_INSTINCT_ANSWER + (ys.robot ? '' : ' Or say what proves it is done.') : ys.robot ? "Only if you can't: say why (no account, no password, the wrong site)" : "What proves it is done (the receipt, the reference, where the signed copy went), or why you can't do it", true, false)}
                 ${ys.robot ? '' : `<button class="btn btn-success" data-apv-step-done onclick="apvStepDone('${t.id}')" title="Tells the robot you have done your step. It checks your proof, then the agent finishes the job.">Done, here is the proof</button>`}
                 <button class="btn" data-apv-step-cant onclick="apvStepCant('${t.id}')" title="Goes back to the agent as Request changes, with your reason, to find another way. Say in the box why you can't do it.">I can't do this</button>
             </div>
@@ -3510,6 +3514,7 @@ function apvDeferRow(taskId){
             <button class="apv-defer-btn apv-instinct-btn" data-apv-btn data-apv-instinct onclick="agInstinct('${taskId}')"
                 title="Hands it to Instinct, your WhatsApp assistant. Instinct finds it within 30 minutes and does it. Anything in the box goes to Instinct as your instruction. If it cannot do it, it sends the card back here with its reason. If nothing happens, it comes back here on ${esc(apvDeferDateLabel(apvDatePlus(APV_INSTINCT_DAYS)))}.">Instinct does this</button>
         </span>
+        <span class="apv-instinct-hint" data-apv-instinct-hint>${esc(APV_INSTINCT_HINT)}</span>
     </div>`;
 }
 
@@ -4768,6 +4773,12 @@ const APV_DEFER_OPTIONS = [
 // Two days, because a knock-back is a whole day: it is back on the second morning, 24 to 48 hours on.
 const APV_INSTINCT_MARK = 'WITH INSTINCT';
 const APV_INSTINCT_DAYS = 2;
+const APV_INSTINCT_HINT = 'Your note in the box goes to Instinct as its instruction, saved on the task.';
+const APV_INSTINCT_ASK = 'Type what Instinct should do in the box, then press Instinct does this again. Or press it again to send the card with no note.';
+const APV_INSTINCT_ANSWER = 'Answer Instinct here, then press Instinct does this.';
+const APV_INSTINCT_DBL_MS = 700;
+// A card Instinct sent back with words: the box asks for his answer, which the next hand-over carries.
+function apvInstinctAnswerWanted(t){ const b = apvInstinctBack(t); return !!(b && b.said); }
 
 // The hand-over line, read exactly as Instinct's own formula reads it, so the page and Instinct never
 // disagree about whose a card is (review of PR 1096): the NEWEST line of Feedback History, trailing
@@ -4931,7 +4942,29 @@ function agDefer(taskId, days){
 window.agDefer = agDefer;
 
 // Instinct does this, on any card (Kevin, 8 Dec 2026). Instinct says itself when it cannot do one.
+// THE NOTE IS THE INSTRUCTION, AND AN EMPTY BOX ASKS FIRST (Kevin, 14 Dec 2026). Of 11 hand-overs from
+// 10 to 14 Dec only one carried a note: the only word that the box went to Instinct was the button's
+// tooltip, which a phone never shows, so Instinct worked from the card alone and came back asking. A
+// line under the button now says so, and the first press on an empty box writes nothing: it marks the
+// box and says what to do. The second press hands it over with no note, because Instinct can do a
+// plain card on its own. The ask lives on the card itself, so a queue redraw asks again.
 function agInstinct(taskId){
+    const card = document.querySelector(`[data-apv-card="${taskId}"]`);
+    const noteEl = document.getElementById('apvNote-'+taskId);
+    const hint = card && card.querySelector('[data-apv-instinct-hint]');
+    if(noteEl && hint && !noteEl.value.trim()){
+        // A double-click is one press: the second click of it neither hands over nor asks again.
+        if(hint.hasAttribute('data-apv-instinct-ask') && Date.now() - Number(hint.dataset.askedAt || 0) < APV_INSTINCT_DBL_MS) return;
+    }
+    if(noteEl && hint && !noteEl.value.trim() && !hint.hasAttribute('data-apv-instinct-ask')){
+        hint.setAttribute('data-apv-instinct-ask', '');
+        hint.dataset.askedAt = String(Date.now());
+        hint.textContent = APV_INSTINCT_ASK;
+        noteEl.classList.add('apv-note-ask');
+        noteEl.placeholder = 'What should Instinct do?';
+        noteEl.focus({ preventScroll: true });
+        return;
+    }
     apvDeferNow(taskId, apvDatePlus(APV_INSTINCT_DAYS), true);
 }
 window.agInstinct = agInstinct;
@@ -5034,7 +5067,7 @@ async function apvDeferNow(taskId, until, instinct){
         }]).sort(apvReturnOrder);
         apvRefreshDeferredLane();
         apvShowSaved(taskId, t, instinct
-                ? `With Instinct. If it cannot do it, the card comes back with its reason. If nothing happens, it is back here on ${apvDeferWhenLabel(until)}.`
+                ? `With Instinct, ${note ? `with your note: "${note}"` : 'with no note'}. If it cannot do it, the card comes back with its reason. If nothing happens, it is back here on ${apvDeferWhenLabel(until)}.`
                 : `Knocked back to ${apvDeferWhenLabel(until)}. It comes back on its own ${later ? 'then' : 'that day'}.`,
             // Undo puts back what Instinct last said too, which the hand-over cleared, but only words the
             // card was showing: a note from an earlier round stays cleared, or the undone hand-over line

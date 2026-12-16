@@ -29,6 +29,8 @@
 // TEAM map — kept in sync with the web app's TEAM constant. slackEmail
 // override applies to members whose Slack-registered email differs from
 // their Airtable collaborator email.
+import { slackPaused, pausedNote } from './slack-pause.js';
+
 const TEAM = [
     { name: 'Kevin Brittain',   email: 'kevin@runpreneur.org.uk' },
     { name: 'Mica Albovias',    email: 'micaa.work@gmail.com' },
@@ -77,6 +79,16 @@ async function handleNotify(request, env) {
     const cleanName = String(taskName).trim();
     if (!cleanName || cleanName === '(Untitled)') {
         return json({ error: 'Task name placeholder rejected (was "' + cleanName + '").' }, 400, corsHeaders);
+    }
+
+    // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js). A 200, never an
+    // error: the dashboard's 48-hour catch-up and the prospect reply watch must not
+    // retry a message that is meant not to go. Answered before the token and the
+    // lookup, so a revoked token or an unknown person can never turn a paused send
+    // into an error the dashboard catch-up retries. lookup-only still reads Slack.
+    if (action !== 'lookup-only' && slackPaused(env)) {
+        console.log('[slack-paused]', pausedNote('a task DM (' + (action || 'assigned') + ')'));
+        return json({ ok: true, paused: true }, 200, corsHeaders);
     }
 
     const token = env.SLACK_BOT_TOKEN;
