@@ -92,7 +92,7 @@ describe('agent-browser.js keeps the retired sites off', () => {
   it('`sites --retired` prints the retired list as JSON', () => {
     const r = cli(home(), ['sites', '--retired']);
     expect(r.code, r.err).toBe(0);
-    expect(JSON.parse(r.out).map(x => x.host)).toEqual(['swintonbusiness.acturis.com', 'everywhen.co.uk']);
+    expect(JSON.parse(r.out).map(x => x.host)).toEqual(['swintonbusiness.acturis.com', 'everywhen.co.uk', 'my.utilita.co.uk']);
   });
 
   it('hostAllowed is false for each retired host, and true for RightSure and an unrelated listed host', () => {
@@ -285,7 +285,8 @@ describe('a click, a redirect, a tab or an image never reaches a retired host in
     expect(args[0]).toBe('--mute-audio');
     expect(args.filter(a => a.startsWith('--host-resolver-rules='))).toHaveLength(1);
     expect(args[1]).toBe('--host-resolver-rules=MAP swintonbusiness.acturis.com ~NOTFOUND, MAP *.swintonbusiness.acturis.com ~NOTFOUND, '
-      + 'MAP everywhen.co.uk ~NOTFOUND, MAP *.everywhen.co.uk ~NOTFOUND, MAP keep.test 127.0.0.1');
+      + 'MAP everywhen.co.uk ~NOTFOUND, MAP *.everywhen.co.uk ~NOTFOUND, '
+      + 'MAP my.utilita.co.uk ~NOTFOUND, MAP *.my.utilita.co.uk ~NOTFOUND, MAP keep.test 127.0.0.1');
   });
 
   it('the test switches take .test and .example names only, the resolver only 127.0.0.1, and the list only grows', () => {
@@ -297,7 +298,7 @@ describe('a click, a redirect, a tab or an image never reaches a retired host in
     }
     const ok = spawnSync(process.execPath, [SCRIPT, 'sites', '--retired'], { env: { ...t.env, AGENT_RETIRED_SITES_TEST: 'retired.test' }, encoding: 'utf8' });
     expect(ok.status, ok.stderr).toBe(0);
-    expect(JSON.parse(ok.stdout).map(x => x.host)).toEqual(['swintonbusiness.acturis.com', 'everywhen.co.uk', 'retired.test']);
+    expect(JSON.parse(ok.stdout).map(x => x.host)).toEqual(['swintonbusiness.acturis.com', 'everywhen.co.uk', 'my.utilita.co.uk', 'retired.test']);
     const prev = process.env.AGENT_BROWSER_TEST_RESOLVER;
     try {
       for (const bad of ['everywhen.co.uk=127.0.0.1', 'a.test=10.0.0.1', 'a.test', 'a.test=127.0.0.1=x', 'evil.com=127.0.0.1']) {

@@ -73,6 +73,7 @@
 //           POST /approvals/purge?key=…&match=… (deletes the bot's own posts)
 //           guarded by APPROVALS_ADMIN_KEY
 import { runApprovalSweep, approvalsDiag, purgeApprovalPosts, rewriteApprovalPost } from './approvals.js';
+import { slackPaused, pausedNote } from './slack-pause.js';
 
 // ─── CONFIGURATION ────────────────────────────────────────────────────
 
@@ -246,6 +247,11 @@ export default {
             }
             // Remove the bot's own test posts from the approvals channel.
             // Requires ?match=… so it can never wipe the channel wholesale.
+            // Both of these write to Slack (chat.delete, chat.update), so the pause
+            // refuses them like every other sender (16 Dec 2026).
+            if ((url.pathname === '/approvals/purge' || url.pathname === '/approvals/rewrite') && slackPaused(env)) {
+                return Response.json({ ok: true, paused: true, note: pausedNote(url.pathname) });
+            }
             if (url.pathname === '/approvals/purge') {
                 try {
                     return Response.json(await purgeApprovalPosts(env, url.searchParams.get('match')));
@@ -345,6 +351,16 @@ export default {
             // route it. Keeps a clear breadcrumb of "Slack sent X, we
             // did Y" in the worker logs without dumping full payloads.
             const why = shouldHandle(evt);
+            // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js): every
+            // route below answers in Slack, so the event is acknowledged and logged,
+            // never routed (future-proofing: shouldHandle admits only DM thread replies
+            // today). The exception: a reply in an old task DM thread is still
+            // saved as a comment on the task (handleDmThreadReply posts nothing to
+            // Slack while paused), so nobody's words are lost.
+            if (why && slackPaused(env) && !(evt.channel_type === 'im' && evt.thread_ts)) {
+                console.log('[slack-paused]', pausedNote('the reply fan-out for a Slack event'), 'channel_type=', evt.channel_type);
+                return new Response('ok', { status: 200 });
+            }
             console.log('[event_callback]',
                 'type=', evt.type,
                 'channel_type=', evt.channel_type,
@@ -892,6 +908,7 @@ async function handleDmThreadReply(evt, env) {
     if (!commentRes.ok) {
         const errText = await commentRes.text();
         console.error('[dm-thread] Airtable comment POST failed', commentRes.status, errText);
+        if (slackPaused(env)) return;
         try {
             await fetch(SLACK_POST_URL, {
                 method: 'POST',
@@ -924,6 +941,12 @@ async function handleDmThreadReply(evt, env) {
     const assignee = fields[FIELD.assignee];
     if (assignee && assignee.email) recipients.add(assignee.email);
     if (actorAirtableEmail) recipients.delete(actorAirtableEmail);
+
+    // Slack paused (16 Dec 2026): the comment is saved above; no fan-out, no reaction.
+    if (slackPaused(env)) {
+        console.log('[slack-paused]', pausedNote('the comment fan-out and the tick reaction'), 'task=', taskId);
+        return;
+    }
 
     // 6. Fan out a 'comment' DM to each remaining recipient.
     for (const email of recipients) {
