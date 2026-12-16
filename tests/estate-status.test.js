@@ -172,9 +172,9 @@ describe('the robot-signins row', () => {
     try {
       const f = (name, body) => { const p = resolve(dir, name); writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body)); return p; };
       const sites = f('sites.json', {
-        'my.utilita.co.uk': { label: 'Utilita', login: true, profiles: [
-          { profile: 'utilita-apt1', label: 'Flat 1', loginUrl: 'https://my.utilita.co.uk/energy' },
-          { profile: 'utilita-apt2', label: 'Flat 2', loginUrl: 'https://my.utilita.co.uk/energy' }] },
+        'meters.example': { label: 'Meters', login: true, profiles: [
+          { profile: 'utilita-apt1', label: 'Flat 1', loginUrl: 'https://meters.example/energy' },
+          { profile: 'utilita-apt2', label: 'Flat 2', loginUrl: 'https://meters.example/energy' }] },
         'www.strava.com': { label: 'Strava', login: true },
       });
       const keep = f('status.json', { at: '2026-09-25T06:40:05+01:00', sites: {
@@ -209,7 +209,7 @@ print(json.dumps(row))`;
       expect(by.HMRC.state).toBe('on-demand');
       expect(by['Flat 1']).toMatchObject({ profile: 'utilita-apt1', state: 'signed-in', how: 'hourly read', at: '2026-09-25T09:05:25.000Z' });
       expect(by['Flat 2']).toMatchObject({ profile: 'utilita-apt2', state: 'signed-out' });
-      expect(p.lines.some((l) => l.host === 'my.utilita.co.uk' && l.profile === 'default')).toBe(false);
+      expect(p.lines.some((l) => l.host === 'meters.example' && l.profile === 'default')).toBe(false);
       expect(p.unlisted).toContain('Strava');
       expect(row.detail).toMatch(/signed out \(/);
     } finally { rmSync(dir, { recursive: true, force: true }); }

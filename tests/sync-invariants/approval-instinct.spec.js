@@ -14,6 +14,19 @@ const APPROVAL_OUTCOME = 'fldrHBSr6qoUfaKuZ';
 const APPROVED_AT = 'fldr4Mvf2RzKvhZhi';
 const STATUS = 'fldx4qCw17UfrKpaN';
 const INSTINCT_NOTE = 'fldgVzejJt2mLrdrh';
+const HINT = 'Your note in the box goes to Instinct as its instruction, saved on the task.';
+const ANSWER = 'Answer Instinct here, then press Instinct does this.';
+
+// An empty box asks first (14 Dec 2026): the first press writes nothing, the second hands it over.
+// A second press inside APV_INSTINCT_DBL_MS (700 ms) is the tail of a double-click, so a real second
+// press comes after it, as his does once he has read the line.
+const SECOND_PRESS_MS = 800;
+async function handOverEmpty(c) {
+  await c.locator('[data-apv-instinct]').click();
+  await expect(c.locator('[data-apv-instinct-hint][data-apv-instinct-ask]')).toBeVisible();
+  await c.page().waitForTimeout(SECOND_PRESS_MS);
+  await c.locator('[data-apv-instinct]').click();
+}
 // The regex in the formula Instinct runs to find its list (its standing message and the brain note
 // carry the formula word for word): the newest line of Feedback History is the hand-over. JavaScript's
 // $ without the m flag is the end of the text, as RE2's is, so this reads a history as Airtable does.
@@ -69,6 +82,12 @@ test('the button is on every card: ordinary, tier 1, a sign-in card and a Your s
   await expect(page.locator('[data-apv-card="recInstSignIn"] [data-apv-instinct]')).toHaveCount(1);
   await expect(page.locator('[data-apv-card="recInstStep"] [data-apv-step-done]')).toHaveCount(1);
   await expect(page.locator('[data-apv-card="recInstStep"] [data-apv-instinct]')).toHaveCount(1);
+  // A line he can see on a phone, not a tooltip, says the box is Instinct's instruction (14 Dec 2026).
+  for (const id of ['recApvA2', 'recApvA1', 'recInstSignIn', 'recInstStep']) {
+    const hint = page.locator(`[data-apv-card="${id}"] [data-apv-instinct-hint]`);
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText(HINT);
+  }
 });
 
 test('a tier 1 card and a Your step card hand over the same way', async ({ page }) => {
@@ -136,16 +155,29 @@ test('one click hands it to Instinct: a two-day knock-back marked WITH INSTINCT,
   expect(comments[0]).toMatch(/^Knocked back by Kevin until /);
   expect(comments[0]).toContain('WITH INSTINCT');
   // Saved where his eye is, and on the knocked-back list as With Instinct.
-  await expect(c.locator('[data-apv-state="saved"]')).toContainText('With Instinct');
+  await expect(c.locator('[data-apv-state="saved"]')).toContainText('With Instinct, with your note: "Book the earliest slot on Thursday."');
   await expect(page.locator('.apv-later summary')).toContainText('1 knocked back');
   await page.locator('.apv-later summary').click();
   await expect(page.locator('.apv-later [data-apv-later-instinct]')).toContainText('With Instinct: Book the earliest slot on Thursday.');
 });
 
-test('with an empty note box the hand-over still lands on Instinct\'s list', async ({ page }) => {
-  const { patches } = await openQueue(page, defaultFixtures());
-  await page.locator('[data-apv-card="recApvB1"] [data-apv-instinct]').click();
+test('with an empty note box the first press asks, writes nothing, and the second hands it over', async ({ page }) => {
+  const { patches, comments } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvB1"]');
+  await c.locator('[data-apv-instinct]').click();
+  const hint = c.locator('[data-apv-instinct-hint]');
+  await expect(hint).toHaveAttribute('data-apv-instinct-ask', '');
+  await expect(hint).toHaveText(/^Type what Instinct should do in the box, then press Instinct does this again\. Or press it again to send the card with no note\.$/);
+  const box = c.locator('#apvNote-recApvB1');
+  await expect(box).toHaveClass(/apv-note-ask/);
+  await expect(box).toHaveAttribute('placeholder', 'What should Instinct do?');
+  await expect(box).toBeFocused();
+  await page.waitForTimeout(SECOND_PRESS_MS);
+  expect(patches.filter((p) => p.id === 'recApvB1')).toHaveLength(0);   // nothing written
+  expect(comments).toHaveLength(0);
+  await c.locator('[data-apv-instinct]').click();
   await expect.poll(() => patches.some((p) => p.id === 'recApvB1')).toBe(true);
+  await expect(c.locator('[data-apv-state="saved"]')).toContainText('With Instinct, with no note.');
   const history = String(patches.find((p) => p.id === 'recApvB1').fields[TF.feedbackHistory]);
   expect(history).toMatch(new RegExp(`\\] Knocked back to ${isoPlus(2)}: WITH INSTINCT$`));
   expect(history).toMatch(INSTINCT_LIST_LINE);
@@ -154,7 +186,7 @@ test('with an empty note box the hand-over still lands on Instinct\'s list', asy
 test('Undo takes the hand-over back: the date is cleared and the card is back', async ({ page }) => {
   const { patches } = await openQueue(page, defaultFixtures());
   const c = page.locator('[data-apv-card="recApvA2"]');
-  await c.locator('[data-apv-instinct]').click();
+  await handOverEmpty(c);
   await expect.poll(() => patches.filter((p) => p.id === 'recApvA2').length).toBe(1);
   await c.locator('[data-apv-undo]').click();
   await expect.poll(() => patches.filter((p) => p.id === 'recApvA2').length).toBe(2);
@@ -187,7 +219,7 @@ test('Undo puts back only what Instinct said on this round', async ({ page }) =>
   await expect(page.locator('[data-apv-card="recUndoOld"] [data-apv-instinct-back]')).toHaveCount(0);
   for (const [id, back] of [['recUndoShown', 'BLOCKED: it needs a payment.'], ['recUndoOld', null]]) {
     const c = page.locator(`[data-apv-card="${id}"]`);
-    await c.locator('[data-apv-instinct]').click();
+    await handOverEmpty(c);
     await expect.poll(() => patches.filter((p) => p.id === id).length).toBe(1);
     expect(patches.find((p) => p.id === id).fields[INSTINCT_NOTE]).toBeNull();
     await c.locator('[data-apv-undo]').click();
@@ -368,4 +400,91 @@ test('the page and Instinct\'s formula agree on every shape of the last line', a
   const formulaSays = lines.map((l) => INSTINCT_LIST_LINE.test(l));
   expect(pageSays).toEqual(formulaSays);
   expect(formulaSays).toEqual([true, true, true, true, true, true, false, false, false, false, false, false, false]);
+});
+
+test('a note typed after the ask goes with the hand-over, word for word and escaped on the strip', async ({ page }) => {
+  const { patches } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvB1"]');
+  await c.locator('[data-apv-instinct]').click();
+  await expect(c.locator('[data-apv-instinct-hint][data-apv-instinct-ask]')).toBeVisible();
+  expect(patches.filter((p) => p.id === 'recApvB1')).toHaveLength(0);
+  await c.locator('#apvNote-recApvB1').fill('Monthly, to <b>Major</b> only.');
+  await c.locator('[data-apv-instinct]').click();
+  await expect.poll(() => patches.filter((p) => p.id === 'recApvB1').length).toBe(1);
+  const history = String(patches.find((p) => p.id === 'recApvB1').fields[TF.feedbackHistory]);
+  expect(history).toMatch(new RegExp(`\\] Knocked back to ${isoPlus(2)}: WITH INSTINCT: Monthly, to <b>Major</b> only\\.$`));
+  expect(history).toMatch(INSTINCT_LIST_LINE);
+  const strip = c.locator('[data-apv-state="saved"]');
+  await expect(strip).toContainText('With Instinct, with your note: "Monthly, to <b>Major</b> only."');
+  await expect(strip.locator('b')).toHaveCount(0);
+});
+
+test('a note already in the box hands over on the first press, with no ask', async ({ page }) => {
+  const { patches } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvB1"]');
+  await c.locator('#apvNote-recApvB1').fill('Reply yes.');
+  await c.locator('[data-apv-instinct]').click();
+  await expect.poll(() => patches.filter((p) => p.id === 'recApvB1').length).toBe(1);
+  expect(String(patches.find((p) => p.id === 'recApvB1').fields[TF.feedbackHistory])).toMatch(/: WITH INSTINCT: Reply yes\.$/);
+});
+
+test('a card Instinct sent back with words asks for his answer in the box; any other card keeps its own words', async ({ page }) => {
+  const fx = defaultFixtures();
+  fx.approvals.push(
+    card('recAskBlocked', 'Send the example room update', 'Draft: the update.', {
+      [TF.feedbackHistory]: `[2026-12-14 17:41] Knocked back to ${isoPlus(2)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+      [INSTINCT_NOTE]: 'BLOCKED: monthly or every two months?',
+    }),
+    card('recAskStep', 'ACCOUNTS: Example Ltd code',
+      "YOUR STEP: Order the code.\n\n----- The agent's work, as you approved it -----\n\nStaged.", {
+        [APPROVAL_OUTCOME]: 'Approved as-is', [APPROVED_AT]: '2026-12-04T09:00:00.000Z', [TF.deferredUntil]: isoPlus(0),
+        [TF.notes]: '[6 Dec 2026 09:00 — agent-dispatch] BLOCKER OPEN (KEVIN): order the code',
+        [TF.feedbackHistory]: `[2026-12-10 11:23] Knocked back to ${isoPlus(2)}: WITH INSTINCT`,
+        [INSTINCT_NOTE]: 'BLOCKED: post the code to the registered office?',
+      }),
+    card('recAskSignIn', 'File the example confirmation statement',
+      'Verified.\nSIGN-IN NEEDED: Companies House WebFiling (https://ewf.companieshouse.gov.uk/seclogin?tc=1)', {
+        [TF.feedbackHistory]: `[2026-12-14 09:00] Knocked back to ${isoPlus(2)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+        [INSTINCT_NOTE]: 'BLOCKED: which account?',
+      }),
+    // Came back by date with nothing written: no question to answer, so the box keeps its words.
+    card('recAskBare', 'Chase the example supplier', 'Draft: chase.', {
+      [TF.feedbackHistory]: `[2026-12-12 10:00] Knocked back to ${isoPlus(0)}: WITH INSTINCT`, [TF.deferredUntil]: isoPlus(0),
+    }),
+  );
+  await openQueue(page, fx);
+  await expect(page.locator('[data-apv-card="recAskBlocked"] [data-apv-instinct-back]')).toHaveCount(1);
+  await expect(page.locator('#apvNote-recAskBlocked')).toHaveAttribute('placeholder', ANSWER);
+  await expect(page.locator('#apvNote-recAskStep')).toHaveAttribute('placeholder', ANSWER + ' Or say what proves it is done.');
+  await expect(page.locator('[data-apv-card="recAskSignIn"] [data-apv-signin-actions]')).toHaveCount(1);
+  await expect(page.locator('#apvNote-recAskSignIn')).toHaveAttribute('placeholder', ANSWER);
+  await expect(page.locator('[data-apv-card="recAskBare"] [data-apv-instinct-back]')).toHaveCount(1);
+  await expect(page.locator('#apvNote-recAskBare')).toHaveAttribute('placeholder', 'Feedback or an edit for the agent');
+  await expect(page.locator('#apvNote-recApvA2')).toHaveAttribute('placeholder', 'Feedback or an edit for the agent');
+});
+
+test('a double-click on an empty box is one press: it asks, and nothing is handed over', async ({ page }) => {
+  const { patches } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvB1"]');
+  await c.locator('[data-apv-instinct]').dblclick();
+  await expect(c.locator('[data-apv-instinct-hint][data-apv-instinct-ask]')).toBeVisible();
+  await page.waitForTimeout(SECOND_PRESS_MS);
+  expect(patches.filter((p) => p.id === 'recApvB1')).toHaveLength(0);
+  // A real second press after that still hands it over.
+  await c.locator('[data-apv-instinct]').click();
+  await expect.poll(() => patches.filter((p) => p.id === 'recApvB1').length).toBe(1);
+  expect(String(patches.find((p) => p.id === 'recApvB1').fields[TF.feedbackHistory])).toMatch(/: WITH INSTINCT$/);
+});
+
+test('on a phone a long link in the note wraps on the saved strip, so Undo stays on the card', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const { patches } = await openQueue(page, defaultFixtures());
+  const c = page.locator('[data-apv-card="recApvB1"]');
+  await c.locator('#apvNote-recApvB1').fill('https://www.loom.com/share/0123456789abcdef0123456789abcdef0123456789');
+  await c.locator('[data-apv-instinct]').click();
+  await expect.poll(() => patches.filter((p) => p.id === 'recApvB1').length).toBe(1);
+  const undo = c.locator('[data-apv-undo]');
+  await expect(undo).toBeVisible();
+  const [u, k] = await Promise.all([undo.boundingBox(), c.boundingBox()]);
+  expect(u.x + u.width).toBeLessThanOrEqual(k.x + k.width + 1);
 });

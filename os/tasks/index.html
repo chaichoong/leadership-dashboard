@@ -1391,7 +1391,9 @@ async function testSlackNotification(){
     return;
   }
   let parsed=null;try{parsed=JSON.parse(body)}catch(_){}
-  if(res.ok&&parsed&&parsed.ok){
+  if(res.ok&&parsed&&parsed.paused){
+    out.innerHTML=`<span style="color:var(--warning);font-weight:600">Slack is paused: no DM sent</span><div style="margin-top:4px;font-size:10px;color:var(--text-muted)">Kevin paused every Slack message on 16 Dec 2026, so nothing was sent.</div>`;
+  }else if(res.ok&&parsed&&parsed.ok){
     out.innerHTML=`<span style="color:var(--success);font-weight:600">✓ DM sent</span> — Slack channel: <code>${escHtml(parsed.channel||'')}</code>, ts: <code>${escHtml(parsed.ts||'')}</code><div style="margin-top:4px;font-size:10px;color:var(--text-muted)">${escHtml(recipientEmail)} should see the DM in seconds. If they don't, check that they have the bot installed and DM permission is enabled.</div>`;
   }else{
     const errMsg=(parsed&&parsed.error)||body||(res.status+' '+res.statusText);
@@ -1508,7 +1510,9 @@ async function testSelfCommentDm(){
     return;
   }
   let parsed=null;try{parsed=JSON.parse(body)}catch(_){}
-  if(res.ok&&parsed&&parsed.ok){
+  if(res.ok&&parsed&&parsed.paused){
+    out.innerHTML=`<span style="color:var(--warning);font-weight:600">Slack is paused: no DM sent</span><div style="margin-top:4px;font-size:10px;color:var(--text-muted)">Kevin paused every Slack message on 16 Dec 2026, so nothing was sent.</div>`;
+  }else if(res.ok&&parsed&&parsed.ok){
     out.innerHTML=`<span style="color:var(--success);font-weight:600">✓ DM sent</span> — open Slack, find the new DM, reply in its thread.<div style="margin-top:6px;font-size:11px;color:var(--text-secondary)"><b>What to check next:</b><br>• ✅ reaction appears on your reply within ~3s → contractor-bot received it<br>• Refresh this dashboard → the reply shows as a comment on <code>${escHtml(task.id)}</code> prefixed <code>[via Slack — ${escHtml(currentUser.name||currentUser.email)}]</code><br>• If nothing happens, check Cloudflare → contractor-bot → Logs for <code>[event_callback]</code> lines</div>`;
   }else{
     out.innerHTML=`<span style="color:var(--danger);font-weight:600">✗ Failed (${res.status})</span><div style="margin-top:4px;font-size:11px">${escHtml((parsed&&parsed.error)||body||(res.status+' '+res.statusText))}</div>`;

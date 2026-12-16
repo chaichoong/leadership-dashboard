@@ -600,6 +600,49 @@ def list_clips(batch=None, since=None, root=None, gaps=None, skipped=None, error
     return sorted(out, key=lambda c: (c["date"], c["hms"]))
 
 
+def list_clips_api(batch=None, since=None, gaps=None, skipped=None, api=None):
+    """(clips, None) from the raw folder listed through the Drive API, or ([], reason) when that route cannot run.
+    The second route for a mount that refuses (21 Nov 2026, finding 20261120-content-engine-1400): the same rules as
+    list_clips(), in the same order, to every depth. Each clip keeps the mount path it has (so a later mount copy and
+    qa.py still work) and its `drive_id`, so pull() downloads it through the API and never runs xattr. Never raises."""
+    try:
+        if api is None:
+            import drive_api as api
+        if not os.path.exists(api.KEY_FILE):
+            return [], "the Drive API key is not set up"
+        since = since or since_for_start_day()
+        gaps = gap_days() if gaps is None else gaps
+        out = []
+
+        def walk(fid, rel):
+            kids = sorted(api.list_folder(fid), key=lambda k: k.get("name") or "")
+            if rel != "." and any(s in rel for s in SKIP_DIRS): return
+            in_batch = not batch or rel == batch or rel.startswith(batch + os.sep)
+            for item in kids:
+                if item.get("mimeType") == api.FOLDER: continue
+                if not in_batch: break
+                name = item.get("name") or ""
+                p = parse_clip(name)
+                if not p:
+                    if skipped is not None and DAY_LIKE_RE.match(name): skipped.append(os.path.join(rel, name))
+                    continue
+                date, hms, seq = p
+                if since and date < since and streak_day(date) not in gaps: continue
+                if item.get("size") in (None, ""): continue
+                out.append({"path": os.path.normpath(os.path.join(RAW_ROOT, rel, name)), "name": name, "batch": rel,
+                            "date": date.isoformat(), "hms": hms, "seq": seq, "size": int(item["size"]),
+                            "drive_id": item["id"]})
+            for item in kids:
+                if item.get("mimeType") != api.FOLDER: continue
+                if any(s in item.get("name", "") for s in SKIP_DIRS): continue
+                walk(item["id"], item["name"] if rel == "." else os.path.join(rel, item["name"]))
+
+        walk(api.folder_id(api.RAW_PATH), ".")
+        return sorted(out, key=lambda c: (c["date"], c["hms"])), None
+    except Exception as ex:
+        return [], "the Drive API listing failed too (%s)" % str(ex)[:160]
+
+
 # A SCAN THAT FINDS NOTHING WAITS FOR DRIVE BEFORE IT GIVES UP THE NIGHT (8 Nov 2026). The 7 Nov 22:00 run passed the
 # queue's Drive probe, then found no clips in 0.7 s and exited 1: no render, no episode cards on 8 Nov. It FAILED rather
 # than deferred, so retry-deferred never came back for it, and the only trace was a pop-up on the Mac. Now an empty walk
@@ -608,6 +651,10 @@ def list_clips(batch=None, since=None, root=None, gaps=None, skipped=None, error
 # fixer. The finding alone would not reach Kevin: the digest names only the three oldest of ~190 open high findings. The
 # raw folder has held clips every night since September, so an empty answer is Drive, not footage. A --batch scan is a
 # hand run and gets no wait.
+# 21 Nov 2026 (finding 20261120-content-engine-1400): the 20 Nov night still lost its scan after the full 30 minutes
+# ("Drive would not serve 1 folder (first: .: Operation not permitted)"). When the walks still find nothing AND the mount
+# refused (errors, not an empty listing), the scan now lists the raw folder through the Drive API (list_clips_api), the
+# same second route pull() already has. The night is given up only when BOTH routes fail.
 SCAN_RETRY_WAITS = (60, 120, 300, 600, 720)   # seconds between walks: 30 min in all, far inside the 04:00 last start
 LOST_NIGHT_TITLE = "Content Engine lost a night: the raw video folder on Drive could not be read, so no episodes were made"
 
@@ -622,10 +669,12 @@ def empty_scan_reason(errors):
         len(errors), "" if len(errors) == 1 else "s", where, first.strerror or first)
 
 
-def list_clips_patiently(batch, since, skipped, waits=SCAN_RETRY_WAITS, sleep=time.sleep, lister=None):
+def list_clips_patiently(batch, since, skipped, waits=SCAN_RETRY_WAITS, sleep=time.sleep, lister=None, last_errors=None):
     """(clips, why, partial): walk the raw folder, and while it yields nothing wait `waits` seconds in turn and walk
     again. `why` is None once clips come back, else the last walk's reason. `partial` is the reason some folders went
-    unread on the walk that found clips (None when every folder listed). `skipped` holds the last walk's names."""
+    unread on the walk that found clips (None when every folder listed). `skipped` holds the last walk's names.
+    `last_errors`, when given a list, is cleared and filled with the LAST walk's errors (the walk `why` came from), so
+    scan() can tell a refusing mount from an empty folder (21 Nov 2026, finding 20261120-content-engine-1400)."""
     lister = lister or list_clips
     why = None
     for n, wait in enumerate((0,) + tuple(waits)):
@@ -636,6 +685,7 @@ def list_clips_patiently(batch, since, skipped, waits=SCAN_RETRY_WAITS, sleep=ti
         del skipped[:]
         errors = []
         clips = lister(batch, since, skipped=skipped, errors=errors)
+        if last_errors is not None: last_errors[:] = errors
         if clips:
             partial = empty_scan_reason(errors) if errors else None
             if partial:
@@ -696,7 +746,7 @@ def file_lost_night(why, tries, minutes, run=None):
         print("scan: could not file the lost-night finding (%s)" % str(ex)[-200:], file=sys.stderr)
 
 
-def scan(create=False, batch=None, since=None, waits=None, sleep=time.sleep):
+def scan(create=False, batch=None, since=None, waits=None, sleep=time.sleep, api_lister=None):
     ledger = load_ledger()
     why = {}
     stale = repair_stale_pulls(ledger, why=why)
@@ -706,7 +756,16 @@ def scan(create=False, batch=None, since=None, waits=None, sleep=time.sleep):
     if stale or back: save_ledger(ledger)
     skipped = []
     waits = (() if batch else SCAN_RETRY_WAITS) if waits is None else waits
-    clips, empty_why, partial = list_clips_patiently(batch, since, skipped, waits=waits, sleep=sleep)
+    errs = []
+    clips, empty_why, partial = list_clips_patiently(batch, since, skipped, waits=waits, sleep=sleep, last_errors=errs)
+    route = "mount"
+    if not clips and batch is None and errs:                 # the mount REFUSED (not an empty folder): try the API
+        print("scan: the mounted folder would not serve (%s); listing the raw folder through the Drive API" % empty_why, flush=True)
+        api_clips, api_why = (api_lister or list_clips_api)(None, since, skipped=skipped)
+        if api_clips:
+            clips, route, partial = api_clips, "drive-api", None
+        else:
+            empty_why = "%s; %s" % (empty_why, api_why or "the Drive API listed no clips")
     if not clips:
         if batch is None:
             try: save_lost_night(empty_why)
@@ -714,6 +773,8 @@ def scan(create=False, batch=None, since=None, waits=None, sleep=time.sleep):
             file_lost_night(empty_why, len(waits) + 1, sum(waits) // 60)
         raise SystemExit("scan: no clips found under %s (batch=%s since=%s) - %s; the night's render did not run"
                          % (RAW_ROOT, batch, since, empty_why))
+    print("scan: clips found through the Drive API (the mounted folder refused)" if route == "drive-api"
+          else "scan: clips found through the mounted folder")
     if batch is None:
         clear_lost_night()                                   # clips came back, so the night runs
     if batch is None and not partial:                        # a whole-folder walk: the list is complete, so the report may show it
@@ -727,10 +788,11 @@ def scan(create=False, batch=None, since=None, waits=None, sleep=time.sleep):
         if key not in ledger:
             ledger[key] = {**c, "day": streak_day(dt.date.fromisoformat(c["date"])), "status": "new",
                            "seen": dt.datetime.now().isoformat(timespec="seconds")}
+            if route == "drive-api": ledger[key]["found_via"] = "api"
             added += 1
         e = ledger[key]
         if "drive_id" not in e:
-            e["drive_id"] = drive_id(c["path"])
+            e["drive_id"] = c.get("drive_id") or drive_id(c["path"])
     if create:
         # one record per shooting day; every clip of that day carries the same record id
         by_day = {}
@@ -1120,7 +1182,59 @@ def _selftest_leftovers():
     shutil.rmtree(root)
 
 
+def _selftest_api_listing():
+    """21 Nov 2026 (finding 20261120-content-engine-1400): the Drive API listing gives the same clips as the mount walk,
+    in the same order, with int sizes and drive ids. Offline: a fake api, no network, no real ledger."""
+    import tempfile
+    key = tempfile.NamedTemporaryFile(prefix="od-key-", delete=False); key.close()
+    paths = ("2026/28 December 2025 - 25 January 2026/2054 Full.insv", "2026/28 December 2025 - 25 January 2026/2054 summary.insv",
+             "2025/25_05(May 2025)/Ep 1799 - May 4/VID_20250504_162936_00_022.insv", "4 June 26 - 19 July 26/VID_20260604_172435_00_001.insv",
+             "Image/VID_20260604_000000_00_099.insv", "2026/26 Jan 26 - 1 Mar 26/2066 Full-Real.insv",
+             "2026/26 Jan 26 - 1 Mar 26/2066 Full not.lrv", "2021/Trailer/VID_20210525_091635_10_038.insv")
+    tree = {}
+    for rel in paths:
+        parts = rel.split("/")
+        for i in range(len(parts)):
+            parent = "root" if i == 0 else "/".join(parts[:i])
+            me = "/".join(parts[:i + 1])
+            kid = {"id": me, "name": parts[i], "mimeType": "application/vnd.google-apps.folder" if i < len(parts) - 1 else "video/mp4",
+                   "size": None if i < len(parts) - 1 else "1"}
+            if kid not in tree.setdefault(parent, []): tree[parent].append(kid)
+
+    class FakeApi:
+        KEY_FILE = key.name
+        RAW_PATH = ["Runpreneur", "Runpreneur - Raw Video"]
+        FOLDER = "application/vnd.google-apps.folder"
+        listed = []
+        def folder_id(self, path, create=False): return "root"
+        def list_folder(self, fid):
+            self.listed.append(fid); return list(tree.get(fid, []))
+    fake = FakeApi()
+    skipped = []
+    got, why = list_clips_api(since=dt.date(2025, 1, 1), gaps=set(), skipped=skipped, api=fake)
+    assert why is None, why
+    assert [c["name"] for c in got] == ["VID_20250504_162936_00_022.insv", "2054 Full.insv", "2054 summary.insv", "VID_20260604_172435_00_001.insv"], [c["name"] for c in got]
+    assert all(isinstance(c["size"], int) for c in got) and all(c["drive_id"] for c in got), got
+    assert got[1]["drive_id"] == "2026/28 December 2025 - 25 January 2026/2054 Full.insv"
+    assert got[1]["path"] == os.path.join(RAW_ROOT, "2026", "28 December 2025 - 25 January 2026", "2054 Full.insv")
+    assert got[3]["path"] == os.path.join(RAW_ROOT, "4 June 26 - 19 July 26", "VID_20260604_172435_00_001.insv")
+    assert skipped == [os.path.join("2026", "26 Jan 26 - 1 Mar 26", "2066 Full-Real.insv")], skipped
+    assert "Image" not in fake.listed and "Image" not in str(got), "the Image folder is skipped"
+
+    class Refuses(FakeApi):
+        def list_folder(self, fid): raise RuntimeError("403 forbidden")
+    got, why = list_clips_api(since=dt.date(2025, 1, 1), gaps=set(), api=Refuses())
+    assert got == [] and "failed too" in why and "403" in why, why
+
+    class NoKey(FakeApi):
+        KEY_FILE = "/nonexistent/od-gdrive-key.json"
+    got, why = list_clips_api(since=dt.date(2025, 1, 1), gaps=set(), api=NoKey())
+    assert got == [] and "not set up" in why, why
+    os.remove(key.name)
+
+
 def selftest():
+    _selftest_api_listing()
     _selftest_airtable_retry()
     _selftest_jam_and_retry()
     _selftest_leftovers()
@@ -1178,7 +1292,7 @@ def selftest():
     assert pull_window_minutes(2 * gb) == 40 and pull_window_minutes(4 * gb) == 40 and pull_window_minutes(18 * gb) == 180, "40 min per 4 GB, floor 40"
     led = {"g": {"day": 1799, "size": 18 * gb, "status": "new"}, "c": {"day": 2054, "size": 4 * gb, "status": "new"}}
     assert "SHORT by" in disk_line(led, 30 * gb) and "day 1799" in disk_line(led, 30 * gb) and "fits" in disk_line(led, 60 * gb) and "nothing waiting" in disk_line({}, 60 * gb)
-    print(json.dumps({"checks": 55, "failed": []}))
+    print(json.dumps({"checks": 56, "failed": []}))
 
 
 def _selftest_gap_order():
