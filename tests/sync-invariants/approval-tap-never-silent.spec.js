@@ -1,0 +1,151 @@
+// AN APPROVE TAP THAT SAVES NOTHING ALWAYS SAYS SO, WHERE HE TAPPED (finding 20261029-agent-dispatch-1129,
+// approved build recV3WuRXXTPB0JE5). On 29 Oct 2026 Kevin tapped Approve on a long card and nothing was
+// written. The page had seven ways to save nothing: two said nothing at all, the rest put their words
+// at the top of the card, off the screen above the buttons he tapped, and a request that never
+// answered held the card on "Saving..." for ever. Invariants:
+//   1. A save that fails: a pop-up, the words beside the buttons (on screen), buttons back on; Try again saves once.
+//   2. A read that never answers: the card is released after the page's limit, and a second tap saves.
+//   3. A second decision while the first is still saving: "Still saving", and exactly one write.
+//   4. A card no longer in the page's list: "has left your queue", no write, and the queue is re-read.
+//   5. A card changed since it was drawn: the words on the card as well as the pop-up, no write.
+//   6. The sign-in refused on the re-read: the card says so, and never stays on "Saving...".
+// Airtable is mocked (agents-page.helpers); later page.route calls win, so each case shapes only the
+// call it is about and passes the rest on. Names are invented (the repo is public).
+const { test, expect } = require('@playwright/test');
+const { mockAgentsPage, loadAgentsPage, defaultFixtures, TF, TABLES } = require('./agents-page.helpers');
+
+const ID = 'recApvB1';
+const singleRead = new RegExp(`/${TABLES.tasks}/${ID}(\\?|$)`);
+
+// A card long enough that its buttons sit far below the strip at its top (the 29 Oct card was a tenancy card).
+function longCardFixtures() {
+  const fx = defaultFixtures();
+  const card = fx.approvals.find((r) => r.id === ID);
+  card.fields[TF.agentOutput] = Array.from({ length: 160 }, (_, i) => `Line ${i + 1} of the draft reply to the tenant.`).join('\n');
+  return fx;
+}
+
+async function openCard(page) {
+  await loadAgentsPage(page);
+  await page.click('#ptab-approvals');
+  const card = page.locator(`[data-apv-card="${ID}"]`);
+  await expect(card).toBeVisible();
+  return card;
+}
+const approveBtn = (card) => card.locator('button[data-apv-btn]', { hasText: /^Approve$/ });
+
+test.describe('Approvals: a tap that saves nothing is never silent', () => {
+  test('a save that fails says so beside the buttons, and Try again saves once', async ({ page }) => {
+    const patches = await mockAgentsPage(page, longCardFixtures());
+    let failWrites = true;
+    await page.route('**/api.airtable.com/**', (route) => {
+      if (route.request().method() === 'PATCH' && failWrites && route.request().url().includes(ID)) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"SERVER_ERROR"}' });
+      }
+      return route.fallback();
+    });
+    const card = await openCard(page);
+    const btn = approveBtn(card);
+    await btn.scrollIntoViewIfNeeded();
+    await btn.click();
+    await expect(page.locator('#toast')).toContainText('Not saved');
+    const near = card.locator('[data-apv-near]');
+    await expect(near).toContainText('Not saved');
+    await expect(near).toBeInViewport();
+    // Beside the buttons he tapped, not only at the top of the card (the 29 Oct failure).
+    expect(await near.evaluate((el) => !!el.nextElementSibling && el.nextElementSibling.classList.contains('apv-actions'))).toBe(true);
+    await expect(btn).toBeEnabled();
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+    failWrites = false;
+    await near.locator('[data-apv-retry-near]').click();
+    await expect(card.locator('[data-apv-state="saved"]')).toHaveCount(1, { timeout: 8000 });
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(1);
+    await expect(card.locator('[data-apv-near]')).toHaveCount(0);
+  });
+
+  test('a read that never answers releases the card, and a second tap saves', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    let hold = true;
+    const held = [];
+    await page.route(singleRead, (route) => {
+      if (hold) { held.push(route); return undefined; }   // never answered
+      return route.fallback();
+    });
+    const card = await openCard(page);
+    await page.evaluate(() => { APV_AT_TIMEOUT_MS = 500; });   // eslint-disable-line no-undef
+    await approveBtn(card).click();
+    await expect(page.locator('#toast')).toContainText('did not answer');
+    await expect(card.locator('[data-apv-near]')).toContainText('so nothing was saved');
+    await expect(card).not.toHaveClass(/apv-saving/);
+    await expect(approveBtn(card)).toBeEnabled();
+    expect(held.length).toBeGreaterThan(0);
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+    hold = false;
+    await approveBtn(card).click();
+    await expect(card.locator('[data-apv-state="saved"]')).toHaveCount(1, { timeout: 8000 });
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(1);
+  });
+
+  test('a second decision while the first is saving says "Still saving" and writes once', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    await page.route('**/api.airtable.com/**', async (route) => {
+      if (route.request().method() === 'PATCH' && route.request().url().includes(ID)) await new Promise((r) => setTimeout(r, 1500));
+      return route.fallback();
+    });
+    const card = await openCard(page);
+    // The card is greyed out (pointer-events off) while it saves, so the second answer comes the way
+    // Try again, a carried note or the bulk bar sends one: straight to the decision.
+    await page.evaluate((id) => { window.applyApprovalDecision(id, 'Approved as-is', false); }, ID);
+    await expect(card.locator('[data-apv-near]')).toContainText('Saving');
+    await page.evaluate((id) => window.applyApprovalDecision(id, 'Approved as-is', false), ID);
+    await expect(page.locator('#toast')).toContainText('Still saving your last answer on this card');
+    await expect(card.locator('[data-apv-state="saved"]')).toHaveCount(1, { timeout: 8000 });
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(1);
+  });
+
+  test('a card that has left the page\'s list says so, writes nothing and re-reads the queue', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    const card = await openCard(page);
+    const queueReads = [];
+    page.on('request', (req) => {
+      const u = decodeURIComponent(req.url());
+      if (req.method() === 'GET' && u.includes(TABLES.tasks) && u.includes('filterByFormula')) queueReads.push(u);
+    });
+    await page.evaluate(() => { allApprovals = []; });   // eslint-disable-line no-undef
+    await approveBtn(card).click();
+    await expect(page.locator('#toast')).toContainText('has left your queue on this page, so nothing was saved');
+    await expect.poll(() => queueReads.length).toBeGreaterThan(0);
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+
+  test('a card changed since it was drawn says so on the card as well as the pop-up', async ({ page }) => {
+    const fx = defaultFixtures();
+    const patches = await mockAgentsPage(page, fx);
+    await page.route(singleRead, (route) => {
+      const rec = JSON.parse(JSON.stringify(fx.approvals.find((r) => r.id === ID)));
+      rec.fields[TF.lmt] = '2030-01-01T00:00:00.000Z';
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rec) });
+    });
+    const card = await openCard(page);
+    await approveBtn(card).click();
+    await expect(page.locator('#toast')).toContainText('This task changed after it was shown here');
+    const redrawn = page.locator(`[data-apv-card="${ID}"]`);
+    await expect(redrawn.locator('[data-apv-near]')).toContainText('This task changed after it was shown here');
+    await expect(redrawn.locator('[data-apv-retry-near]')).toHaveCount(0);   // never a one-tap decision on unread words
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+
+  test('a sign-in refused on the re-read says so on the card and never stays on Saving', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    await page.route(singleRead, (route) => route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"AUTHENTICATION_REQUIRED"}' }));
+    const card = await openCard(page);
+    await approveBtn(card).click();
+    const near = card.locator('[data-apv-near]');
+    await expect(near).toContainText("sign-in to Airtable has expired");
+    await expect(near).not.toContainText('Saving');
+    await expect(card.locator('[data-apv-state="failed"]')).toHaveCount(1);
+    await expect(card).not.toHaveClass(/apv-saving/);
+    await expect(page.locator('#toast')).toContainText('sign-in to Airtable has expired');
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+});
