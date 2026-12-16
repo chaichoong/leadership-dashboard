@@ -102,8 +102,8 @@ describe('08:00 approvals digest and approval cards (contractor-bot)', () => {
 describe('a reply typed in Slack (contractor-bot events)', () => {
     // A thread reply to an old task DM is still saved as a comment on the task while
     // paused (nobody's words are lost), but nothing is posted back to Slack: no
-    // fan-out DMs to collaborators, no tick reaction. Any other Slack event is
-    // acknowledged and never routed, because every other route answers in Slack.
+    // fan-out DMs to collaborators, no tick reaction. (The guard for any other event
+    // is future-proofing: shouldHandle admits only DM thread replies today.)
     const SECRET = 'signing-test';
     const signed = (event) => {
         const raw = JSON.stringify({ type: 'event_callback', event });
@@ -141,13 +141,6 @@ describe('a reply typed in Slack (contractor-bot events)', () => {
         const { r } = await run(REPLY, {});
         expect(commentPosts(r)).toHaveLength(1);
         expect(reactions(r)).toHaveLength(1);
-    });
-
-    it('paused: any other Slack event is acknowledged and never routed', async () => {
-        const { res, routed, r } = await run({ ...REPLY, thread_ts: undefined, channel_type: 'channel', channel: 'C0TEST' }, { SLACK_PAUSED: PAUSED });
-        expect(res.status).toBe(200);
-        expect(routed).toHaveLength(0);
-        expect(r.calls).toHaveLength(0);
     });
 
     it('paused: the hand-run approval rewrite and purge routes refuse', async () => {

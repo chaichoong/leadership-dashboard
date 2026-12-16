@@ -87,7 +87,7 @@ async function handleNotify(request, env) {
     // lookup, so a revoked token or an unknown person can never turn a paused send
     // into an error the dashboard catch-up retries. lookup-only still reads Slack.
     if (action !== 'lookup-only' && slackPaused(env)) {
-        console.log('[slack-paused]', pausedNote('a task DM (' + action + ')'));
+        console.log('[slack-paused]', pausedNote('a task DM (' + (action || 'assigned') + ')'));
         return json({ ok: true, paused: true }, 200, corsHeaders);
     }
 

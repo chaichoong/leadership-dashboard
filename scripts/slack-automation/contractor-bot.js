@@ -353,7 +353,8 @@ export default {
             const why = shouldHandle(evt);
             // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js): every
             // route below answers in Slack, so the event is acknowledged and logged,
-            // never routed. One exception: a reply in an old task DM thread is still
+            // never routed (future-proofing: shouldHandle admits only DM thread replies
+            // today). The exception: a reply in an old task DM thread is still
             // saved as a comment on the task (handleDmThreadReply posts nothing to
             // Slack while paused), so nobody's words are lost.
             if (why && slackPaused(env) && !(evt.channel_type === 'im' && evt.thread_ts)) {
