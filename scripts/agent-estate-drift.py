@@ -185,6 +185,12 @@ SIGNOFF_FIX = ("property mail and texts from info@ are written as \"we\" and sig
                "of property may be named in the body, in the third person, as the contact for access")
 
 RETIRED = [
+    # Slack paused for everyone (Decisions/2026-12-16 Slack paused for everyone). No robot sends a
+    # Slack message; the 09:00 CEO brief is stored and shown on Home, never DMed.
+    (r"On a normal day, at most three messages", "2026-12-16",
+     "Slack is paused for everyone since 16 Dec 2026: no robot sends a Slack message"),
+    (r"09:05 Duckworth electric", "2026-12-16",
+     "the Duckworth electric watch is switched off; Instinct reads the meters and texts Roy"),
     # The certificate price cap (Decisions/2026-10-19 Delete the certificate booking price cap;
     # findings 20261020-phase-2-1006 and 20261018-phase-5-976). Every certificate booking is a
     # card whatever the quote. The four figures survive only as a warning line ON the card, so a
