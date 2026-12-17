@@ -129,6 +129,10 @@ export function banner(verdict) {
   L.push('');
   L.push('  RE-RUN THE SUITE ON A WOKEN MAC BEFORE BELIEVING ANY FAILURE.');
   L.push('  Do NOT raise testTimeout and do NOT set SKIP_SYNC_TESTS=1.');
+  L.push('  (A SLEEPING MAC IS NEVER THE REASON TO RAISE IT. Contention is a');
+  L.push('  different failure: the budgets were sized on 17 Dec 2026 against a');
+  L.push('  file measured under the merge gate\'s own concurrency. See');
+  L.push('  tests/gate-test-budgets.test.js.)');
   L.push('='.repeat(72));
   L.push('');
   return L.join('\n');

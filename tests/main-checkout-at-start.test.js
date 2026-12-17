@@ -45,20 +45,31 @@ const STATUS = join(ROOT, 'job-status.jsonl');
 const atStart = (dir, env = {}) => spawnSync('python3', [SCRIPT, '--at-start', '--repo', dir],
   { encoding: 'utf8', env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS, ...env } });
 // Runs at_start inside python with runs_in_flight replaced, so a test can act "between the checks and the move".
-const atStartHooked = (dir, hookBody) => spawnSync('python3', ['-c', `
+const atStartHooked = (dir, hookBody, env = {}) => spawnSync('python3', ['-c', `
 import importlib.util, subprocess, sys
 spec = importlib.util.spec_from_file_location("r", ${JSON.stringify(SCRIPT)}); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
 def hook(repo):
 ${hookBody}
     return []
 sys.exit(r.at_start(${JSON.stringify(dir)}, hooks={"runs_in_flight": hook}))
-`], { encoding: 'utf8', env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS } });
+`], { encoding: 'utf8', env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS, ...env } });
+// THE MACHINE-WIDE PROBES ARE THE COST (findings 20261216-phase-4-1697 and 20261212-queue-fixer-1665,
+// 17 Dec 2026). The atStart() helper above runs the real CLI, which asks runs_in_flight() who else is working
+// from the checkout: a `ps -axo` over every process on the Mac and an `lsof -d cwd` over every python,
+// bash, zsh and node on it, the second with a 60-second timeout of its own. Sixteen cases paid both, so
+// under the merge gate's own concurrency this file took 22.4 s and its budget ran out — which refused six
+// pull requests on code none of them touched. A case that is not ABOUT busy detection does not need to ask
+// the machine anything, so it injects an empty in-flight list through at_start's own hooks parameter, which
+// has existed since the file was written. The four cases that ARE about busy detection (an in-flight run,
+// the start after it ends, a queued waiter, the idle-shell attack) still run the real CLI and the real
+// probes, because that is the behaviour they exist to prove.
+const atStartIdle = (dir, env = {}) => atStartHooked(dir, '    pass', env);
 const behind = (dir) => git(dir, 'rev-list', '--count', 'HEAD..origin/main');
 
 describe('findings 1492/1493: an unattended run brings a stale main checkout current before it starts', () => {
   it('a clean checkout behind origin/main is moved forward by a fast-forward', () => {
     const dir = behindCheckout();
-    const r = atStart(dir);
+    const r = atStartIdle(dir);
     expect(r.stdout).toMatch(/^MAIN CHECKOUT REFRESHED: chore\/main-checkout moved forward 1 commit/);
     expect(r.status).toBe(0);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(git(dir, 'rev-parse', 'origin/main'));
@@ -70,7 +81,7 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
     const dir = behindCheckout();
     writeFileSync(join(dir, 'a.txt'), 'a session is editing this\n');
     const head = git(dir, 'rev-parse', 'HEAD');
-    const r = atStart(dir);
+    const r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/^MAIN CHECKOUT STALE: chore\/main-checkout is 1 commit\(s\) behind origin\/main.*REFUSED: 1 tracked file\(s\) hold uncommitted work.*a\.txt/);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(head);
@@ -145,7 +156,7 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
     git(dir, 'checkout', '-q', 'chore/main-checkout');
     git(dir, 'merge', '-q', '--no-ff', '-m', 'local merge', 'side');
     const head = git(dir, 'rev-parse', 'HEAD');
-    const r = atStart(dir);
+    const r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/REFUSED: it holds work origin\/main does not/);
     expect(git(dir, 'rev-parse', 'HEAD')).toBe(head);
@@ -167,7 +178,7 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
   it('attack: an IGNORED local file that origin/main adds is never overwritten', () => {
     const dir = behindCheckout({ '.gitignore': 'local.env\n' }, { added: { 'local.env': 'from origin\n' } });
     writeFileSync(join(dir, 'local.env'), 'my own local settings\n');
-    const r = atStart(dir);
+    const r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/REFUSED: 1 file\(s\) origin\/main adds already exist here \(untracked or ignored\).*local\.env/);
     expect(readFileSync(join(dir, 'local.env'), 'utf8')).toBe('my own local settings\n');
@@ -177,7 +188,7 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
   it('attack: a rebase in progress is left for a person to finish', () => {
     const dir = behindCheckout();
     mkdirSync(join(dir, '.git', 'rebase-merge'));
-    const r = atStart(dir);
+    const r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/REFUSED: a git operation is in progress \(rebase-merge\)/);
     expect(behind(dir)).toBe('1');
@@ -186,12 +197,12 @@ describe('findings 1492/1493: an unattended run brings a stale main checkout cur
   it('attack: the wrong branch, and a detached HEAD, are never moved', () => {
     const dir = behindCheckout();
     git(dir, 'checkout', '-qb', 'someone-elses-branch');
-    let r = atStart(dir);
+    let r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/REFUSED: it is on `someone-elses-branch`, not chore\/main-checkout/);
     expect(behind(dir)).toBe('1');
     git(dir, 'checkout', '-q', '--detach');
-    r = atStart(dir);
+    r = atStartIdle(dir);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/REFUSED: it is on a detached HEAD, not chore\/main-checkout/);
     expect(behind(dir)).toBe('1');
@@ -239,15 +250,15 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     const dir = behindCheckout();
     // Fetch once, then make origin move again: a second start inside 15 minutes does not fetch, so it sees the
     // first fetch's origin/main and moves only to that.
-    expect(atStart(dir).stdout).toMatch(/^MAIN CHECKOUT REFRESHED/);
+    expect(atStartIdle(dir).stdout).toMatch(/^MAIN CHECKOUT REFRESHED/);
     const other = `${dir}-other`;
     writeFileSync(join(other, 'second.txt'), 'x\n'); git(other, 'add', '.'); git(other, 'commit', '-qm', 'second'); git(other, 'push', '-q', 'origin', 'HEAD:main');
-    expect(atStart(dir).stdout).toMatch(/^MAIN CHECKOUT CURRENT/);
+    expect(atStartIdle(dir).stdout).toMatch(/^MAIN CHECKOUT CURRENT/);
     expect(existsSync(join(dir, 'second.txt'))).toBe(false);
     // Twenty minutes later the fetch is made again.
     const old = (Date.now() - 20 * 60 * 1000) / 1000;
     utimesSync(join(dir, '.git', 'FETCH_HEAD'), old, old);
-    expect(atStart(dir).stdout).toMatch(/^MAIN CHECKOUT REFRESHED/);
+    expect(atStartIdle(dir).stdout).toMatch(/^MAIN CHECKOUT REFRESHED/);
     expect(existsSync(join(dir, 'second.txt'))).toBe(true);
   });
 
@@ -257,7 +268,7 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     writeFileSync(hang, '#!/bin/sh\nexec sleep 60\n'); chmodSync(hang, 0o755);
     git(dir, 'config', 'remote.origin.uploadpack', hang);
     const t0 = Date.now();
-    const r = atStart(dir, { AT_START_FETCH_TIMEOUT: '2' });
+    const r = atStartIdle(dir, { AT_START_FETCH_TIMEOUT: '2' });
     expect(Date.now() - t0).toBeLessThan(20000);
     expect(r.status).toBe(2);
     expect(r.stdout).toMatch(/^MAIN CHECKOUT NOT CHECKED: git fetch took over 2 seconds and was stopped/);
@@ -273,7 +284,7 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     const dir = behindCheckout({}, { otherEnv: { GIT_COMMITTER_DATE: eight, GIT_AUTHOR_DATE: eight } });
     const log = join(ROOT, `status${n++}.jsonl`);
     git(dir, 'checkout', '-q', '--detach');
-    const r = atStart(dir, { MAIN_CHECKOUT_STATUS_LOG: log });
+    const r = atStartIdle(dir, { MAIN_CHECKOUT_STATUS_LOG: log });
     expect(r.status).toBe(1);
     const lines = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(lines).toHaveLength(1);
