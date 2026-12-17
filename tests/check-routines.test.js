@@ -419,6 +419,65 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
+  // ─── THE AFTERNOON BUILD SLOT (Kevin, 4 Dec 2026, throughput fix 3) ─────
+  //
+  // Finding 20261217-phase-1-1725. The second slot went live on 6 Dec 2026 and was registered in
+  // job-schedule.json at "30 15 * * *", but nothing added it to APPROVED_ROUTINES, so from the first
+  // afternoon it ran the guard exited 1 with "ROUTINE STACKING: build-slot-afternoon" every single
+  // morning. An alarm that is wrong every day is how a real stacking event gets missed, which is the
+  // same lesson payment-run taught on 19 Sep 2026. The second test is the general form: any Claude
+  // routine added to the schedule the same way is caught before it fires a false alarm for a fortnight.
+  it('the afternoon build slot runs beside daily-ops without stacking', () => {
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon', 'drift-monitor']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.code).toBe(0);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+    // A second unnamed routine is still the alarm: the door widened by one named job, not by shape.
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+      { job: 'drift-monitor', state: 'acquired' },
+    ]);
+    expect(guard().res.extras).toEqual(['drift-monitor']);
+    // And it is registered, so the digest notices the day it does not run.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot-afternoon']).toMatchObject({ cron: '30 15 * * *', mode: 'cooperative', queued: false });
+  });
+
+  it('every Claude routine registered beside daily-ops is sanctioned by name', () => {
+    // Computed, not a list: a job that is cooperative, outside the queue and graded on its own end
+    // mark IS a Claude routine running beside daily-ops, by job-schedule.json's own definitions. Each
+    // one must be daily-ops itself or named in an allowlist, or the guard reads it as a rogue.
+    const src = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('cr', ${JSON.stringify(GUARD)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(json.dumps({"the_routine": m.THE_ROUTINE,
+                  "sanctioned": sorted(set(m.APPROVED_SLOTS) | set(m.APPROVED_ROUTINES))}))
+`;
+    const { the_routine, sanctioned } = JSON.parse(
+      execFileSync('python3', ['-c', src], { encoding: 'utf8' }).trim());
+    const real = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    const jobs = real.jobs || real;
+    const routines = Object.entries(jobs).filter(([name, j]) => name !== '_comment'
+      && j && typeof j === 'object' && j.mode === 'cooperative' && j.queued === false
+      && j.completedWhen === 'end-mark').map(([name]) => name);
+    for (const name of routines) {
+      expect(`${name}: ${name === the_routine || sanctioned.includes(name) ? 'sanctioned' : 'NOT in APPROVED_ROUTINES'}`)
+        .toBe(`${name}: sanctioned`);
+    }
+    // The control: a filter that matched nothing would read as a pass for ever.
+    expect(routines).toContain('build-slot');
+    expect(routines).toContain('build-slot-afternoon');
+    expect(routines.length).toBeGreaterThanOrEqual(3);   // 3 on 17 Dec 2026
+  });
+
   it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
     // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
     // run a day read as two and one missed morning in two read as none missed.
