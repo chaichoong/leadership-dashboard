@@ -3,6 +3,9 @@
 // verdict save (apvDecide). Invariants:
 //   1. A task no longer on the page: a pop-up says nothing was saved, and nothing is written.
 //   2. A write that never answers: the page gives up after its limit, says so, and the buttons come back.
+//      It says "not confirmed", never "Could not save", because that write may have landed.
+//   3. The limit covers the body (second review of PR 1121): a comment whose body never ends after the
+//      write still lets the decision finish.
 // Airtable is mocked, so this runs with no PAT. Names are invented (the repo is public).
 const { test, expect } = require('@playwright/test');
 const { stubExternalHosts, localTodayISO } = require('./helpers');
@@ -66,6 +69,37 @@ test.describe('Tasks drawer: an Approve that saves nothing says so', () => {
     await expect.poll(() => held.length, { timeout: 8000 }).toBeGreaterThan(0);
     await done;
     await expect(page.locator('#toast')).toContainText('did not answer');
+    await expect(page.locator('#toast')).toContainText('not confirmed');
+    await expect(page.locator('#toast')).not.toContainText('Could not save');
     await expect(page.locator('#apvTestBtn')).toBeEnabled();
+  });
+
+  test('a comment whose body never ends after the write still lets the decision finish', async ({ page }) => {
+    const { patches } = await mockAirtable(page);
+    await page.goto(PAGE);
+    await waitForTask(page);
+    await page.evaluate(() => {
+      TASKS_AT_TIMEOUT_MS = 500;   // eslint-disable-line no-undef
+      const real = window.fetch;
+      window.__stalledBodies = 0;
+      window.fetch = function (url, init) {
+        if (!String(url).includes('/comments') || ((init && init.method) || 'GET') !== 'POST') return real.apply(this, arguments);
+        window.__stalledBodies++;
+        const signal = init && init.signal;
+        const body = new ReadableStream({ start(c) {
+          c.enqueue(new TextEncoder().encode('{"id":'));
+          if (signal) signal.addEventListener('abort', () => c.error(new DOMException('The operation was aborted.', 'AbortError')));
+        } });
+        return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      };
+    });
+    // Before the limit covered the body, postComment's r.json() waited for ever and the decision never ended.
+    const r = await Promise.race([
+      page.evaluate((id) => apvDecide(id, 'Approved as-is', false).then(() => 'done'), ID),   // eslint-disable-line no-undef
+      new Promise((res) => setTimeout(() => res('still saving'), 8000)),
+    ]);
+    expect(r).toBe('done');
+    expect(await page.evaluate(() => window.__stalledBodies)).toBeGreaterThan(0);
+    expect(patches).toHaveLength(1);
   });
 });

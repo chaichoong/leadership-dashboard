@@ -12,6 +12,9 @@
 //   7. Every other call inside the save lock has the limit too (send-back, 16 Dec 2026): a comment
 //      that never answers after the write still lets the card reach Saved, and a queue re-read that
 //      never answers releases the card.
+//   8. The limit covers the body too (second review, 17 Dec 2026): a read whose body never ends
+//      releases the card with "nothing was saved", and a write whose body never ends releases it
+//      with "Not confirmed", never "Not saved", because that write may have landed.
 // Airtable is mocked (agents-page.helpers); later page.route calls win, so each case shapes only the
 // call it is about and passes the rest on. Names are invented (the repo is public).
 const { test, expect } = require('@playwright/test');
@@ -36,6 +39,28 @@ async function openCard(page) {
   return card;
 }
 const approveBtn = (card) => card.locator('button[data-apv-btn]', { hasText: /^Approve$/ });
+
+// Headers arrive, the body never ends (second review of PR 1121). A route can only answer with a whole
+// body, so the page's own fetch is wrapped: a matching call gets a 200 whose body stream stays open
+// until the request's own signal aborts it, exactly as a real stalled body behaves.
+async function stallBodies(page, method, urlPart) {
+  await page.evaluate(([m, part]) => {
+    const real = window.fetch;
+    window.__stalledBodies = 0;
+    window.fetch = function (url, init) {
+      const u = String(url);
+      if (((init && init.method) || 'GET') !== m || !u.includes(part) || u.includes('/comments')) return real.apply(this, arguments);
+      window.__stalledBodies++;
+      const signal = init && init.signal;
+      const body = new ReadableStream({ start(c) {
+        c.enqueue(new TextEncoder().encode('{"id":'));
+        if (signal) signal.addEventListener('abort', () => c.error(new DOMException('The operation was aborted.', 'AbortError')));
+      } });
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    };
+  }, [method, urlPart]);
+}
+const within8s = (p) => Promise.race([p, new Promise((res) => setTimeout(() => res('still saving'), 8000))]);
 
 test.describe('Approvals: a tap that saves nothing is never silent', () => {
   test('a save that fails says so beside the buttons, and Try again saves once', async ({ page }) => {
@@ -195,5 +220,35 @@ test.describe('Approvals: a tap that saves nothing is never silent', () => {
     expect(await page.evaluate((id) => _apvSaving.has(id), ID)).toBe(false);   // eslint-disable-line no-undef
     await expect(page.locator('#toast')).toContainText('This task changed after it was shown here');
     expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+  test('a read whose body never ends releases the card and says nothing was saved', async ({ page }) => {
+    await mockAgentsPage(page);
+    const card = await openCard(page);
+    await page.evaluate(() => { APV_AT_TIMEOUT_MS = 500; });   // eslint-disable-line no-undef
+    await stallBodies(page, 'GET', `/${TABLES.tasks}/${ID}`);
+    // Before the limit covered the body, res.json() on this read waited for ever with the lock on.
+    const r = await within8s(page.evaluate((id) => window.applyApprovalDecision(id, 'Approved as-is', false), ID));
+    expect(r).toBe('failed');
+    expect(await page.evaluate(() => window.__stalledBodies)).toBeGreaterThan(0);
+    expect(await page.evaluate((id) => _apvSaving.has(id), ID)).toBe(false);   // eslint-disable-line no-undef
+    await expect(card.locator('[data-apv-near]')).toContainText('so nothing was saved');
+    await expect(approveBtn(card)).toBeEnabled();
+  });
+
+  test('a write whose body never ends releases the card and says Not confirmed, never Not saved', async ({ page }) => {
+    await mockAgentsPage(page);
+    const card = await openCard(page);
+    await page.evaluate(() => { APV_AT_TIMEOUT_MS = 500; });   // eslint-disable-line no-undef
+    await stallBodies(page, 'PATCH', `/${TABLES.tasks}/${ID}`);
+    const r = await within8s(page.evaluate((id) => window.applyApprovalDecision(id, 'Approved as-is', false), ID));
+    expect(r).toBe('failed');
+    expect(await page.evaluate(() => window.__stalledBodies)).toBeGreaterThan(0);
+    expect(await page.evaluate((id) => _apvSaving.has(id), ID)).toBe(false);   // eslint-disable-line no-undef
+    const near = card.locator('[data-apv-near]');
+    await expect(near).toContainText('Not confirmed');
+    await expect(near).toContainText('it may have saved');
+    await expect(near).not.toContainText('Not saved');
+    await expect(page.locator('#toast')).not.toContainText('Not saved');
+    await expect(approveBtn(card)).toBeEnabled();
   });
 });

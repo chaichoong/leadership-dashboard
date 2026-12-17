@@ -1113,16 +1113,38 @@ async function atTimedFetch(url, init, what, limitMs){
     const ms = limitMs || APV_AT_TIMEOUT_MS;
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), ms);
-    try { return await fetch(url, Object.assign({}, init, { signal: ctl.signal })); }
+    try {
+        // The body is read INSIDE the time limit (second review of PR 1121): the limit used to end when
+        // the headers arrived, so a body that stalled on res.json()/res.text() held the save lock for
+        // ever. The caller gets a Response already in memory, so its json()/text() cannot stall.
+        const res = await fetch(url, Object.assign({}, init, { signal: ctl.signal }));
+        const buf = await res.arrayBuffer();
+        return new Response([101, 204, 205, 304].includes(res.status) ? null : buf,
+            { status: res.status, statusText: res.statusText, headers: res.headers });
+    }
     catch(e){
         if(ctl.signal.aborted){
             const secs = Math.round(ms / 1000);
-            throw new Error(what === 'write'
-                ? `Airtable did not answer in ${secs} seconds, so the save is not confirmed. Try again checks the card first and never saves twice.`
+            const err = new Error(what === 'write'
+                ? `Airtable did not answer in ${secs} seconds, so the save is not confirmed: it may have saved. Try again checks the card first and never saves twice.`
                 : `Airtable did not answer in ${secs} seconds, so nothing was saved.`);
+            // A write that timed out MAY have landed: its card never says "Not saved" (apvSaveFailText).
+            if(what === 'write') err.unconfirmed = true;
+            throw err;
         }
         throw e;
     } finally { clearTimeout(timer); }
+}
+// The words a failed save shows. A write that timed out may have landed, so it reads "Not confirmed",
+// never "Not saved" or "File not attached".
+function apvSaveFailText(phase, e){
+    const msg = (e && e.message) || String(e);
+    if(e && e.unconfirmed){
+        return phase === 'upload'
+            ? 'File upload not confirmed, so nothing was decided. ' + msg
+            : 'Not confirmed. ' + msg;
+    }
+    return phase === 'upload' ? 'File not attached, so nothing was decided. ' + msg : 'Not saved. ' + msg;
 }
 async function atFetchOne(tableId, recId){
     const res = await atRetry429(() => atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}/${recId}?returnFieldsByFieldId=true`,{
@@ -3238,7 +3260,8 @@ async function apvStepSay(taskId, cant){
         btns.forEach(b=>{ b.disabled = false; });
         if(e.message==='auth') return 'auth';
         console.error('step write failed', e);
-        toast('Not saved: ' + (e && e.message || e) + '. Your words are still in the box.');
+        // A timed-out write may have landed: it says "Not confirmed", never "Not saved".
+        toast((e && e.unconfirmed ? 'Not confirmed: ' : 'Not saved: ') + String(e && e.message || e).replace(/[.\s]+$/, '') + '. Your words are still in the box.');
         return 'failed';
     } finally {
         _apvSaving.delete(taskId);
@@ -3990,9 +4013,7 @@ async function applyApprovalDecision(taskId, outcome, remember, opts){
         console.error('approval decision failed', e);
         // A failed write STAYS ON THE CARD until it works (finding 10). No
         // vanishing toast, no card that looks untouched.
-        apvShowFailed(taskId, phase === 'upload'
-            ? 'File not attached, so nothing was decided. ' + (e && e.message || e)
-            : 'Not saved. ' + (e && e.message || e), outcome, remember, opts);
+        apvShowFailed(taskId, apvSaveFailText(phase, e), outcome, remember, opts);
         btns.forEach(b=>{ b.disabled = false; });
         return 'failed';
     } finally {

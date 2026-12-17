@@ -2214,13 +2214,21 @@ let TASKS_AT_TIMEOUT_MS=20000;
 async function tasksTimedFetch(url,init,what){
   const ctl=new AbortController();
   const timer=setTimeout(()=>ctl.abort(),TASKS_AT_TIMEOUT_MS);
-  try{return await fetch(url,Object.assign({},init,{signal:ctl.signal}))}
+  try{
+    // The body is read inside the time limit too (second review of PR 1121): a body that stalled after
+    // the headers held the Approve box for ever. The caller gets a Response already in memory.
+    const res=await fetch(url,Object.assign({},init,{signal:ctl.signal}));
+    const buf=await res.arrayBuffer();
+    return new Response([101,204,205,304].includes(res.status)?null:buf,{status:res.status,statusText:res.statusText,headers:res.headers});
+  }
   catch(e){
     if(ctl.signal.aborted){
       const secs=Math.round(TASKS_AT_TIMEOUT_MS/1000);
-      throw new Error(what==='write'
-        ?`Airtable did not answer in ${secs} seconds, so the save is not confirmed. Reload and check the task before trying again.`
+      const err=new Error(what==='write'
+        ?`Airtable did not answer in ${secs} seconds, so the save is not confirmed: it may have saved. Reload and check the task before trying again.`
         :`Airtable did not answer in ${secs} seconds.`);
+      if(what==='write')err.unconfirmed=true;
+      throw err;
     }
     throw e;
   }finally{clearTimeout(timer)}
@@ -4162,7 +4170,8 @@ async function apvDecide(taskId,outcome,remember){
     renderAll();
   }catch(e){
     console.error('approval decision failed',e);
-    toast('Could not save the decision: '+(e&&e.message||e),true);
+    // A timed-out write may have landed: never "could not save" about it.
+    toast((e&&e.unconfirmed?'Decision not confirmed: ':'Could not save the decision: ')+(e&&e.message||e),true);
     btns.forEach(b=>{b.disabled=false;b.style.opacity=''});
   }
 }
