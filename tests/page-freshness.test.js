@@ -110,3 +110,29 @@ describe('isStale compares the loaded size with the live copy', () => {
     expect(PF.loadedBytes({ getEntriesByType: () => { throw new Error('no timing'); } })).toBe(0);
   });
 });
+
+// It runs inside an approval's save lock (finding 20261029-agent-dispatch-1129): a check that never
+// answers must give up and let the save go ahead, never hold the card on "Saving..." for ever.
+describe('isStale gives up on a check that never answers', () => {
+  beforeEach(() => {
+    PF._reset();
+    globalThis.location = { pathname: '/os/agents/index.html', search: '', hash: '' };
+    globalThis.sessionStorage = undefined;
+  });
+
+  it('a HEAD that never answers reads as fresh after the limit, and its request is aborted', async () => {
+    let signal = null;
+    const fetch = (url, init) => new Promise((resolve, reject) => {
+      signal = init.signal;
+      if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+    const started = Date.now();
+    const answer = await Promise.race([
+      PF.isStale({ mine: 513316, fetch, timeoutMs: 50 }),
+      new Promise((r) => setTimeout(() => r('still waiting'), 2000)),
+    ]);
+    expect(answer).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(signal && signal.aborted).toBe(true);
+  });
+});

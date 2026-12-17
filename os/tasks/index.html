@@ -714,7 +714,7 @@ body.app-busy,body.app-busy *{cursor:progress!important}
      Leadership Dashboard so both surfaces score identically. -->
 <script src="../../js/agent-accuracy.js?v=9"></script>
 <!-- A tab older than the live page reloads instead of saving a decision (7 Oct 2026). -->
-<script src="../../js/page-freshness.js?v=1"></script>
+<script src="../../js/page-freshness.js?v=2"></script>
 <script>
 // CONFIG
 const BASE_ID = 'appnqjDpqDniH3IRl';
@@ -2207,6 +2207,24 @@ function parseProject(rec){
 // the auto-follow-up PATCHes for due-date→status and assignee→collab)
 // can easily exceed that and return 429. We retry 429/5xx with backoff
 // so user edits don't silently revert on hard refresh.
+// A request that never answers held the Approve box on its disabled buttons for ever with no word
+// (finding 20261029-agent-dispatch-1129, the drawer's copy). Every PATCH and comment gives up after
+// TASKS_AT_TIMEOUT_MS. A write that timed out MAY still have landed, so its words never say "nothing saved".
+let TASKS_AT_TIMEOUT_MS=20000;
+async function tasksTimedFetch(url,init,what){
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),TASKS_AT_TIMEOUT_MS);
+  try{return await fetch(url,Object.assign({},init,{signal:ctl.signal}))}
+  catch(e){
+    if(ctl.signal.aborted){
+      const secs=Math.round(TASKS_AT_TIMEOUT_MS/1000);
+      throw new Error(what==='write'
+        ?`Airtable did not answer in ${secs} seconds, so the save is not confirmed. Reload and check the task before trying again.`
+        :`Airtable did not answer in ${secs} seconds.`);
+    }
+    throw e;
+  }finally{clearTimeout(timer)}
+}
 async function patchWithRetry(url,fields){
   // Force the response to be keyed by field ID, so verification code can
   // compare without guessing the human-readable field names.
@@ -2216,11 +2234,11 @@ async function patchWithRetry(url,fields){
   const delays=[300,900,2000]; // up to 3 retries
   let lastRes=null;
   for(let attempt=0;attempt<=delays.length;attempt++){
-    const res=await fetch(url,{
+    const res=await tasksTimedFetch(url,{
       method:'PATCH',
       headers:{'Authorization':`Bearer ${PAT}`,'Content-Type':'application/json'},
       body
-    });
+    },'write');
     if(res.ok)return res;
     // Retry on rate-limit or transient server errors only
     if((res.status===429||res.status>=500)&&attempt<delays.length){
@@ -3593,11 +3611,11 @@ function _parseAuthor(c){
   return{name:(c.author&&c.author.name)||'Unknown',email:(c.author&&c.author.email)||'',text:raw};
 }
 async function postComment(taskId,text){
-  const r=await fetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TABLE}/${taskId}/comments`,{
+  const r=await tasksTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TABLE}/${taskId}/comments`,{
     method:'POST',
     headers:{Authorization:`Bearer ${PAT}`,'Content-Type':'application/json'},
     body:JSON.stringify({text:_embedAuthor(text)})
-  });
+  },'comment');
   if(!r.ok)throw new Error('Comment post failed');
   return await r.json();
 }
@@ -4017,7 +4035,8 @@ window.apvRejectWithReason=apvRejectWithReason;
 // a rejection closes the task WITHOUT logging a productive completion or
 // rolling a recurrence, and the approval gate must not fire on our own write.
 async function apvDecide(taskId,outcome,remember){
-  const t=findTaskAnywhere(taskId);if(!t)return;
+  const t=findTaskAnywhere(taskId);
+  if(!t){toast('This task is no longer on this page, so nothing was saved. Reload the page and open it again.',true);return}
   if(APPROVAL_OUTCOMES.indexOf(outcome)===-1)return;
   // Approved already and waiting on his own step: no verdict route may write one (7 Oct 2026).
   const ysd=tasksYourStep(t);

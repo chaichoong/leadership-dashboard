@@ -9,6 +9,9 @@
 //   4. A card no longer in the page's list: "has left your queue", no write, and the queue is re-read.
 //   5. A card changed since it was drawn: the words on the card as well as the pop-up, no write.
 //   6. The sign-in refused on the re-read: the card says so, and never stays on "Saving...".
+//   7. Every other call inside the save lock has the limit too (send-back, 16 Dec 2026): a comment
+//      that never answers after the write still lets the card reach Saved, and a queue re-read that
+//      never answers releases the card.
 // Airtable is mocked (agents-page.helpers); later page.route calls win, so each case shapes only the
 // call it is about and passes the rest on. Names are invented (the repo is public).
 const { test, expect } = require('@playwright/test');
@@ -146,6 +149,51 @@ test.describe('Approvals: a tap that saves nothing is never silent', () => {
     await expect(card.locator('[data-apv-state="failed"]')).toHaveCount(1);
     await expect(card).not.toHaveClass(/apv-saving/);
     await expect(page.locator('#toast')).toContainText('sign-in to Airtable has expired');
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+
+  test('a comment that never answers after the write still lets the card reach Saved', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    const held = [];
+    await page.route('**/comments**', (route) => {
+      if (route.request().method() === 'POST') { held.push(route); return undefined; }   // never answered
+      return route.fallback();
+    });
+    const card = await openCard(page);
+    await page.evaluate(() => { APV_AT_TIMEOUT_MS = 500; });   // eslint-disable-line no-undef
+    const result = page.evaluate((id) => window.applyApprovalDecision(id, 'Approved as-is', false), ID);
+    await expect.poll(() => held.length, { timeout: 8000 }).toBeGreaterThan(0);
+    expect(await result).toBe('saved');
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(1);
+    expect(await page.evaluate((id) => _apvSaving.has(id), ID)).toBe(false);   // eslint-disable-line no-undef
+  });
+
+  test('a queue re-read that never answers inside the save releases the card', async ({ page }) => {
+    const fx = defaultFixtures();
+    const patches = await mockAgentsPage(page, fx);
+    const card = await openCard(page);
+    // The card changed since it was drawn, so the save re-reads the queue; that read never answers.
+    await page.route(singleRead, (route) => {
+      const rec = JSON.parse(JSON.stringify(fx.approvals.find((r) => r.id === ID)));
+      rec.fields[TF.lmt] = '2030-01-01T00:00:00.000Z';
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rec) });
+    });
+    const held = [];
+    await page.route('**/api.airtable.com/**', (route) => {
+      const u = decodeURIComponent(route.request().url());
+      if (route.request().method() === 'GET' && u.includes(TABLES.tasks) && u.includes('filterByFormula')) { held.push(route); return undefined; }
+      return route.fallback();
+    });
+    await page.evaluate(() => { APV_AT_TIMEOUT_MS = 500; });   // eslint-disable-line no-undef
+    // Before the limit covered the list read, this save never returned and the card's lock stayed on.
+    const r = await Promise.race([
+      page.evaluate((id) => window.applyApprovalDecision(id, 'Approved as-is', false), ID),
+      new Promise((res) => setTimeout(() => res('still saving'), 8000)),
+    ]);
+    expect(r).toBe('elsewhere');
+    expect(held.length).toBeGreaterThan(0);
+    expect(await page.evaluate((id) => _apvSaving.has(id), ID)).toBe(false);   // eslint-disable-line no-undef
+    await expect(page.locator('#toast')).toContainText('This task changed after it was shown here');
     expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
   });
 });

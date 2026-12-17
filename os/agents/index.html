@@ -659,7 +659,7 @@ html.home-embed .main{max-width:none;margin:0;padding:0}
 <script src="../../js/mcp-tools-data.js?v=1"></script>
 <script src="../../js/sync-bar.js?v=6"></script>
 <!-- A tab older than the live page reloads instead of saving a decision (7 Oct 2026). -->
-<script src="../../js/page-freshness.js?v=1"></script>
+<script src="../../js/page-freshness.js?v=2"></script>
 <script>
 // ═══════════════════════════════════════════════════════════════════════
 // Constants
@@ -1061,9 +1061,11 @@ async function atFetch(tableId, fields, extraParams){
         // continue jumps to the while(offset) test, which on the FIRST page
         // (offset='') exited and returned [] as if the table were empty.
         for(let attempt=0;;attempt++){
-            res = await fetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}?${params}`,{
+            // Time-limited too: loadApprovals runs this inside a card's save lock (re-reads after a
+            // decision), and a page read that never answered held that card on "Saving..." for ever.
+            res = await atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}?${params}`,{
                 headers:{'Authorization':`Bearer ${PAT}`}
-            });
+            }, 'read');
             if(res.status===429 && attempt<4){ await new Promise(r=>setTimeout(r,1100)); continue; }
             break;
         }
@@ -1102,14 +1104,19 @@ async function atRetry429(doFetch){
 // later tap on it did nothing (finding 20261029-agent-dispatch-1129, path 2). Both single calls now
 // give up after APV_AT_TIMEOUT_MS. A write that timed out MAY still have landed, so its words never
 // say "nothing was saved": Try again re-reads the card first and refuses a card decided since.
+// Every Airtable call a save waits on goes through here (the list read, the comment, the attachment
+// upload too), so no single call can hold the save lock for ever. An upload carries a file, so it gets
+// APV_UPLOAD_TIMEOUT_MS instead.
 let APV_AT_TIMEOUT_MS = 20000;
-async function atTimedFetch(url, init, what){
+let APV_UPLOAD_TIMEOUT_MS = 90000;
+async function atTimedFetch(url, init, what, limitMs){
+    const ms = limitMs || APV_AT_TIMEOUT_MS;
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), APV_AT_TIMEOUT_MS);
+    const timer = setTimeout(() => ctl.abort(), ms);
     try { return await fetch(url, Object.assign({}, init, { signal: ctl.signal })); }
     catch(e){
         if(ctl.signal.aborted){
-            const secs = Math.round(APV_AT_TIMEOUT_MS / 1000);
+            const secs = Math.round(ms / 1000);
             throw new Error(what === 'write'
                 ? `Airtable did not answer in ${secs} seconds, so the save is not confirmed. Try again checks the card first and never saves twice.`
                 : `Airtable did not answer in ${secs} seconds, so nothing was saved.`);
@@ -1227,11 +1234,12 @@ if(APV_CHANNEL) APV_CHANNEL.onmessage = (e) => {
 // Best-effort Airtable record comment — same trail the Tasks drawer leaves.
 async function postTaskComment(taskId, text){
     try {
-        await fetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TBL}/${taskId}/comments`,{
+        // Awaited after a save, inside its lock: a comment that never answers gives up, never holds the card.
+        await atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TBL}/${taskId}/comments`,{
             method:'POST',
             headers:{'Authorization':`Bearer ${PAT}`,'Content-Type':'application/json'},
             body: JSON.stringify({ text: String(text||'').slice(0,4000) })
-        });
+        }, 'comment');
     } catch(e){ console.warn('approval comment failed', e); }
 }
 
@@ -1760,7 +1768,7 @@ function apvFileToBase64(file){
 
 async function uploadOneApprovalAttachment(taskId, file){
     const b64 = await apvFileToBase64(file);
-    const res = await fetch(`https://content.airtable.com/v0/${BASE_ID}/${taskId}/${TF.attachments}/uploadAttachment`, {
+    const res = await atTimedFetch(`https://content.airtable.com/v0/${BASE_ID}/${taskId}/${TF.attachments}/uploadAttachment`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${PAT}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1768,7 +1776,7 @@ async function uploadOneApprovalAttachment(taskId, file){
             filename: file.name,
             file: b64,
         }),
-    });
+    }, 'write', APV_UPLOAD_TIMEOUT_MS);
     if(res.status===401||res.status===403){ showAuthBar(); throw new Error('auth'); }
     if(!res.ok) throw new Error(`${file.name}: Airtable refused the upload (${res.status})`);
 }
@@ -3179,8 +3187,9 @@ async function apvStepSay(taskId, cant){
     const t = allApprovals.find(x=>x.id===taskId);
     const ys0 = t ? apvYourStep(t) : null;
     // A robot's sign-in is cleared by the sign-in itself, never by a "done" line.
+    if(!t){ apvLeftQueue(taskId); return 'elsewhere'; }
     if(!ys0 || (ys0.robot && !cant)) return 'elsewhere';
-    if(_apvSaving.has(taskId)) return 'elsewhere';
+    if(_apvSaving.has(taskId)){ toast(APV_STILL_SAVING, APV_TELL_MS); return 'elsewhere'; }
     const el = document.getElementById('apvNote-'+taskId);
     const words = String(el && el.value || '').replace(/\s+/g, ' ').trim();
     const files = apvFilesFor(taskId).length + ((_apvDrafts[taskId] && _apvDrafts[taskId].uploaded) || []).length;
@@ -3839,8 +3848,10 @@ async function applyApprovalDecision(taskId, outcome, remember, opts){
         }
         // Approved since it was drawn and put back as Your step: approving again is a no-op.
         if(apvYourStep({ outcome: selName(gf(live,TF.approvalOutcome)), agentOutput: gf(live,TF.agentOutput)||'' })){
-            toast('Already approved. This is your step now. Reloading the queue.');
+            const msg = 'Already approved, so nothing new was saved. This is your step now: use "Done, here is the proof".';
+            toast(msg, APV_TELL_MS);
             await loadApprovals(); renderApprovals(); renderRegister();
+            apvStateStrip(taskId, 'failed', msg);   // on the redrawn card too, where he tapped
             return 'elsewhere';
         }
         if(liveLmt !== String(t.lmt||'')){
