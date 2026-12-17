@@ -419,6 +419,21 @@ describe('a flag for a card already closed is not shown', () => {
       { [CLOSED]: 'Completed' });
     expect(r.docs).toEqual(['2031-03-14.md']);
   });
+  it('a heading with words of its own still shows when the closed line beside it goes', () => {
+    const r = flagged(`# 14 Mar\n## ESCALATE TO KEVIN: hearing moved to the 8th\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('a bold label with words of its own still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n**ESCALATE TO KEVIN: hearing moved to the 8th**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('a bare bold label whose every line is closed shows nothing', () => {
+    const r = flagged(`# 14 Mar\n**Escalate to Kevin:**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([]);
+  });
   it('CONTROL: a flagged line with no card shows, and no card is read', () => {
     const r = flagged(`# 14 Mar\n- ESCALATE TO KEVIN: a new letter arrived.\n`, { [CLOSED]: 'Completed' });
     expect(r.docs).toEqual(['2031-03-14.md']);
