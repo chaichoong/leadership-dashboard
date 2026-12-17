@@ -404,6 +404,21 @@ describe('a flag for a card already closed is not shown', () => {
       { [CLOSED]: 'Completed', [CANCELLED]: 'Cancelled' });
     expect(r.docs).toEqual([]);
   });
+  it('a heading that links its own matter still shows when the closed line beside it goes', () => {
+    const r = flagged(`# 14 Mar\n### ESCALATE TO KEVIN: [[${MATTER}]]\n- Creditor card (${CLOSED}) unconfirmed.\n### Deadlines\n- None.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([`${MATTER}.md`]);
+  });
+  it('a bold label that links its own matter still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n**Escalate to Kevin, [[${MATTER}]]:**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([`${MATTER}.md`]);
+  });
+  it('a flagged line ending in a colon, with sub-points, still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n- ESCALATE TO KEVIN: order variation, two things:\n  - hearing on the 8th\n  - the bundle\n${line(CLOSED)}`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
   it('CONTROL: a flagged line with no card shows, and no card is read', () => {
     const r = flagged(`# 14 Mar\n- ESCALATE TO KEVIN: a new letter arrived.\n`, { [CLOSED]: 'Completed' });
     expect(r.docs).toEqual(['2031-03-14.md']);
