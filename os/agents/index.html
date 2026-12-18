@@ -3258,10 +3258,19 @@ async function apvStepSay(taskId, cant){
         return 'saved';
     } catch(e){
         btns.forEach(b=>{ b.disabled = false; });
-        if(e.message==='auth') return 'auth';
+        if(e.message==='auth'){
+            // The sign-in bar alone is at the top of the page, off the screen from these buttons
+            // (send-back on PR 1126): a pop-up and the words beside the buttons, as the verdict cards have.
+            const said = "Not saved: the page's sign-in to Airtable has expired. Sign in at the top, then tap the button again. Your words are still in the box.";
+            apvStateStrip(taskId, 'failed', said);
+            toast(said, APV_TELL_MS);
+            return 'auth';
+        }
         console.error('step write failed', e);
         // A timed-out write may have landed: it says "Not confirmed", never "Not saved".
-        toast((e && e.unconfirmed ? 'Not confirmed: ' : 'Not saved: ') + String(e && e.message || e).replace(/[.\s]+$/, '') + '. Your words are still in the box.');
+        const said = (e && e.unconfirmed ? 'Not confirmed: ' : 'Not saved: ') + String(e && e.message || e).replace(/[.\s]+$/, '') + '. Your words are still in the box.';
+        apvStateStrip(taskId, 'failed', said);
+        toast(said, APV_TELL_MS);
         return 'failed';
     } finally {
         _apvSaving.delete(taskId);

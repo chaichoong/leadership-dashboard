@@ -177,6 +177,33 @@ test.describe('Approvals: a tap that saves nothing is never silent', () => {
     expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
   });
 
+  // Send-back on PR 1126 (round 1): the Your step card's "Done, here is the proof" save returned 'auth'
+  // with no pop-up and nothing on the card, only the sign-in bar at the top of the page.
+  test('a sign-in refused on a Your step save says so on the card and in a pop-up, and keeps his words', async ({ page }) => {
+    const STEP = 'recYourStepAuth01';
+    const fx = defaultFixtures();
+    const now = new Date().toISOString();
+    fx.approvals.push({ id: STEP, createdTime: now, fields: {
+      [TF.name]: 'INSURANCE: Example Lane cover', [TF.status]: 'Approval', [TF.priority]: 'High',
+      [TF.approvalOutcome]: 'Approved as-is',
+      [TF.agentOutput]: "YOUR STEP: 1. Sign page 3.\n\n----- The agent's work, as you approved it -----\n\nQuote ready.",
+      [TF.lmt]: now, [TF.taskType]: 'Admin',
+    } });
+    const patches = await mockAgentsPage(page, fx);
+    await page.route(new RegExp(`/${TABLES.tasks}/${STEP}(\\?|$)`), (route) => route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"AUTHENTICATION_REQUIRED"}' }));
+    await loadAgentsPage(page);
+    await page.click('#ptab-approvals');
+    const card = page.locator(`[data-apv-card="${STEP}"]`);
+    await expect(card).toBeVisible();
+    await card.locator(`#apvNote-${STEP}`).fill('Signed and posted, ref EX123');
+    await card.locator('[data-apv-step-done]').click();
+    await expect(page.locator('#toast')).toContainText('sign-in to Airtable has expired');
+    await expect(card.locator('[data-apv-near]')).toContainText('sign-in to Airtable has expired');
+    await expect(card.locator('[data-apv-step-done]')).toBeEnabled();
+    await expect(card.locator(`#apvNote-${STEP}`)).toHaveValue('Signed and posted, ref EX123');
+    expect(patches.filter((p) => p.id === STEP)).toHaveLength(0);
+  });
+
   test('a comment that never answers after the write still lets the card reach Saved', async ({ page }) => {
     const patches = await mockAgentsPage(page);
     const held = [];
