@@ -320,7 +320,10 @@ describe('content-engine scan: a raw folder Drive will not serve', () => {
   const CLIP = 'VID_20260601_090000_00_001.insv';   // invented
 
   // scenario: 'locked' | 'comes-back' | 'empty' | 'partial' (2026 locked, 2025 readable with a clip)
-  function scanIn(scenario) {
+  // api (21 Nov 2026, finding 20261120-content-engine-1400): the Drive API scan route is ALWAYS stubbed, because the
+  // Mac mini holds the real service-account key and an unstubbed 'locked' run would list the real Drive.
+  //   'off' (default) lists nothing, 'finds' returns one invented clip, 'fails' says the API refused too.
+  function scanIn(scenario, api = 'off') {
     const home = mkdtempSync(path.join(tmpdir(), 'ce-scan-'));
     const batch = path.join(home, 'raw', '2026', 'batch');
     mkdirSync(batch, { recursive: true });
@@ -343,6 +346,18 @@ w.RAW_ROOT = os.path.join(home, "raw")
 w.LEDGER = os.path.join(home, "ledger.json")
 w.SKIPPED_NAMES_FILE = os.path.join(home, "skipped_names.json")
 w.drive_id = lambda p: None
+api_calls = []
+def api_stub(*a, **k):
+    api_calls.append(1)
+    mode = ${JSON.stringify(api)}
+    if mode == "finds":
+        return [{"path": os.path.join(w.RAW_ROOT, "2026", "batch", "VID_20260602_090000_00_003.insv"),
+                 "name": "VID_20260602_090000_00_003.insv", "batch": "2026/batch", "date": "2026-06-02",
+                 "hms": "090000", "seq": 3, "size": 1, "drive_id": "fake-id"}], None
+    if mode == "fails":
+        return [], "the Drive API listing failed too (403)"
+    return [], "the Drive API route is stubbed off in this test"
+w.list_clips_api = api_stub
 locked = os.path.join(w.RAW_ROOT, "2026")
 sleeps = []
 def sleep(s):
@@ -355,7 +370,9 @@ except SystemExit as e:
     code = 1; print(e)
 finally:
     os.chmod(locked, 0o755)
-print("RESULT " + json.dumps({"code": code, "sleeps": sleeps, "lost": w.lost_night(), "ledger": sorted(w.load_ledger()),
+led = w.load_ledger()
+print("RESULT " + json.dumps({"code": code, "sleeps": sleeps, "lost": w.lost_night(), "ledger": sorted(led),
+                              "entries": led, "apiCalls": len(api_calls),
                               "skipped": json.load(open(w.SKIPPED_NAMES_FILE))["names"]}))
 `);
     const findings = path.join(home, 'findings.jsonl');
@@ -381,6 +398,41 @@ print("RESULT " + json.dumps({"code": code, "sleeps": sleeps, "lost": w.lost_nig
     expect(adds[0].severity).toBe('high');
     expect(adds[0].detail).toMatch(/walked the raw folder 4 times over 8 min/);
     expect(result.lost.why).toMatch(/Drive would not serve 1 folder/);
+    expect(result.lost.why).toContain('stubbed off');                   // the API route was tried and came back empty
+    expect(result.apiCalls).toBe(1);
+  });
+
+  it('a refused mount is listed through the Drive API and the night runs', () => {
+    const { out, result, filed } = scanIn('locked', 'finds');
+    expect(result.code).toBe(0);
+    expect(result.sleeps).toEqual([60, 120, 300]);                       // the mount was given its full wait first
+    expect(result.apiCalls).toBe(1);
+    expect(result.ledger).toEqual(['VID_20260602_090000_00_003.insv']);
+    expect(result.entries['VID_20260602_090000_00_003.insv'].drive_id).toBe('fake-id');
+    expect(result.entries['VID_20260602_090000_00_003.insv'].found_via).toBe('api');
+    expect(out).toContain('listing the raw folder through the Drive API');
+    expect(out).toContain('clips found through the Drive API');
+    expect(result.lost).toBeNull();                                     // the earlier lost night is cleared
+    expect(filed).toEqual([]);
+  });
+
+  it('a refusal on both routes still gives up the night with one finding and a marker', () => {
+    const { out, result, filed } = scanIn('locked', 'fails');
+    expect(result.code).toBe(1);
+    expect(out).toContain("the night's render did not run");
+    const adds = filed.filter((f) => f.op === 'add');
+    expect(adds).toHaveLength(1);
+    expect(adds[0].routine).toBe('content-engine');
+    expect(result.lost.why).toMatch(/Drive would not serve 1 folder/);
+    expect(result.lost.why).toContain('failed too');
+  });
+
+  it('a mount walk that finds clips says so and never asks the API', () => {
+    const { out, result } = scanIn('comes-back', 'finds');
+    expect(result.code).toBe(0);
+    expect(result.apiCalls).toBe(0);
+    expect(result.ledger).toEqual([CLIP]);
+    expect(out).toContain('clips found through the mounted folder');
   });
 
   it('a folder that comes back during the wait is read, its clip is seen and no finding is filed', () => {
@@ -409,6 +461,7 @@ print("RESULT " + json.dumps({"code": code, "sleeps": sleeps, "lost": w.lost_nig
     const { result, filed } = scanIn('empty');
     expect(result.code).toBe(1);
     expect(result.lost.why).toBe('the folder listed but held no clips');
+    expect(result.apiCalls).toBe(0);                                    // an empty listing is not a refusal: no API
     expect(filed.filter((f) => f.op === 'add')).toHaveLength(1);
   });
 

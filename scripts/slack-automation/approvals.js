@@ -42,6 +42,8 @@
 //                                      and clear the TS (which is what stops
 //                                      this from firing twice)
 
+import { slackPaused, pausedNote } from './slack-pause.js';
+
 const SLACK = {
     post:     'https://slack.com/api/chat.postMessage',
     update:   'https://slack.com/api/chat.update',
@@ -1332,6 +1334,13 @@ export function rotationWindow(total, cap, minuteIndex) {
 // keeps the channel honest about what is still waiting), then reactions.
 export async function runApprovalSweep(env) {
     const log = [];
+    // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js): no digest,
+    // no cards, no reconciling or reaction reads. Approvals still wait in the
+    // dashboard queue, which is where he decides.
+    if (slackPaused(env)) {
+        log.push(pausedNote('the approvals digest and approval cards'));
+        return { ok: true, paused: true, log };
+    }
     if (!env.SLACK_BOT_TOKEN || !env.AIRTABLE_PAT) {
         return { ok: false, error: 'missing SLACK_BOT_TOKEN or AIRTABLE_PAT', log };
     }

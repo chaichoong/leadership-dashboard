@@ -40,8 +40,9 @@ under `monitoring/`.
 You MAY NOT, for any reason: edit a file in the repo, `git add`, `git commit`,
 `git push`, create a branch, or open a pull request. Even a one-line change. Even
 an obvious one. Even a report you have always committed. The code fixer is the only thing
-permitted to write code: phase 4 of `daily-ops` (faults) and the `build-slot` routine (one approved
-build a morning, 10:50), each through a pull request and the merge gate.
+permitted to write code: phase 4 of `daily-ops` (faults), the `build-slot` routine (one approved
+build a morning, 10:50) and `build-slot-afternoon` (a second, 15:30, Kevin's 4 Dec 2026 throughput
+fix 3), each through a pull request and the merge gate.
 
 An approved Build card is never carried out by filing a finding by hand: it goes through
 `scripts/build-lane.py request` (step 4, "An approved Build card").

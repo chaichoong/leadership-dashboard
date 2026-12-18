@@ -214,7 +214,7 @@ describe('sendDailyDM sends the sections on both paths', () => {
   const deps = ['slackLookup', 'loadAndCompute', 'gatherTasks', 'gatherCalendar', 'gatherHuddle', 'callCeo',
     'buildCeoPrompt', 'slackPost', 'storeBrief', 'storeFallbackMarker', 'readNeedsYouRow', 'todayLondonISO',
     'DEFAULT_RECIPIENT', 'fmt', 'LIGHT_LABEL', 'buildBlocks', 'buildBriefBlocks', 'mustSeeBlocks',
-    'needsYouText', 'deadlinePreview', 'readEstateRow', 'TENANT_CHAIN_KEY'];
+    'needsYouText', 'deadlinePreview', 'readEstateRow', 'TENANT_CHAIN_KEY', 'slackPaused', 'pausedNote'];
   // eslint-disable-next-line no-new-func
   const make = new Function(...deps, `${src}\nreturn sendDailyDM;`);
   const run = async ({ ceoFails = false, tasksFail = false } = {}) => {
@@ -235,7 +235,7 @@ describe('sendDailyDM sends the sections on both paths', () => {
       W.needsYouText, W.deadlinePreview,
       async (pat, key) => (key === 'tenant-chain'
         ? { fields: { Payload: JSON.stringify({ asAt: TODAY, worst: 'ok', briefLine: 'working. 3 referrers told.' }) } } : null),
-      'tenant-chain');
+      'tenant-chain', () => false, (w) => w);
     await send({ SLACK_BOT_TOKEN: 't', AIRTABLE_PAT: 'p' });
     expect(posts).toHaveLength(1);
     return { text: posts[0].text, all: posts[0].blocks.map(b => (b.text && b.text.text) || '').join('\n') };
@@ -345,7 +345,7 @@ describe('a refused section never costs Kevin the money DM', () => {
     const deps = ['slackLookup', 'loadAndCompute', 'gatherTasks', 'gatherCalendar', 'gatherHuddle', 'callCeo',
       'buildCeoPrompt', 'slackPost', 'storeBrief', 'storeFallbackMarker', 'readNeedsYouRow', 'todayLondonISO',
       'DEFAULT_RECIPIENT', 'fmt', 'LIGHT_LABEL', 'buildBlocks', 'buildBriefBlocks', 'mustSeeBlocks',
-      'needsYouText', 'deadlinePreview', 'console', 'readEstateRow', 'TENANT_CHAIN_KEY'];
+      'needsYouText', 'deadlinePreview', 'console', 'readEstateRow', 'TENANT_CHAIN_KEY', 'slackPaused', 'pausedNote'];
     const posts = [];
     // eslint-disable-next-line no-new-func
     const send = new Function(...deps, `${src}\nreturn sendDailyDM;`)(
@@ -359,7 +359,7 @@ describe('a refused section never costs Kevin the money DM', () => {
       },
       async () => {}, async () => {}, async () => null, () => TODAY, 'k@example.com', W.fmt, W.LIGHT_LABEL,
       W.buildBlocks, W.buildBriefBlocks, W.mustSeeBlocks, W.needsYouText, W.deadlinePreview, { error() {} },
-      async () => null, 'tenant-chain');
+      async () => null, 'tenant-chain', () => false, (w) => w);
     await send({ SLACK_BOT_TOKEN: 't', AIRTABLE_PAT: 'p' });
     expect(posts).toHaveLength(2);
     expect(posts[1].some(b => b.text && /HARD DEADLINES/.test(b.text.text))).toBe(false);

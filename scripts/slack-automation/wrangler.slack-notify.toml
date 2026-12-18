@@ -1,0 +1,27 @@
+# slack-notify — task DMs from the dashboard (assigned / completed / comment).
+#
+# Deployed from the Cloudflare dashboard until 16 Dec 2026, so it had no config
+# in the repo. Written from its live settings that day (compatibility date,
+# plain vars) so the Slack pause could ship with `wrangler deploy`:
+#   npx wrangler deploy -c wrangler.slack-notify.toml
+# Secrets persist across deploys and are not listed here:
+#   SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, AIRTABLE_PAT, ALLOWED_ORIGIN
+name = "slack-notify"
+main = "notify-slack-worker.js"
+compatibility_date = "2026-04-27"
+# Matches the live settings read on 16 Dec 2026 (logs kept, no preview URLs).
+preview_urls = false
+
+[vars]
+AIRTABLE_BASE_ID = "appnqjDpqDniH3IRl"
+AIRTABLE_TASKS_TABLE = "tblqB8b22hKBL4PF1"
+# Slack paused for everyone (Kevin, 16 Dec 2026): "Let's stop all of the Slack
+# notifications at the moment because they're no longer being used." While this
+# is set, this Worker sends no Slack message to anyone (slack-pause.js). To turn
+# Slack back on, blank it here AND in every Slack Worker (contractor-bot,
+# money-confidence-daily, slack-notify, apple-inbound), then redeploy all four.
+SLACK_PAUSED = "2026-12-16 Kevin: everyone"
+
+
+[observability]
+enabled = true

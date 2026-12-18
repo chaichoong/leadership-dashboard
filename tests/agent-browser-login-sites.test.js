@@ -136,9 +136,9 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
     }
   }
   const FLATS = {
-    'my.utilita.co.uk': { label: 'Utilita (Duckworth PAYG)', login: true, profiles: [
-      { profile: 'utilita-apt1', label: 'Utilita Apartment 1', loginUrl: 'https://my.utilita.co.uk/energy' },
-      { profile: 'utilita-apt2', label: 'Utilita Apartment 2', loginUrl: 'https://my.utilita.co.uk/energy' },
+    'my.flatmeters.co.uk': { label: 'Utilita (Duckworth PAYG)', login: true, profiles: [
+      { profile: 'utilita-apt1', label: 'Utilita Apartment 1', loginUrl: 'https://my.flatmeters.co.uk/energy' },
+      { profile: 'utilita-apt2', label: 'Utilita Apartment 2', loginUrl: 'https://my.flatmeters.co.uk/energy' },
     ] },
   };
 
@@ -146,10 +146,10 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
     withSites({ ...FLATS, 'www.topcashback.co.uk': { label: 'TopCashback', login: true } }, (_m, file) => {
       const out = execFileSync('node', [modPath, 'signin-list'],
         { encoding: 'utf8', env: { ...process.env, AGENT_BROWSER_SITES_FILE: file } }).trim().split('\n');
-      expect(out).toContain('Utilita Apartment 1 | my.utilita.co.uk | https://my.utilita.co.uk/energy | utilita-apt1');
-      expect(out).toContain('Utilita Apartment 2 | my.utilita.co.uk | https://my.utilita.co.uk/energy | utilita-apt2');
+      expect(out).toContain('Utilita Apartment 1 | my.flatmeters.co.uk | https://my.flatmeters.co.uk/energy | utilita-apt1');
+      expect(out).toContain('Utilita Apartment 2 | my.flatmeters.co.uk | https://my.flatmeters.co.uk/energy | utilita-apt2');
       // The keep-alive tests a top-level loginUrl on the MAIN profile, so Utilita must have none.
-      expect(out.filter(l => l.includes('my.utilita.co.uk | ') && l.endsWith('| default'))).toEqual([]);
+      expect(out.filter(l => l.includes('my.flatmeters.co.uk | ') && l.endsWith('| default'))).toEqual([]);
       // Builtins still come through on the main profile; a login site with no page cannot be opened.
       expect(out).toContain('Pingen (letters) | app.pingen.com | https://app.pingen.com/ | default');
       expect(out.some(l => l.includes('topcashback'))).toBe(false);
@@ -158,22 +158,22 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
   });
 
   it('an unusable profile entry is reported by name, never dropped in silence', () => {
-    withSites({ 'my.utilita.co.uk': { label: 'U', login: true, profiles: [
-      { profile: '../escape', loginUrl: 'https://my.utilita.co.uk/energy' },
+    withSites({ 'my.flatmeters.co.uk': { label: 'U', login: true, profiles: [
+      { profile: '../escape', loginUrl: 'https://my.flatmeters.co.uk/energy' },
       { profile: 'elsewhere', loginUrl: 'https://evil.example.com/login' },
       { profile: 'nopage' },
-      { profile: 'fine', label: 'A | B', loginUrl: 'https://my.utilita.co.uk/energy' },
+      { profile: 'fine', label: 'A | B', loginUrl: 'https://my.flatmeters.co.uk/energy' },
     ] } }, (m, file) => {
       const problems = [];
-      const got = m.signinTargets(m.loadSites(), problems).filter(t => t.host === 'my.utilita.co.uk');
-      expect(got).toEqual([{ label: 'A - B', host: 'my.utilita.co.uk', url: 'https://my.utilita.co.uk/energy', profile: 'fine' }]);
+      const got = m.signinTargets(m.loadSites(), problems).filter(t => t.host === 'my.flatmeters.co.uk');
+      expect(got).toEqual([{ label: 'A - B', host: 'my.flatmeters.co.uk', url: 'https://my.flatmeters.co.uk/energy', profile: 'fine' }]);
       expect(problems).toHaveLength(3);
       expect(problems.join('\n')).toMatch(/\.\.\/escape/);
       expect(problems.join('\n')).toMatch(/elsewhere/);
       expect(problems.join('\n')).toMatch(/nopage/);
       const r = spawnSync('node', [modPath, 'signin-list'], { encoding: 'utf8', env: { ...process.env, AGENT_BROWSER_SITES_FILE: file } });
       expect(r.status).toBe(0);
-      expect(r.stderr).toMatch(/SKIPPED: my\.utilita\.co\.uk: profile elsewhere/);
+      expect(r.stderr).toMatch(/SKIPPED: my\.flatmeters\.co\.uk: profile elsewhere/);
     });
   });
 
@@ -197,11 +197,11 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
   it('a sign-in on a flat\'s own profile never gives the site a main-profile page', () => {
     withSites(FLATS, (m, file) => {
       const before = statSync(file).mtimeMs;
-      expect(m.recordLoginSite('https://my.utilita.co.uk/energy', { profile: 'utilita-apt1' }).changed).toBe(false);
+      expect(m.recordLoginSite('https://my.flatmeters.co.uk/energy', { profile: 'utilita-apt1' }).changed).toBe(false);
       expect(statSync(file).mtimeMs).toBe(before);
       // Even on the main profile: the entry has flats, so its page stays theirs.
-      expect(m.recordLoginSite('https://my.utilita.co.uk/energy', {}).changed).toBe(false);
-      expect(JSON.parse(readFileSync(file, 'utf8'))['my.utilita.co.uk'].loginUrl).toBeUndefined();
+      expect(m.recordLoginSite('https://my.flatmeters.co.uk/energy', {}).changed).toBe(false);
+      expect(JSON.parse(readFileSync(file, 'utf8'))['my.flatmeters.co.uk'].loginUrl).toBeUndefined();
       // A brand-new site on its own profile joins the allowlist without a main-profile page.
       expect(m.recordLoginSite('https://app.newthing.co.uk/', { profile: 'newthing', label: 'New thing' }).changed).toBe(false);
       m.recordLoginSite('https://app.newthing.co.uk/', { profile: 'newthing', label: 'New thing', add: true });
@@ -261,16 +261,16 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
 
   // Second review: a sibling on the same registrable domain is that site, as agent-dispatch.py
   // signin_site_for already resolves a task line. Writing it widened the allowlist to a whole
-  // domain (evernote.com) or put a Utilita login on the main profile (www.utilita.co.uk).
+  // domain (evernote.com) or put a Utilita login on the main profile (www.flatmeters.co.uk).
   it('a sibling address is never recorded as a second site, and the app opens the owner\'s lines', () => {
     const sites = { ...FLATS, 'www.evernote.com': { label: 'Evernote', login: true } };
     withSites(sites, (m, file) => {
       const before = readFileSync(file, 'utf8');
-      expect(m.recordLoginSite('https://www.utilita.co.uk/login', {}).changed).toBe(false);
-      expect(m.recordLoginSite('https://www.utilita.co.uk/login', { profile: 'utilita-apt1' }).changed).toBe(false);
+      expect(m.recordLoginSite('https://www.flatmeters.co.uk/login', {}).changed).toBe(false);
+      expect(m.recordLoginSite('https://www.flatmeters.co.uk/login', { profile: 'utilita-apt1' }).changed).toBe(false);
       expect(m.recordLoginSite('https://evernote.com/login', {}).changed).toBe(false);
       expect(readFileSync(file, 'utf8')).toBe(before);
-      const forUtilita = execFileSync('node', [modPath, 'signin-list', '--for', 'https://www.utilita.co.uk/login'],
+      const forUtilita = execFileSync('node', [modPath, 'signin-list', '--for', 'https://www.flatmeters.co.uk/login'],
         { encoding: 'utf8', env: { ...process.env, AGENT_BROWSER_SITES_FILE: file } }).trim().split('\n');
       expect(forUtilita.map(l => l.split(' | ')[3])).toEqual(['utilita-apt1', 'utilita-apt2']);
       const forNew = execFileSync('node', [modPath, 'signin-list', '--for', 'https://portal.example.co.uk/'],
@@ -298,8 +298,8 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
       expect(m.recordLoginSite('https://www.youtube.com/', { label: 'YouTube', add: true }))
         .toEqual({ host: 'www.youtube.com', changed: true });
       expect(m.hostAllowed('https://www.youtube.com/watch?v=x')).toBe(true);
-      expect(m.recordLoginSite('https://www.utilita.co.uk/login', { add: true }).changed).toBe(false);
-      expect(JSON.parse(readFileSync(file, 'utf8'))['www.utilita.co.uk']).toBeUndefined();
+      expect(m.recordLoginSite('https://www.flatmeters.co.uk/login', { add: true }).changed).toBe(false);
+      expect(JSON.parse(readFileSync(file, 'utf8'))['www.flatmeters.co.uk']).toBeUndefined();
     });
   });
 
@@ -347,7 +347,7 @@ describe('signin-list and login: every sign-in the Robot sign-in app can open', 
   });
 
   it('the registrable domain agrees with agent-dispatch.py, host for host', () => {
-    const hosts = ['app.pingen.com', 'www.topcashback.co.uk', 'my.utilita.co.uk', 'www.tax.service.gov.uk',
+    const hosts = ['app.pingen.com', 'www.topcashback.co.uk', 'my.flatmeters.co.uk', 'www.tax.service.gov.uk',
       'gov.uk', 'evernote.com', 'a.b.nhs.uk', 'x.co', 'localhost', 'www.amazon.co.uk'];
     const py = execFileSync('python3', ['-c', `
 import importlib.util, json, sys

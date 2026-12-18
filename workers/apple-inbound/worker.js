@@ -1,6 +1,8 @@
 // apple-inbound worker — voice tasks, text/voice forwarding
 // Cloudflare Worker: apple-inbound.kevinbrittain.workers.dev
 
+import { slackPaused, pausedNote } from '../../scripts/slack-automation/slack-pause.js';
+
 const AIRTABLE_BASE = 'appnqjDpqDniH3IRl';
 const TABLE_TASKS   = 'tblqB8b22hKBL4PF1';
 const TABLE_PROJECTS = 'tblHrpTMd5LNYn8v1';
@@ -598,7 +600,9 @@ function buildVoiceEmailText(sender, audioUrl, transcription) {
 
 // ─── Slack ──────────────────────────────────────────────────────────
 
-async function notifySlack(env, message) {
+export async function notifySlack(env, message) {
+  // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js).
+  if (slackPaused(env)) { console.log('[slack-paused]', pausedNote('the Apple Watch task notice')); return; }
   try {
     const slackId = await lookupSlackUser(env, KEVIN_EMAIL);
     if (!slackId) return;
@@ -679,6 +683,14 @@ export async function handleSlackRelay(request, env) {
   const refused = norm.filter(e => !RELAY_ALLOWLIST.includes(e));
   if (!allowed.length) {
     return json({ error: 'No allowlisted recipients', refused }, 400);
+  }
+  // Slack paused for everyone (Kevin, 16 Dec 2026, slack-pause.js). Checked
+  // after the key and the allowlist, so a bad call fails exactly as before;
+  // a good one gets a 200 that says paused, so the padel page and the
+  // allowance alert record it and do not retry.
+  if (slackPaused(env)) {
+    console.log('[slack-paused]', pausedNote('a relay message to ' + allowed.length + ' recipient(s)'));
+    return json({ ok: true, paused: true, sent: [], refused }, 200);
   }
 
   const sent = [];
