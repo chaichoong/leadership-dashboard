@@ -1172,6 +1172,9 @@ async function atUpdate(tableId, recId, fields){
         headers:{'Authorization':`Bearer ${PAT}`,'Content-Type':'application/json'},
         body: JSON.stringify({ fields, typecast:true, returnFieldsByFieldId:true })
     }, 'write'));
+    // A refused sign-in on a write is the sign-in bar and 'auth', as on a read (send-back round 2 on
+    // PR 1126: it was Airtable's raw JSON as "Not saved." with no bar).
+    if(res.status===401||res.status===403){ showAuthBar(); throw new Error('auth'); }
     if(!res.ok) throw new Error(await res.text());
     // A queue read that started before this write carries the task as it was: drop it (loadApprovals
     // checks the epoch), then tell the other copies.

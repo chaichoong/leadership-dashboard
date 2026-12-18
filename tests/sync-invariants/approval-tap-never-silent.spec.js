@@ -204,6 +204,23 @@ test.describe('Approvals: a tap that saves nothing is never silent', () => {
     expect(patches.filter((p) => p.id === STEP)).toHaveLength(0);
   });
 
+  // Send-back on PR 1126 (round 2): a refused WRITE (atUpdate) showed Airtable's raw JSON as "Not saved."
+  // with no sign-in bar, because only the reads turned a 401 or 403 into the sign-in.
+  test('a sign-in refused on the write itself shows the sign-in bar and the plain words, never the raw reply', async ({ page }) => {
+    const patches = await mockAgentsPage(page);
+    await page.route(singleRead, (route) => (route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":{"type":"AUTHENTICATION_REQUIRED"}}' })
+      : route.fallback()));
+    const card = await openCard(page);
+    await approveBtn(card).click();
+    await expect(page.locator('#authBar')).toBeVisible();
+    await expect(page.locator('#toast')).toContainText('sign-in to Airtable has expired');
+    await expect(page.locator('#toast')).not.toContainText('AUTHENTICATION_REQUIRED');
+    await expect(card.locator('[data-apv-near]')).toContainText('sign-in to Airtable has expired');
+    await expect(card).not.toHaveClass(/apv-saving/);
+    expect(patches.filter((p) => p.id === ID)).toHaveLength(0);
+  });
+
   test('a comment that never answers after the write still lets the card reach Saved', async ({ page }) => {
     const patches = await mockAgentsPage(page);
     const held = [];
