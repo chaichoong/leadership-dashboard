@@ -39,7 +39,16 @@ function advanceOrigin(dir, file = 'b.txt') {
 
 const run = (dir, ...extra) => spawnSync('python3', [SCRIPT, '--repo', dir, ...extra], { encoding: 'utf8' });
 
-describe('refresh-main-checkout', () => {
+// Its own timeout, for the reason tests/main-checkout-at-start.test.js carries one (findings
+// 20261212-queue-fixer-1665 and 20261216-phase-4-1697): every case builds a real scratch git repo
+// and shells out to git, bash and python, so the cost tracks how loaded the Mac is, not the code
+// under test. Measured 18 Dec 2026: 16.5s for 12 tests with one merge gate running, against the
+// global 30s testTimeout. merge-pr.py runs this suite beside the slot jobs and the browser suite,
+// where a timeout is reported as a failed FILE with no leaf test name and reads as a broken
+// assertion. This file tests the same script as main-checkout-at-start and had no allowance.
+const SLOW_FILE_TIMEOUT_MS = 120_000;
+
+describe('refresh-main-checkout', { timeout: SLOW_FILE_TIMEOUT_MS }, () => {
   it('reports CURRENT when nothing is behind', () => {
     const r = run(setup());
     expect(r.status).toBe(0);
@@ -138,7 +147,7 @@ describe('refresh-main-checkout', () => {
 // 20 Oct 2026 `reset --keep` refused with "not uptodate" and the checkout sat 3
 // behind until a person cleared it by hand. Back-tested by deleting the
 // duplicate_tracked call, which fails the first and last case here.
-describe('a tracked file edited to exactly what origin/main holds', () => {
+describe('a tracked file edited to exactly what origin/main holds', { timeout: SLOW_FILE_TIMEOUT_MS }, () => {
   /** Advance origin by MODIFYING a file that already exists here. */
   function advanceOriginEditing(dir, file, body) {
     const other = `${dir}-other-${file}`;

@@ -55,7 +55,21 @@ sys.exit(r.at_start(${JSON.stringify(dir)}, hooks={"runs_in_flight": hook}))
 `], { encoding: 'utf8', env: { ...process.env, MAIN_CHECKOUT_STATUS_LOG: STATUS } });
 const behind = (dir) => git(dir, 'rev-list', '--count', 'HEAD..origin/main');
 
-describe('findings 1492/1493: an unattended run brings a stale main checkout current before it starts', () => {
+// WHY THIS FILE HAS ITS OWN TIMEOUT (findings 20261212-queue-fixer-1665 and 20261216-phase-4-1697).
+// Every case here builds a real scratch git repo and shells out to git, bash and python many times
+// over, so the file is slow by design — and the cost scales with how loaded the Mac is, not with the
+// code under test. Measured on 16 Dec 2026: 10.1s alone, but 22.4s inside the full suite at the
+// gate's own concurrency, against the global 30s testTimeout in vitest.config.js. That left 7.6s of
+// headroom with nothing else running. merge-pr.py runs the suite beside the wrapped slot jobs and
+// then the browser suite, so the headroom is spent and the file times out — reported as a failed
+// FILE with no leaf test name, which reads exactly like a broken assertion and is not one. That red
+// stopped six approved MERGE cards (PRs 1101, 1105, 1109, 1110, 1111, 1112) four times each, while
+// the same gate merged other PRs at quieter hours, which no logic fault would do.
+// The global timeout is deliberately NOT raised: that would slacken the ceiling for all 446 files.
+// This is a per-file allowance sized from the measurement, and every case still has to pass.
+const SLOW_FILE_TIMEOUT_MS = 120_000;
+
+describe('findings 1492/1493: an unattended run brings a stale main checkout current before it starts', { timeout: SLOW_FILE_TIMEOUT_MS }, () => {
   it('a clean checkout behind origin/main is moved forward by a fast-forward', () => {
     const dir = behindCheckout();
     const r = atStart(dir);
