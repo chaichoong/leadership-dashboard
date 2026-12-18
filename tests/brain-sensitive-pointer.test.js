@@ -331,3 +331,187 @@ describe('the brain pass carries the Instinct summary rule', () => {
     expect(readFileSync(SKILL, 'utf8')).toMatch(/never treat the summary itself as a sensitive matter/);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 17 Dec 2026 (Kevin): the AI Brain page was "still showing one of the Instinct
+// summaries as a legal document with no way to file it". It was the nightly
+// review, flagged for one line: "ESCALATE TO KEVIN: <creditor card> (<card id>),
+// still unconfirmed", copied forward from 12 to 16 Dec although Kevin approved
+// that card and it was Completed on 16 Dec. The pass cannot read Airtable.
+// Now the publisher reads the cards a flagged line names and hides the line
+// once every one of them is Completed or Cancelled. A read that fails shows
+// the line: a flag is never hidden on a guess. The card ids below are invented.
+// ─────────────────────────────────────────────────────────────────────────────
+const CLOSED = 'recClosedCard0001';
+const OPEN = 'recOpenCardXX0002';
+const CANCELLED = 'recCancelledXX003';
+
+function flagged(daily, statuses, extra) {
+  const root = vault(daily, extra);
+  const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('pbt', ${JSON.stringify(PUBLISH)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.VAULT = ${JSON.stringify(root)}
+m._ID_CACHE = {${JSON.stringify(MATTER)}: 'https://drive.google.com/file/d/MATTER/view'}
+asked = []
+def fake(ids):
+    asked.append(sorted(ids))
+    return ${statuses === null ? 'None' : JSON.stringify(statuses)}
+m.card_statuses = fake
+s = m.sensitive_flag()
+print(json.dumps({'docs': [x['docName'] for x in s], 'asked': asked}))
+`;
+  return JSON.parse(execFileSync('python3', ['-c', py],
+    { encoding: 'utf8', env: { ...process.env, OD_REPO: ROOT, PYTHONDONTWRITEBYTECODE: '1' } }));
+}
+const line = (ids) => `- ESCALATE TO KEVIN: creditor card, document scope (${ids}), still unconfirmed. Private, stays in this brain.\n`;
+
+describe('a flag for a card already closed is not shown', () => {
+  it('BACK-TEST: a flagged line whose card is Completed shows no sensitive card', () => {
+    const r = flagged(`# 14 Mar\n${line(CLOSED)}`, { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([]);
+    expect(r.asked).toEqual([[CLOSED]]);
+  });
+  it('a Cancelled card is closed too', () => {
+    expect(flagged(`# 14 Mar\n${line(CANCELLED)}`, { [CANCELLED]: 'Cancelled' }).docs).toEqual([]);
+  });
+  it('an open card still shows the review', () => {
+    expect(flagged(`# 14 Mar\n${line(OPEN)}`, { [OPEN]: 'Approval' }).docs).toEqual(['2031-03-14.md']);
+  });
+  it('a line naming one closed and one open card still shows', () => {
+    const r = flagged(`# 14 Mar\n${line(`${CLOSED}, ${OPEN}`)}`, { [CLOSED]: 'Completed', [OPEN]: 'Today' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+    expect(r.asked).toEqual([[CLOSED, OPEN].sort()]);
+  });
+  it('a card not found in Tasks still shows', () => {
+    expect(flagged(`# 14 Mar\n${line(CLOSED)}`, {}).docs).toEqual(['2031-03-14.md']);
+  });
+  it('a failed card read shows the flag, never hides it', () => {
+    expect(flagged(`# 14 Mar\n${line(CLOSED)}`, null).docs).toEqual(['2031-03-14.md']);
+  });
+  it('a closed line beside a live linked matter leaves only the matter', () => {
+    const r = flagged(`# 14 Mar\n${line(CLOSED)}- Supplier reply due. See [[${MATTER}]]. ESCALATE TO KEVIN.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([`${MATTER}.md`]);
+  });
+  it('a closed line beside a live unlinked line still shows the review', () => {
+    const r = flagged(`# 14 Mar\n${line(CLOSED)}- ESCALATE TO KEVIN: a new letter arrived.\n`, { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('an escalating heading whose every line is closed shows nothing', () => {
+    const r = flagged(`# 14 Mar\n### Escalate to Kevin\n- Creditor card (${CLOSED}) unconfirmed.\n- Scope card (${CANCELLED}) open question.\n### Deadlines\n- None.\n`,
+      { [CLOSED]: 'Completed', [CANCELLED]: 'Cancelled' });
+    expect(r.docs).toEqual([]);
+  });
+  it('a heading that links its own matter still shows when the closed line beside it goes', () => {
+    const r = flagged(`# 14 Mar\n### ESCALATE TO KEVIN: [[${MATTER}]]\n- Creditor card (${CLOSED}) unconfirmed.\n### Deadlines\n- None.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([`${MATTER}.md`]);
+  });
+  it('a bold label that links its own matter still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n**Escalate to Kevin, [[${MATTER}]]:**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([`${MATTER}.md`]);
+  });
+  it('a flagged line ending in a colon, with sub-points, still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n- ESCALATE TO KEVIN: order variation, two things:\n  - hearing on the 8th\n  - the bundle\n${line(CLOSED)}`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('a heading with words of its own still shows when the closed line beside it goes', () => {
+    const r = flagged(`# 14 Mar\n## ESCALATE TO KEVIN: hearing moved to the 8th\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('a bold label with words of its own still shows when the closed line goes', () => {
+    const r = flagged(`# 14 Mar\n**ESCALATE TO KEVIN: hearing moved to the 8th**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+  it('a bare bold label whose every line is closed shows nothing', () => {
+    const r = flagged(`# 14 Mar\n**Escalate to Kevin:**\n- Creditor card (${CLOSED}) unconfirmed.\n`,
+      { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual([]);
+  });
+  it('CONTROL: a flagged line with no card shows, and no card is read', () => {
+    const r = flagged(`# 14 Mar\n- ESCALATE TO KEVIN: a new letter arrived.\n`, { [CLOSED]: 'Completed' });
+    expect(r.docs).toEqual(['2031-03-14.md']);
+    expect(r.asked).toEqual([]);
+  });
+  it('CONTROL: an escalating heading with nothing linked still shows the review', () => {
+    const r = flagged(`# 14 Mar\n### Escalate to Kevin\n- A new letter arrived.\n`, {});
+    expect(r.docs).toEqual(['2031-03-14.md']);
+  });
+});
+
+// card_statuses itself, with the Airtable call faked: it lists the Tasks table
+// (a GET by id would ignore the table), keeps only real card ids in the filter,
+// follows every page, and treats a reply with no records key as an error.
+function statuses(ids, replies) {
+  const py = `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('pbt', ${JSON.stringify(PUBLISH)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.get_pat = lambda: 'test-token'
+replies = ${JSON.stringify(replies)}
+urls = []
+def fake(method, url, pat, body=None):
+    urls.append(url)
+    r = replies.pop(0)
+    if r == 'RAISE':
+        raise OSError('network down')
+    return r
+m._api = fake
+out = m.card_statuses(${JSON.stringify(ids)})
+print(json.dumps({'out': out, 'urls': urls}))
+`;
+  return JSON.parse(execFileSync('python3', ['-c', py], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }));
+}
+
+describe('the card read', () => {
+  it('lists the Tasks table for real card ids only', () => {
+    const r = statuses([CLOSED, 'recShort', 'not-a-card'],
+      [{ records: [{ id: CLOSED, fields: { Status: 'Completed' } }] }]);
+    expect(r.out).toEqual({ [CLOSED]: 'Completed' });
+    const u = decodeURIComponent(r.urls[0]);
+    expect(u).toContain('/Tasks?');
+    expect(u).toContain(`RECORD_ID()='${CLOSED}'`);
+    expect(u).not.toContain('recShort');
+  });
+  it('follows every page', () => {
+    const r = statuses([CLOSED, OPEN], [
+      { records: [{ id: CLOSED, fields: { Status: 'Completed' } }], offset: 'next' },
+      { records: [{ id: OPEN, fields: { Status: 'Approval' } }] },
+    ]);
+    expect(r.out).toEqual({ [CLOSED]: 'Completed', [OPEN]: 'Approval' });
+    expect(decodeURIComponent(r.urls[1])).toContain('offset=next');
+  });
+  it('a reply with no records key is an error, not an empty answer', () => {
+    expect(statuses([CLOSED], [{ error: { type: 'INVALID_FILTER_BY_FORMULA' } }]).out).toBeNull();
+  });
+  it('a failed request is an error', () => {
+    expect(statuses([CLOSED], ['RAISE']).out).toBeNull();
+  });
+  it('no card ids, no read', () => {
+    const r = statuses(['not-a-card'], []);
+    expect(r.out).toEqual({});
+    expect(r.urls).toEqual([]);
+  });
+});
+
+describe('the nightly brain pass is told which flagged cards are closed', () => {
+  const KOS = join(homedir(), 'knowledge-os');
+  it('the job reads the card statuses and hands them to the pass', () => {
+    const sh = readFileSync(join(KOS, 'compound_brain.sh'), 'utf8');
+    expect(sh).toMatch(/CARD_STATUS="\$\(\/usr\/bin\/python3 \S*escalation_card_status\.py/);
+    expect(sh).toMatch(/Today's date is \$TODAY\.\n\n\$CARD_STATUS"/);
+    expect(existsSync(join(KOS, 'escalation_card_status.py'))).toBe(true);
+  });
+  it('step 6 drops a carried escalation whose cards are all closed', () => {
+    const t = readFileSync(join(KOS, 'compound_prompt.txt'), 'utf8');
+    expect(t).toMatch(/CARD STATUS at the end of this prompt lists every card it names as Completed or Cancelled/);
+    expect(t).toMatch(/Closed, no longer escalated: <card id>/);
+    expect(t).toMatch(/open, not found or NOT CHECKED is carried as before/);
+  });
+});
