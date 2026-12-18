@@ -419,6 +419,26 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
+  it('the SECOND build slot, 15:30, is sanctioned too (finding 20261208-phase-1-1624)', () => {
+    // Kevin approved two slots a day on 4 Dec 2026 (throughput fix 3) and build-slot-afternoon went
+    // live on 6 Dec. check-routines.py allowlisted only the morning one, so the guard shouted
+    // ROUTINE STACKING at an approved routine every morning for eleven mornings running
+    // (20261208-phase-1-1624 through 20261218-phase-1-1736). A routine Kevin approved is not an extra.
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.code).toBe(0);
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+    // Both lists must agree, or the digest cannot notice the day it stops running.
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    expect(sched['build-slot-afternoon']).toBeTruthy();
+  });
+
   it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
     // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
     // run a day read as two and one missed morning in two read as none missed.

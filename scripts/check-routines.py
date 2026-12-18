@@ -144,6 +144,7 @@ APPROVED_SLOTS = {
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    "build-slot-afternoon": "The second approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3; live 6 Dec 2026)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody
