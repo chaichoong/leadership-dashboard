@@ -277,7 +277,7 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
     || (r.last.length === 1 && s.last.startsWith(r.last) && firstFits(r.first, s.first))
     || (r.last && (r.last === s.last || oneSlip(r.last, s.last) || (s.last.length === 1 && r.last.startsWith(s.last)))));
   // A member known by one name only, when another player on the list has that first name, is no surer.
-  const oneNameFits = (s, n) => !s.last && s.first === n.first && !(rivals && rivals.map(nameParts).some((r) => r.first === s.first));
+  const oneNameFits = (s, n) => !s.last && s.first === n.first && !(rivals && rivals.map(nameParts).some((r) => firstFits(r.first, s.first)));
   const levels = [
     (s, n) => s.full === n.full,
     surnameFits,
