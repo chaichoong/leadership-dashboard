@@ -142,8 +142,15 @@ APPROVED_SLOTS = {
 # is a safety change of its own. Like daily-ops it never holds the queue lock and leaves start and
 # end marks. Sanctioned here by name, so it is not ROUTINE STACKING; anything else still is. Not in
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
+#
+# TWO slots since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3): 10:50 and 15:30. The
+# afternoon one was added to scripts/job-schedule.json at cron "30 15 * * *" and never here,
+# so the guard read a sanctioned routine as a rogue and exited 1 with ROUTINE STACKING every
+# morning after it ran — an alarm that is wrong every day is how a real stacking event gets
+# missed (finding 20261217-phase-1-1725). Any further build slot is added in BOTH places.
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    "build-slot-afternoon": "One approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3; live from 6 Dec 2026)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody
@@ -333,6 +340,32 @@ def registered_jobs():
     except (OSError, ValueError):
         return None
     return {k for k in data if not k.startswith("_")}
+
+
+def registered_claude_routines():
+    """Every ENABLED Claude routine in the job register, by its own shape.
+
+    Finding 20261217-phase-1-1725 (filed three mornings running). A job that is
+    cooperative, outside the queue and graded on its own end mark IS a Claude
+    routine running beside daily-ops, by job-schedule.json's own definitions.
+    build-slot-afternoon was registered that way on 4 Dec 2026 and never added to
+    APPROVED_ROUTINES, so for a fortnight the only thing that noticed was a false
+    ROUTINE STACKING alarm fired AFTER it ran — the noise that hides a real one.
+
+    The allowlist already had to be a subset of the register. This is the other
+    direction, so neither side can drift silently again. None if unreadable; the
+    caller already treats that as cannot-verify.
+    """
+    try:
+        with open(SCHEDULE_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return {k for k, j in data.items()
+            if not k.startswith("_") and isinstance(j, dict)
+            and j.get("mode") == "cooperative" and j.get("queued") is False
+            and j.get("completedWhen") == "end-mark"
+            and j.get("enabled", True)}
 
 
 def read_events(window_hours):
@@ -675,7 +708,8 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
                    "detail": "%s is unreadable, so an approved slot cannot be "
                              "told from an unregistered one. Cannot verify, so "
                              "treat as broken rather than clean." % SCHEDULE_FILE}
-    unregistered = sorted(n for n in APPROVED_SLOTS if n not in registered)
+    unregistered = sorted(n for n in set(APPROVED_SLOTS) | set(APPROVED_ROUTINES)
+                          if n not in registered)
     if unregistered:
         return 2, {"ok": False,
                    "reason": "approved slot(s) missing from the job register: %s"
@@ -685,6 +719,34 @@ def check(window_hours=DEFAULT_WINDOW_HOURS):
                              "the digest that notices a job has stopped. Add it "
                              "to %s or remove it from APPROVED_SLOTS."
                              % SCHEDULE_FILE}
+
+    # The other direction (finding 20261217-phase-1-1725). A Claude routine the
+    # register carries but neither allowlist names is a drift, and until now its
+    # only symptom was a false ROUTINE STACKING alarm after it had already run —
+    # every morning, for a fortnight. Say it before it fires, and say which side
+    # to fix, so an alarm that is wrong every day can never be the way we find out.
+    claude_routines = registered_claude_routines()
+    if claude_routines is None:
+        return 2, {"ok": False,
+                   "reason": "cannot read the job register",
+                   "detail": "%s is unreadable, so a sanctioned Claude routine "
+                             "cannot be told from a drifted one. Cannot verify, "
+                             "so treat as broken rather than clean."
+                             % SCHEDULE_FILE}
+    unsanctioned = sorted(n for n in claude_routines
+                          if n != THE_ROUTINE and n not in APPROVED_SLOTS
+                          and n not in APPROVED_ROUTINES)
+    if unsanctioned:
+        return 2, {"ok": False,
+                   "reason": "Claude routine(s) in the job register that no "
+                             "allowlist names: %s" % ", ".join(unsanctioned),
+                   "detail": "%s registers them to run beside %s, but neither "
+                             "APPROVED_SLOTS nor APPROVED_ROUTINES sanctions "
+                             "them, so this guard would read each as ROUTINE "
+                             "STACKING the first afternoon it ran. Either add "
+                             "the ruling that sanctions it, or take it out of "
+                             "the register. Cannot verify, so treat as broken "
+                             "rather than clean." % (SCHEDULE_FILE, THE_ROUTINE)}
 
     rows, err = read_events(window_hours)
     if err:

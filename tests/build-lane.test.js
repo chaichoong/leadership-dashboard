@@ -188,6 +188,34 @@ describe('worklist: approved builds are the build slot\'s, never in the fault se
     expect(tag('f-2', '--task', 'recOtherTaskaaaaa')).toBe(2);     // a landed fix is not a build waiting
     expect(readFileSync(q, 'utf8').split('\n').filter(l => l.includes('"op": "build"'))).toHaveLength(1);
   });
+
+  // ─── THE AFTERNOON SLOT'S CLAIM IS A BUILD IN PROGRESS TOO ─────────────────
+  //
+  // Sibling of finding 20261217-phase-1-1725, found sweeping for the same drift. build-tag
+  // reopens a CLAIMED finding so a fault fixer's park cannot hold the build lane for twelve
+  // hours — but it recognised only the string "build-slot". The 15:30 slot has claimed under
+  // "build-slot-afternoon" since 6 Dec 2026 (Kevin, 4 Dec 2026, throughput fix 3), so its own
+  // build in progress read as a fault fixer's claim and was reopened out from under it. Both
+  // slot names are a build; anything else is still the park this guard exists for.
+  it('build-tag leaves EITHER build slot\'s claim alone, and still reopens a fault fixer\'s', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'build-lane-slotclaim-'));
+    const env = { ...process.env };
+    const reopensAfterClaimBy = (by) => {
+      const q = join(dir, `q-${by}.jsonl`);
+      writeFileSync(q, line({ op: 'add', id: 'f-1', ts: '2026-12-18T00:00:00Z', routine: 'agent-dispatch',
+        severity: 'high', title: 't', where: 'w' })
+        + line({ op: 'claim', id: 'f-1', ts: '2026-12-19T06:00:00Z', by }));
+      execFileSync('python3', [FINDINGS, 'build-tag', 'f-1', '--task', 'recBuildAaaaaaaaa'],
+        { encoding: 'utf8', env: { ...env, FINDINGS_FILE: q }, stdio: 'pipe' });
+      return readFileSync(q, 'utf8').split('\n').filter(l => l.includes('"op": "reopen"')).length;
+    };
+    expect(`build-slot reopens: ${reopensAfterClaimBy('build-slot')}`).toBe('build-slot reopens: 0');
+    expect(`build-slot-afternoon reopens: ${reopensAfterClaimBy('build-slot-afternoon')}`)
+      .toBe('build-slot-afternoon reopens: 0');
+    // The control: a fault fixer's claim is still reopened, so the widening is to two named
+    // slots and not to every claimer.
+    expect(`queue-fixer reopens: ${reopensAfterClaimBy('queue-fixer')}`).toBe('queue-fixer reopens: 1');
+  });
 });
 
 describe('next: one build at a time, deadline first, then the oldest approval', () => {

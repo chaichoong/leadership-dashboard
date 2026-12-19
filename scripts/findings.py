@@ -119,6 +119,14 @@ FINAL_STATES = ("fixed", "rejected", "deferred", TASKED)
 TASK_ID_RE = re.compile(r"^rec[A-Za-z0-9]{14}$")
 # The wall scripts/build-lane.py records on an approved Build card, and the blocker-sweep states in
 # which that wall is a build waiting its turn rather than one that is stuck (review, 20 Nov 2026).
+# Every name a build slot claims a finding under. TWO since 6 Dec 2026 (Kevin,
+# 4 Dec 2026, throughput fix 3): 10:50 and 15:30, and each claims `--by` its own
+# slot name. This used to be the bare string "build-slot" in cmd_build_tag, so a
+# finding the AFTERNOON slot had claimed read as a fault fixer's claim and was
+# reopened under it — the same drift as finding 20261217-phase-1-1725, where the
+# afternoon slot was added to the schedule and to nothing that names slots.
+BUILD_SLOT_CLAIMERS = ("build-slot", "build-slot-afternoon")
+
 BUILD_WALL_SUBJECT = "approved build"
 BUILD_QUEUED_STATES = ("fixer", "unclaimed", "claimed")
 
@@ -894,7 +902,8 @@ def cmd_build_tag(a):
               "file a new one with `add --build-task`." % (a.id, r.get("status")), file=sys.stderr)
         return 2
     append({"op": "build", "id": a.id, "ts": iso(), "task": a.task, "by": a.by or ""})
-    if r.get("status") == "deferred" or (r.get("status") == "claimed" and r.get("claimed_by") != "build-slot"):
+    if r.get("status") == "deferred" or (r.get("status") == "claimed"
+                                         and r.get("claimed_by") not in BUILD_SLOT_CLAIMERS):
         # A deferral was the fault fixer's park, and a fault fixer's claim would read as a build in
         # progress for 12 hours and hold the lane (review, 20 Nov 2026): the build slot takes it fresh.
         append({"op": "reopen", "id": a.id, "ts": iso(),
