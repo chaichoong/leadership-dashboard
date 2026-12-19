@@ -1798,8 +1798,13 @@ document.getElementById('save').addEventListener('click', () => { document.getEl
 describe('padel-emails.py: what each venue email says, and nothing else', () => {
   const MATCHI = 'BOOKING CONFIRMATION Hello Test Payer You have booked a time slot at PDL Padel United - Cambridge. Date: 2026-11-08 Time: 16:00-17:00 Court: Court 3 Venue access code: XQZW Player: Test Payer';
   const NETTLA = (title, when, total) => `Hi Test, you're booked in! IMPORTANT INFORMATION: CAR GATE CODE: XQZW# ${title} ${when} Pulse Padel, Huntingdon Court 1 Reference: testref Entrance Code: XQZW# Payment Court booking £${total} Technology fee £0.30 Total £${total} Paid with Apple Pay`;
+  // Playtomic (PDL from 1 Dec 2026): shaped like the first real one, read 9 Dec 2026; every name invented.
+  const PLAYTOMIC = '**************** Booking confirmation / Receipt **************** Match registration data Name Test Payer Date 08/12/2026 Time 19:00-20:00 Club PDL Padel United - Cambridge , Padel 1 ---------------- Payment data Paid £24.72 (taxes included) Payment method Apple Pay Payment date 05/12/2026, 14:12 Contact Venue PDL Padel United - Cambridge';
+  const PT_FROM = 'Playtomic <no-reply@playtomic.io>';
+  const PT_SUBJECT = 'Playtomic - Booking Confirmation / Receipt';
+  const PT_SENT = Date.parse('2026-12-05T14:12:00Z');
   const msg = (id, from, subject, body, sent = Date.parse('2026-11-07T20:40:02Z')) => ({ id, internalDate: String(sent), headers: { from, subject }, body });
-  it('reads Matchi (no price), a Pulse court (its Total), and skips a public match, a cancellation, Playtomic and a bad weekday', () => {
+  it('reads Matchi (no price), a Pulse court (its Total), a PDL Playtomic booking (its Paid), and skips a public match, a cancellation, a bad weekday, a Playtomic account email and another Playtomic club', () => {
     const dir = tmp();
     const out = join(dir, 'emails.json');
     const msgs = [
@@ -1809,7 +1814,9 @@ describe('padel-emails.py: what each venue email says, and nothing else', () => 
       msg('n3', 'Pulse Padel, Huntingdon <no-reply@nettla.co>', 'Public match cancelled', 'Hi Test, your public match has been cancelled Thu 12 Nov, 12:30 - 13:30'),
       msg('n4', 'Pulse Padel, Huntingdon <no-reply@nettla.co>', 'Court booking confirmed', NETTLA('Court Booking', 'Wed 10 Nov, 19:30 - 20:30', '34.60')),   // 10 Nov 2026 is a Tuesday
       msg('n5', 'Pulse Padel, Huntingdon <no-reply@nettla.co>', 'Court booking confirmed', NETTLA('Court Booking', 'Sat 2 Jan, 10:00 - 11:30', '40.00'), Date.parse('2026-12-30T09:00:00Z')),   // next year
-      msg('p1', 'Playtomic <no-reply@playtomic.io>', 'Your booking is confirmed', 'Booking at PDL Padel United'),
+      msg('p1', PT_FROM, PT_SUBJECT, PLAYTOMIC, PT_SENT),
+      msg('p2', PT_FROM, 'Confirm your email!', 'Hi Test, please confirm your email address to finish setting up your account.', PT_SENT),
+      msg('p3', PT_FROM, PT_SUBJECT, PLAYTOMIC.replaceAll('PDL Padel United - Cambridge', 'Test Racket Club'), PT_SENT),
     ];
     const py = `import sys, json, importlib.util
 spec = importlib.util.spec_from_file_location('pe', 'scripts/padel-emails.py'); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -1823,16 +1830,18 @@ m.run(out_path=sys.argv[1], now=1000, lister=lambda: msgs)`;
       { id: 'm1', at: Date.parse('2026-11-07T20:40:02Z'), venue: 'pdl', date: '2026-11-08', start: '16:00', minutes: 60, price_pence: null },
       { id: 'n1', at: Date.parse('2026-11-04T22:54:21Z'), venue: 'pp', date: '2026-11-10', start: '19:30', minutes: 60, price_pence: 3460 },
       { id: 'n5', at: Date.parse('2026-12-30T09:00:00Z'), venue: 'pp', date: '2027-01-02', start: '10:00', minutes: 90, price_pence: 4000 },
+      { id: 'p1', at: PT_SENT, venue: 'pdl', date: '2026-12-08', start: '19:00', minutes: 60, price_pence: 2472 },
     ]);
     expect(rec.skipped.map((s) => [s.id, s.skip])).toEqual([
       ['n2', "a public match (Kevin's own place)"],
       ['n3', "a public match (Kevin's own place)"],
       ['n4', 'Nettla email not read (date or time missing, or the weekday disagrees)'],
-      ['p1', "unread: Playtomic's format is not known yet"],
+      ['p2', 'not a Playtomic booking'],
+      ['p3', 'a Playtomic club that is not ours'],
     ]);
     expect(JSON.stringify(rec)).not.toMatch(/Test Payer|XQZW|testref|Apple Pay/);   // no names, codes or payment words copied
   });
-  it('a £0.00 total is no price (Kevin types it); a booking email it cannot read fails the run loudly; Playtomic alone does not', () => {
+  it('a £0.00 total is no price (Kevin types it); a booking email it cannot read fails the run loudly; a Playtomic account email does not', () => {
     const dir = tmp();
     const run = (msgs) => {
       const py = `import sys, json, importlib.util
@@ -1852,8 +1861,55 @@ print('EXIT', code)`;
     const otherClub = run([msg('m2', 'Another Club <no-reply@matchi.se>', 'Booking confirmation', MATCHI.replace('PDL Padel United - Cambridge', 'Test Racket Club'))]);
     expect(otherClub.rec.skipped.map((x) => x.skip)).toEqual(['a Matchi club that is not ours']);
     expect(otherClub.said).toMatch(/EXIT 0/);                           // not a false alarm
-    const playtomic = run([msg('p1', 'Playtomic <no-reply@playtomic.io>', 'Your booking is confirmed', 'x')]);
-    expect(playtomic.said).toMatch(/1 venue email\(s\) in a format not read yet: Your booking is confirmed\nEXIT 0/);
+    const ptFree = run([msg('p1', PT_FROM, PT_SUBJECT, PLAYTOMIC.replace('Paid £24.72', 'Paid £0.00'), PT_SENT)]);
+    expect(ptFree.rec.bookings[0]).toMatchObject({ venue: 'pdl', date: '2026-12-08', price_pence: null });
+    expect(ptFree.said).toMatch(/EXIT 0/);
+    expect(ptFree.said).not.toMatch(/FAILED/);
+    const ptChanged = run([msg('p1', PT_FROM, PT_SUBJECT, PLAYTOMIC.replace('Date 08/12/2026', 'Date 8 December 2026'), PT_SENT)]);
+    expect(ptChanged.said).toMatch(/FAILED: padel-emails: 1 booking email\(s\) not read \(Playtomic email not read/);
+    expect(ptChanged.said).toMatch(/EXIT 1/);
+    expect(ptChanged.rec.bookings).toEqual([]);
+    const ptAccount = run([msg('p2', PT_FROM, 'Confirm your email!', 'Hi Test, please confirm your email address.', PT_SENT)]);
+    expect(ptAccount.rec.skipped.map((x) => x.skip)).toEqual(['not a Playtomic booking']);
+    expect(ptAccount.said).toMatch(/EXIT 0/);
+    expect(ptAccount.said).not.toMatch(/FAILED/);
+  });
+  it('a Playtomic email with no "Date .. Time" pair is a failed read, never a booking on the payment date', () => {
+    const dir = tmp();
+    const py = `import sys, json, importlib.util
+spec = importlib.util.spec_from_file_location('pe', 'scripts/padel-emails.py'); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+msgs = json.loads(sys.argv[2])
+code = m.main(out_path=sys.argv[1], lister=lambda: msgs)
+print('EXIT', code)`;
+    const noPair = PLAYTOMIC.replace('Date 08/12/2026 Time 19:00-20:00 ', '');
+    expect(noPair).toMatch(/Payment date 05\/12\/2026, 14:12/);
+    const said = execFileSync('/usr/bin/python3', ['-c', py, join(dir, 'e.json'), JSON.stringify([msg('p1', PT_FROM, PT_SUBJECT, noPair, PT_SENT)])], { stdio: 'pipe' }).toString();
+    const rec = JSON.parse(readFileSync(join(dir, 'e.json'), 'utf8'));
+    expect(rec.bookings).toEqual([]);
+    expect(rec.skipped.map((x) => x.skip)).toEqual(['Playtomic email not read (date or time missing)']);
+    expect(JSON.stringify(rec)).not.toMatch(/2026-12-05/);
+    expect(said).toMatch(/FAILED: .*Playtomic email not read/);
+    expect(said).toMatch(/EXIT 1/);
+  });
+  it('a Playtomic date that cannot exist (31/02) is a failed read, not a crash', () => {
+    const dir = tmp();
+    const py = `import sys, json, importlib.util
+spec = importlib.util.spec_from_file_location('pe', 'scripts/padel-emails.py'); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+msgs = json.loads(sys.argv[2])
+code = m.main(out_path=sys.argv[1], lister=lambda: msgs)
+print('EXIT', code)`;
+    const bad = [
+      msg('p1', PT_FROM, PT_SUBJECT, PLAYTOMIC.replace('08/12/2026', '31/02/2026'), PT_SENT),
+      msg('p2', PT_FROM, PT_SUBJECT, '', PT_SENT),
+    ];
+    const said = execFileSync('/usr/bin/python3', ['-c', py, join(dir, 'e.json'), JSON.stringify(bad)], { stdio: 'pipe' }).toString();
+    const rec = JSON.parse(readFileSync(join(dir, 'e.json'), 'utf8'));
+    expect(rec.bookings).toEqual([]);
+    expect(rec.skipped.map((x) => [x.id, x.skip])).toEqual([
+      ['p1', 'Playtomic email not read (date or time missing)'],
+      ['p2', 'a Playtomic club that is not ours'],
+    ]);
+    expect(said).toMatch(/EXIT 1/);
   });
 });
 
