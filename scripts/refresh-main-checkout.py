@@ -166,12 +166,37 @@ def _idle_shell(cmd):
     return True
 
 
+def _wait_loop(cmd):
+    """A shell doing nothing but WAITING for another process to end.
+
+    Finding 20261213-agent-dispatch-1671. Three zsh shells left by a desktop session on 8 Dec 2026
+    each ran `until ! pgrep -f 'fixer-merge.py merge --pr 1099'; do sleep 20; done`. `pgrep -f`
+    matches the waiting shell's OWN command line, so the loop can never end: five days later all
+    three were still alive, and 339 of 343 at-start refreshes DEFERRED behind them.
+
+    A waiter is never a run, whether it self-matches or not. If the process it waits for is alive it
+    is counted in its own right, from its own `ps` line; if it is not, the loop is debris. So a shell
+    command body that polls (`pgrep`, or a `kill -0`) inside a loop (`do`/`done`, `while`, `until`)
+    and sleeps between tries holds nothing in this checkout and is left out.
+    """
+    parts = cmd.split()
+    if not parts:
+        return False
+    prog = os.path.basename(parts[0].lstrip("-"))
+    if prog not in ("bash", "zsh", "sh"):
+        return False
+    body = " " + " ".join(parts[1:]) + " "
+    polls = "pgrep" in body or "kill -0" in body
+    loops = any(w in body for w in (" do ", " done", " while ", " until "))
+    return polls and loops and "sleep" in body
+
+
 def runs_in_flight(repo, me=None, ps_text=None, cwds=None):
     """Other processes working from this checkout, as (pid, command): a script of this checkout run by its path,
     or a python, bash, zsh or node process whose working folder is inside the checkout and that is running
     something. Left out: the caller and its ancestors (a run never waits for itself), an idle interactive shell,
-    a job only waiting in the queue (job-queue.py; a job that has STARTED shows as its child), and another
-    checkout under .claude/worktrees."""
+    a shell doing nothing but polling for another process to end (_wait_loop), a job only waiting in the queue
+    (job-queue.py; a job that has STARTED shows as its child), and another checkout under .claude/worktrees."""
     ps_text = _ps() if ps_text is None else ps_text
     cwds = _cwds() if cwds is None else cwds
     procs = {}
@@ -196,7 +221,7 @@ def runs_in_flight(repo, me=None, ps_text=None, cwds=None):
 
     busy = []
     for p, (_pp, cmd) in sorted(procs.items()):
-        if p in mine or queue_waiter(cmd):
+        if p in mine or queue_waiter(cmd) or _wait_loop(cmd):
             continue
         by_path = any(m in cmd for m in markers)
         prog = os.path.basename(cmd.split()[0].lstrip("-")) if cmd.split() else ""

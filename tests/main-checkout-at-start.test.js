@@ -224,6 +224,33 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     expect(JSON.parse(r.stdout)).toEqual([100, 101, 102, 103, 108]);
   });
 
+  // ─── A SHELL THAT ONLY WAITS IS NOT A RUN (finding 20261213-agent-dispatch-1671) ───
+  //
+  // Three zsh shells left by a desktop session on 8 Dec 2026 each ran
+  // `until ! pgrep -f 'fixer-merge.py merge --pr 1099'; do sleep 20; done`. pgrep -f matches the
+  // waiting shell's own command line, so the loop could never end: five days later all three were
+  // alive with their cwd in the checkout, and 339 of 343 at-start refreshes DEFERRED behind them.
+  // A waiter holds nothing. Whatever it waits for is counted from its own ps line, or it is gone.
+  it('attack: a shell polling for another process to end is never counted as a run', () => {
+    const ps = [
+      // The three real orphans, by cwd and by path (the pgrep pattern carries the scripts/ marker).
+      "16414 4696 /bin/zsh -c until ! pgrep -f 'fixer-merge.py merge --pr 1099'; do sleep 20; done",
+      "53277 4696 /bin/zsh -c until ! pgrep -f /x/repo/scripts/fixer-merge.py; do sleep 20; done",
+      '90465 4696 /bin/bash -c while kill -0 12345 2>/dev/null; do sleep 5; done',
+      // The control: the merge it waits for IS a run, and the ordinary shell-plus-python pair still is.
+      '200 1 /usr/bin/python3 scripts/fixer-merge.py merge --pr 1099',
+      '201 1 /bin/zsh -c cd /x/repo && python3 scripts/estate-status.py',
+    ].join('\n');
+    const cwds = { 16414: '/x/repo', 53277: '/x/repo', 90465: '/x/repo', 200: '/x/repo', 201: '/x/repo' };
+    const r = spawnSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("r", ${JSON.stringify(SCRIPT)}); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=${JSON.stringify(ps)}, cwds={int(k): v for k, v in json.loads(${JSON.stringify(JSON.stringify(cwds))}).items()})]))
+`], { encoding: 'utf8' });
+    expect(r.stderr).toBe('');
+    expect(JSON.parse(r.stdout)).toEqual([200, 201]);
+  });
+
   it('attack: a real `zsh -c "cd <repo> && ..."` run is seen through its working folder', async () => {
     const dir = behindCheckout();
     const other = spawn('/bin/zsh', ['-c', `cd ${JSON.stringify(dir)} && python3 -c "import time; time.sleep(30)"`], { stdio: 'ignore' });
