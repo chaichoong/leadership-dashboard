@@ -532,11 +532,19 @@ def bank_view(feed, payments):
 
 
 def cycle_money(payments, cycle, due_day):
-    """What arrived for one rent cycle: payments from EARLY_PAY_DAYS before its due day up to the
-    same point before the next one."""
+    """What ARRIVED for one rent cycle: money in, from EARLY_PAY_DAYS before its due day up to the
+    same point before the next one.
+
+    Money OUT is not rent unpaid (finding 20261216-agent-dispatch-1715). A transaction linked to a
+    tenancy can be negative — our own 93.00 refund (rec6e4fC5MrnUty23) sat in the same cycle as a
+    full 897.52 payment (recqJ1qPQXHjTG6cf), the sum read 804.52, and the tenancy was called paid
+    short on a RENT CAP card (recWgFx19Xcdn4eCV) when the rent had arrived in full. The question
+    this answers is "did the rent arrive", so it counts money in and nothing else. An agent-managed
+    rent IS judged net of what came back, and is never weighed here at all (short_by's caller).
+    """
     lo = cycle - timedelta(days=EARLY_PAY_DAYS)
     hi = next_due(cycle, due_day) - timedelta(days=EARLY_PAY_DAYS)
-    return sum(p["amount"] for p in payments if lo <= p["day"] < hi)
+    return sum(p["amount"] for p in payments if lo <= p["day"] < hi and p["amount"] > 0)
 
 
 def short_by(payments, cycle, rent, start, due_day):

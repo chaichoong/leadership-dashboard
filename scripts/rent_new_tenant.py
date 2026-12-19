@@ -535,7 +535,9 @@ def months_unpaid(start, due_day, rent, pays, day):
             break
         falls += due >= start
         year, month = (year, month + 1) if month < 12 else (year + 1, 1)
-    paid = sum(p["amount"] for p in pays or [] if p["day"] >= start - timedelta(days=EARLY_PAY_DAYS))
+    # Money IN only (finding 20261216-agent-dispatch-1715): a refund we paid out is not rent unpaid.
+    paid = sum(p["amount"] for p in pays or []
+               if p["day"] >= start - timedelta(days=EARLY_PAY_DAYS) and p["amount"] > 0)
     owed = max(0.0, falls * rent - paid)
     # `next` is the next due day: the count holds until then, and a card answered on it holds no longer.
     return {"months": round(owed / rent, 2), "owed": round(owed, 2), "falls": falls, "paid": round(paid, 2),
@@ -828,7 +830,8 @@ def landed(payments, since, rent, day):
     """True when a full rent has been matched since `since` and inside the last LANDED_WAIT_DAYS:
     money the rent check may not have judged yet."""
     floor = max(since, day - timedelta(days=LANDED_WAIT_DAYS))
-    return rent > 0 and sum(p["amount"] for p in payments if p["day"] >= floor) >= rent - SHORT_SLACK
+    return rent > 0 and sum(p["amount"] for p in payments
+                            if p["day"] >= floor and p["amount"] > 0) >= rent - SHORT_SLACK
 
 
 def roy_task(row, step, n, day, first=False):
@@ -1033,7 +1036,7 @@ def plan(res, tasks, tenants_of, names, day, starts=None, paid=None, bank=None, 
         pays = paid.get(r["id"]) or []
         rent = r.get("rent") or 0
         # A void that has had a full rent and then missed one is a late payer, not a new tenant.
-        had_rent = rent > 0 and sum(p["amount"] for p in pays) >= rent - SHORT_SLACK
+        had_rent = rent > 0 and sum(p["amount"] for p in pays if p["amount"] > 0) >= rent - SHORT_SLACK
         new = void and not steps and young and not had_rent and r["lane"] in ("new", "late")
         if r.get("noChase") and (new or (void and steps)):
             seen.add(r["id"])

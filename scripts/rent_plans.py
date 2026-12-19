@@ -214,7 +214,10 @@ def state(rec, payments, day, tenancy=None, doubt=False, asof=None):
     # What each rent inside the plan still needs: the rent, less whatever of it landed early, before the plan
     # began (Universal Credit often lands days ahead, and sometimes a little short).
     credit_before = (made + timedelta(days=1)) if made else start
-    dues = {d: max(0.0, rent - sum(p["amount"] for p in payments if d - early <= p["day"] < credit_before))
+    # Money IN only, here and at every sum below (finding 20261216-agent-dispatch-1715): a transaction
+    # linked to a tenancy can be negative, and a refund we paid out is not a rent that failed to arrive.
+    dues = {d: max(0.0, rent - sum(p["amount"] for p in payments
+                                   if d - early <= p["day"] < credit_before and p["amount"] > 0))
             for d in (rent_dues(rent_start, end, (tenancy or {}).get("dueDay")) if rent else [])}
     # The checkpoints: (the day it falls, what is owed by then). Each promise holds the promises and the rent
     # due by its date.
@@ -243,7 +246,8 @@ def state(rec, payments, day, tenancy=None, doubt=False, asof=None):
     # Money paid on the drafting day cannot be told apart from money the agent already netted off. A check met
     # only with it is UNSURE: never KEPT on it, judged on as if it counted, and called MISSED a week on (the
     # cheap direction: a card Kevin sees, after the agent has read the payments) (reviews, 5 Oct 2026).
-    on_day = sum(p["amount"] for p in payments if made and made <= p["day"] <= window_end)
+    on_day = sum(p["amount"] for p in payments
+                 if made and made <= p["day"] <= window_end and p["amount"] > 0)
     unsure = None
 
     def unsure_verdict():
@@ -257,7 +261,7 @@ def state(rec, payments, day, tenancy=None, doubt=False, asof=None):
 
     for when, owed, promised_on in checks:
         check = when + grace
-        paid = sum(p["amount"] for p in payments if start <= p["day"] <= check)
+        paid = sum(p["amount"] for p in payments if start <= p["day"] <= check and p["amount"] > 0)
         if paid + PLAN_SLACK >= owed:
             continue                               # met, whatever the feed: money seen is money in
         if on_day and paid + on_day + PLAN_SLACK >= owed:

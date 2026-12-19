@@ -339,6 +339,36 @@ print(json.dumps({"short": rows["recShort"], "lights": res["lights"], "paying": 
     expect(r.worst).toBe('warn');
   });
 
+  // ─── MONEY OUT IS NOT RENT UNPAID (finding 20261216-agent-dispatch-1715) ───
+  //
+  // A transaction linked to a tenancy can be negative. On 16 Dec 2026 our own 93.00 refund
+  // (rec6e4fC5MrnUty23) sat in the same cycle as a full 897.52 payment (recqJ1qPQXHjTG6cf),
+  // cycle_money summed both to 804.52, and the tenancy was called paid short on a RENT CAP
+  // card (recWgFx19Xcdn4eCV) with the rent in the bank in full. The question this answers
+  // is "did the rent arrive", so only money in counts.
+  it('a refund we paid out does not turn a full rent payment into paid short', () => {
+    const r = py(`
+ts = [tenancy("recRefund", 23, 897.52, unit="Unit 9 – 5 Example Road"),
+      tenancy("recRealShort", 23, 897.52, unit="Unit 9 – 6 Example Road"),
+      tenancy("recPad1", 23, 897.52), tenancy("recPad2", 23, 897.52)]
+tx = [paid("recRefund", "2026-09-23", 897.52), paid("recRefund", "2026-09-28", -93.00),
+      paid("recPad1", "2026-09-23", 897.52), paid("recPad2", "2026-09-23", 897.52),
+      paid("recRealShort", "2026-09-23", 804.52)]
+res, rows = run(ts, tx)
+print(json.dumps({"lights": res["lights"], "lanes": res["lanes"], "listed": sorted(rows),
+                  "realShort": rows.get("recRealShort"), "line": res["briefLine"],
+                  "paying": res["paying"], "total": res["total"]}))`);
+    // The rent arrived in full, so the refund's cycle is fine and the row is not listed at all.
+    expect(r.lights.recRefund).toBe('green');
+    expect(r.lanes.recRefund).toBe('fine');
+    expect(r.listed).toEqual(['recRealShort']);
+    // The control: a cycle that really IS short is still short, so this guards the SIGN and not
+    // the amount check, which a broken fix would turn into a pass for ever.
+    expect([r.realShort.light, r.realShort.lane]).toEqual(['amber', 'short']);
+    expect(r.realShort.note).toBe('paid short: £804.52 of £897.52, last matched payment 23 Sep');
+    expect([r.paying, r.total]).toEqual([4, 4]);
+  });
+
   it('paid in full is said only of a rent weighed on trusted bank data: lane C\'s full-payer claim reads it', () => {
     const r = py(`
 ts = [tenancy("recFull", 23, 900.00), tenancy("recShortP", 23, 900.00), tenancy("recNew", 23, 900.00, start="2026-09-28"),
