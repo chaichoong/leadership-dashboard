@@ -2380,7 +2380,9 @@ async function handleRobotPaid(request, env, repo, nowMs) {
         players: paid.players.map((id) => { const p = people.get(id); return p ? { id, name: p.realName || p.name, nick: p.name } : { id, name: null }; }),
       };
     });
-    return json({ ok: true, bookings });
+    // Every name on the list, removed players too (19 Dec 2026): the robot links a Splitwise member one
+    // slip of the keyboard out only when no other player fits that member as well.
+    return json({ ok: true, bookings, people: [...people.values()].map((p) => ({ id: p.id, name: p.realName || p.name })) });
   }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request);

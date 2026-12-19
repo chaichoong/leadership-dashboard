@@ -1296,6 +1296,10 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(r.json.booked[SLOT].paid.players).toEqual([k, b, c, d]);                                     // the split is still four ways
       const robot = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings[0];
       expect(robot.players.map((p) => p.name)).toEqual(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan']); // Splitwise still finds him
+      // The whole list goes with it, the removed player too: the robot's guard on a name one slip out (19 Dec 2026).
+      const roster = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.people;
+      expect(roster.map((p) => p.id).sort((x, y) => x - y)).toEqual([b, c, d, k, s].sort((x, y) => x - y));
+      expect(roster.find((p) => p.id === b)).toEqual({ id: b, name: 'Test Ben' });
       // His phone can no longer tick or set venues, and no new booking can include him.
       expect((await t.call('/api/vote', { person_id: b, add: ['2026-10-31|18'] })).status).toBe(404);
       expect((await t.call('/api/person', { id: b, venues: ['si'] })).status).toBe(404);
