@@ -1082,6 +1082,10 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hill'] }).why).toBe('not in the Splitwise group under that name');
     expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hull'] }).why).toBe('not in the Splitwise group under that name');
     expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Brown'] }).id).toBe(59);
+    for (const rival of ['Tom H', 'Tom']) expect([rival, matchSplitwise(['Tom Hall'], [{ id: 60, first_name: 'Tom', last_name: 'Hill' }], new Set(), { rivals: [rival] }).why]).toEqual([rival, 'not in the Splitwise group under that name']);
+    // A member known by one name, when another player on the list has that first name: no guess.
+    expect(matchSplitwise(['Tom Hall'], [{ id: 61, first_name: 'Tom', last_name: null }], new Set(), { rivals: ['Tom Smith'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Tom Hall'], [{ id: 61, first_name: 'Tom', last_name: null }], new Set(), { rivals: ['Ann Smith'] }).id).toBe(61);
     // A member known by one name and one a slip out are one level: two at once is never a guess.
     expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }, { id: 58, first_name: 'Chris', last_name: 'Lang' }], new Set(), { rivals: [] }).why).toBe('2 people in the Splitwise group could be them');
     expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }], new Set(), { rivals: [] }).id).toBe(57);

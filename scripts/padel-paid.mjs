@@ -271,14 +271,19 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
   if (fullOnly && !want.some((n) => n.last)) return { why: 'not in the Splitwise group under that name' };   // "Gil" alone is no full name
   // Any other player whose surname is the member's, one slip from it, or its initial: that member may be
   // theirs ("Tom Hill" for a member "Thomas Hill"), so it is never linked on a slip (review, 19 Dec 2026).
+  // A player known by a first name only, or a surname initial, may own it too ("Tom" or "Tom H" for "Tom Hill").
   const rivalFits = (s) => rivals.map(nameParts).some((r) => s.full === r.full
+    || (!r.last && firstFits(r.first, s.first))
+    || (r.last.length === 1 && s.last.startsWith(r.last) && firstFits(r.first, s.first))
     || (r.last && (r.last === s.last || oneSlip(r.last, s.last) || (s.last.length === 1 && r.last.startsWith(s.last)))));
+  // A member known by one name only, when another player on the list has that first name, is no surer.
+  const oneNameFits = (s, n) => !s.last && s.first === n.first && !(rivals && rivals.map(nameParts).some((r) => r.first === s.first));
   const levels = [
     (s, n) => s.full === n.full,
     surnameFits,
     // A member known by one name only, or one slip out that no other player fits as well: one level, so
     // neither outranks the other and two at once is never a guess ("Chris" and "Chris Lang" for Chris Long).
-    (s, n) => (!s.last && s.first === n.first) || (rivals != null && slipFits(s, n) && !rivalFits(s)),
+    (s, n) => oneNameFits(s, n) || (rivals != null && slipFits(s, n) && !rivalFits(s)),
   ].slice(0, fullOnly ? 1 : undefined);
   for (const fits of levels) {
     const hit = free.filter((m) => want.some((n) => fits(nameParts(`${m.first_name || ''} ${m.last_name || ''}`), n)));
