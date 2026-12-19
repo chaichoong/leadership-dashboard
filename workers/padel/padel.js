@@ -32,7 +32,8 @@
 //   GET  /api/robot/paid  (X-Robot-Key)     -> { ok, bookings }   paid bookings with a step still to do
 //   POST /api/robot/paid  (X-Robot-Key)     -> { ok, changed }    { slot, step, state, note, paidAt }: claimed,
 //        then done or failed; a step is claimed once and never again unless Kevin taps Retry, or the
-//        robot resumes one that failed only because it was signed out of Splitwise (SIGNED_OUT_MARK).
+//        robot resumes one that failed only because it was signed out of Splitwise (SIGNED_OUT_MARK) or
+//        was waiting for a player to join the Splitwise group (WAITING_MARK).
 //   POST /api/robot/booking (X-Robot-Key) -> { ok, booked, paid, venue, alreadyPaid }   { slot, venue, start,
 //        minutes, person_id, price_pence? }: a venue's booking email (8 Nov 2026). Marks an unmarked hour
 //        booked; with a price and no price yet, pays it, players from the votes at that moment.
@@ -102,7 +103,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-16.1';
+export const VERSION = '2026-12-19.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -136,6 +137,9 @@ export const PAID_STEPS = ['splitwise', 'texts'];  // what the Mac robot does fo
 // The words the robot's note carries when a step failed only because it was signed out of Splitwise
 // (scripts/padel-paid.mjs SIGNED_OUT_NOTE, 27 Nov 2026). Only such a step may the robot take up again itself.
 export const SIGNED_OUT_MARK = 'signed out of Splitwise';
+// The start of the robot's note on a Splitwise entry held only because a player is not in the Splitwise
+// group yet (19 Dec 2026): the robot resumes it by itself once that player is added.
+export const WAITING_MARK = 'Waiting for Splitwise';
 export const PAID_KEEP_DAYS = 7;                   // a paid booking the robot has not finished is kept this long
 // Latin letters only (A-Z, a-z and the Latin-1 letters), spaces, hyphens and straight apostrophes.
 const NAME_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ' -]+$/;
@@ -1358,17 +1362,18 @@ export function makeRepo(db) {
     },
     // The robot's steps: claimed from nothing, then done or failed from claimed; Retry clears a failed one.
     // Resume is the robot's own Retry, and only of a step that failed because it was signed out of
-    // Splitwise (its own note says so): nothing was tried, and Kevin's sign-in is all it waited on.
+    // Splitwise, or was waiting for a player to join the Splitwise group (its own note says so): nothing
+    // was tried, and Kevin's sign-in or his adding the player is all it waited on.
     async markStep(slot, step, state, note, nowIso, paidAt = null) {
       if (!PAID_STEPS.includes(step) || !['claimed', 'done', 'failed', 'retry', 'resume'].includes(state)) return false;
       let from = state === 'claimed' ? `${step}_state IS NULL` : state === 'retry' || state === 'resume' ? `${step}_state = 'failed'` : `${step}_state = 'claimed'`;
       if (state === 'claimed' && step === 'texts') from += " AND splitwise_state = 'done'";
       if (state === 'claimed') from += ' AND paid_at = ?5';
-      if (state === 'resume') from += ` AND ${step}_note LIKE ?5`;
+      if (state === 'resume') from += ` AND (${step}_note LIKE ?5 OR ${step}_note LIKE ?6)`;
       const to = state === 'retry' || state === 'resume' ? null : state;
       const args = [slot, to, to ? nowIso : null, to ? note : null];
       if (state === 'claimed') args.push(paidAt);            // ?5 is the version read in a claim,
-      if (state === 'resume') args.push(`%${SIGNED_OUT_MARK}%`);   // and the robot's own sign-out note in a resume
+      if (state === 'resume') args.push(`%${SIGNED_OUT_MARK}%`, `${WAITING_MARK}%`);   // and the robot's own sign-out or waiting note in a resume
       const r = await db.prepare(`UPDATE booked SET ${step}_state = ?2, ${step}_at = ?3, ${step}_note = ?4 WHERE slot = ?1 AND paid_at IS NOT NULL AND ${from}`)
         .bind(...args).run();
       return (r.meta?.changes || 0) === 1;
@@ -2341,7 +2346,11 @@ export function cleanSetup(body, people) {
 async function handleRobotSetup(request, env, repo, nowMs) {
   if (!keyOk(request.headers.get('X-Robot-Key'), env.ROBOT_KEY)) return fail('Robot key needed', 401);
   const people = await repo.listPeople();
-  if (request.method === 'GET') return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })) });
+  // everyone: removed players too, so the robot never links a new name one slip out to their member (19 Dec 2026).
+  if (request.method === 'GET') {
+    return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })),
+      everyone: (await repo.listAllPeople()).map((p) => ({ id: p.id, name: p.realName || p.name })) });
+  }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request, MAX_COURTS_BODY);
   if (parsed.error) return fail(parsed.error, parsed.status);
@@ -2375,7 +2384,9 @@ async function handleRobotPaid(request, env, repo, nowMs) {
         players: paid.players.map((id) => { const p = people.get(id); return p ? { id, name: p.realName || p.name, nick: p.name } : { id, name: null }; }),
       };
     });
-    return json({ ok: true, bookings });
+    // Every name on the list, removed players too (19 Dec 2026): the robot links a Splitwise member one
+    // slip of the keyboard out only when no other player fits that member as well.
+    return json({ ok: true, bookings, people: [...people.values()].map((p) => ({ id: p.id, name: p.realName || p.name })) });
   }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request);

@@ -12,9 +12,9 @@ import {
   description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, matchStarted, makeLedger, PAID_URL, perPersonShown, deliveryOf,
   matchSplitwise, matchPhone, linkPlayer, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
   signedOutOfSplitwise, SIGNED_OUT_NOTE, NOTE_MAX, setupStatus, setupRun, SETUP_URL, SETUP_EVERY_MS, SETUP_RETRY_MS, SETUP_FRESH_MS,
-  awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN,
+  awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN, oneSlip, waitingNote,
 } from '../scripts/padel-paid.mjs';
-import { SIGNED_OUT_MARK } from '../workers/padel/padel.js';
+import { SIGNED_OUT_MARK, WAITING_MARK } from '../workers/padel/padel.js';
 
 const require_ = createRequire(import.meta.url);
 const tmp = () => mkdtempSync(join(tmpdir(), 'padel-paid-'));
@@ -46,17 +46,17 @@ const entry = (id, desc, owes, { cost = Object.values(owes).reduce((a, x) => a +
 const NINES = { 11: 900, 12: 900, 13: 900, 14: 900 };
 
 // A fake padel Worker: the robot's GET and its claimed/done/failed POSTs, with the Worker's own rules.
-function worker(bookings, { refuse = () => false, clock = () => AT } = {}) {
+function worker(bookings, { refuse = () => false, clock = () => AT, people = undefined } = {}) {
   const posts = [];
   const fetchImpl = async (url, init = {}) => {
     if (url !== PAID_URL) throw new Error(`unexpected ${url}`);
-    if (!init.method) return new Response(JSON.stringify({ ok: true, bookings: bookings.filter((b) => !(b.splitwise.state === 'done' && b.texts.state === 'done')) }), { status: 200 });
+    if (!init.method) return new Response(JSON.stringify({ ok: true, bookings: bookings.filter((b) => !(b.splitwise.state === 'done' && b.texts.state === 'done')), people }), { status: 200 });
     const body = JSON.parse(init.body);
     posts.push(body);
     const b = bookings.find((x) => x.slot === body.slot);
     const cur = b[body.step].state;
     const ok = !refuse(body) && (body.state === 'claimed' ? cur === null && body.paidAt === b.paidAt && (body.step === 'splitwise' || b.splitwise.state === 'done')
-      : body.state === 'resume' ? cur === 'failed' && String(b[body.step].note || '').includes('signed out of Splitwise') : cur === 'claimed');
+      : body.state === 'resume' ? cur === 'failed' && (String(b[body.step].note || '').includes('signed out of Splitwise') || String(b[body.step].note || '').startsWith('Waiting for Splitwise')) : cur === 'claimed');
     if (ok) b[body.step] = body.state === 'resume' ? { state: null, at: null, note: null } : { state: body.state, at: clock(), note: body.note || null };
     return new Response(JSON.stringify({ ok: true, changed: ok }), { status: 200 });
   };
@@ -381,6 +381,83 @@ describe('a run', () => {
     expect(s.calls).toEqual([]);
   });
 
+  // Kevin, 19 Dec 2026: "I'll only add them to Splitwise when they've actually participated in a session".
+  it('a booking waiting for a player to join Splitwise: nothing is written while they are missing, and once added it goes on by itself', async () => {
+    const b = booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 2, name: 'Test Bob' }, { id: 9, name: 'Test Out' }] });
+    const w = worker([b]);
+    const members = MEMBERS.map((id) => ({ id }));
+    const s = splitwise({ members });
+    const r = go(w, s);
+    expect(await r.run()).toBe(1);
+    expect(b.splitwise).toMatchObject({ state: 'failed', note: 'Waiting for Splitwise. Test Out: not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself' });
+    const before = w.posts.length;
+    expect(await r.run()).toBe(0);                                   // still missing: a quiet run
+    expect(w.posts.length).toBe(before);
+    expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
+    members.push({ id: 19, first_name: 'Test', last_name: 'Out' });   // Kevin adds them to Splitwise
+    expect(await r.run()).toBe(0);
+    expect(w.posts.slice(before).map((p) => [p.step, p.state])).toEqual([['splitwise', 'resume'], ['splitwise', 'claimed'], ['splitwise', 'done']]);
+    expect(r.saved).toEqual([[9, expect.objectContaining({ splitwise_id: 19 })]]);
+    expect(s.expenses).toHaveLength(1);
+  });
+
+  it('a new player one slip out in Splitwise: linked with the app\'s list, the entry made, and the note says what it matched', async () => {
+    const b = booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 2, name: 'Test Bob' }, { id: 9, name: 'Test Quillfeather' }] });
+    const people = [{ id: 1, name: 'Test Payer' }, { id: 2, name: 'Test Bob' }, { id: 9, name: 'Test Quillfeather' }, { id: 3, name: 'Test Cat' }];
+    const w = worker([b], { people });
+    const s = splitwise({ members: [...MEMBERS.map((id) => ({ id })), { id: 19, first_name: 'Test', last_name: 'Quilfeather' }] });
+    const r = go(w, s);
+    expect(await r.run()).toBe(0);
+    expect(r.saved).toEqual([[9, expect.objectContaining({ splitwise_id: 19, splitwise_as: 'Test Quilfeather' })]]);
+    expect(b.splitwise.state).toBe('done');
+    expect(b.splitwise.note).toMatch(/new: Test Quillfeather = Splitwise Test Quilfeather/);
+    // The same member when another player on the list is that name: never linked.
+    const b2 = booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 9, name: 'Test Quillfeather' }] });
+    const w2 = worker([b2], { people: [...people, { id: 8, name: 'Test Quilfeather' }] });
+    const r2 = go(w2, splitwise({ members: [...MEMBERS.map((id) => ({ id })), { id: 19, first_name: 'Test', last_name: 'Quilfeather' }] }));
+    expect(await r2.run()).toBe(1);
+    expect(b2.splitwise.note).toMatch(/^Waiting for Splitwise\. Test Quillfeather: not in the Splitwise group under that name/);
+  });
+
+  it('two people who could be the player is no wait: the Retry note; and a wait whose reason changes runs the step again once', async () => {
+    const two = [...MEMBERS.map((id) => ({ id })), { id: 18, first_name: 'Test', last_name: 'Out' }, { id: 19, first_name: 'Test', last_name: 'Out' }];
+    const b = booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 9, name: 'Test Out' }] });
+    const w = worker([b]);
+    const r = go(w, splitwise({ members: two }));
+    expect(await r.run()).toBe(1);
+    expect(b.splitwise.note).toBe('Test Out: 2 people in the Splitwise group could be them. Fix it, then Retry');
+    const waiting = booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 9, name: 'Test Out' }],
+      splitwise: { state: 'failed', at: AT, note: 'Waiting for Splitwise. Test Out: not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself' } });
+    const w2 = worker([waiting]);
+    const r2 = go(w2, splitwise({ members: two }));
+    expect(await r2.run()).toBe(1);
+    expect(w2.posts.map((p) => p.state)).toEqual(['resume', 'claimed', 'failed']);
+    expect(waiting.splitwise.note).toBe('Test Out: 2 people in the Splitwise group could be them. Fix it, then Retry');
+    expect(await r2.run()).toBe(0);                                   // Kevin's Retry from here: nothing more written
+    expect(w2.posts).toHaveLength(3);
+  });
+
+  it('a waiting booking is looked at only in the daytime hours, and a group the robot cannot read is a problem for the log', async () => {
+    const note = 'Waiting for Splitwise. Test Out: not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself';
+    const night = worker([booking({ splitwise: { state: 'failed', at: AT, note } })]);
+    const s1 = splitwise();
+    await go(night, s1, { opts: { now: () => Date.parse('2026-11-01T22:30:00Z') } }).run();
+    expect([night.posts, s1.calls]).toEqual([[], []]);
+    const w = worker([booking({ splitwise: { state: 'failed', at: AT, note } })]);
+    const r = go(w, splitwise({ groupReadable: false }));
+    expect(await r.run()).toBe(1);
+    expect(w.posts).toEqual([]);
+    expect(r.lines[0]).toMatch(/could not read the Splitwise group to look for the missing player again/);
+  });
+
+  it('the waiting note starts with the words the Worker lets the robot resume on, however many players it names', () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({ name: `Bartholomew Fairweather-Smythe ${i}`, why: 'not in the Splitwise group under that name' }));
+    for (const list of [[{ name: 'Test Out', why: 'no entry' }], many]) {
+      expect(waitingNote(list).startsWith(WAITING_MARK)).toBe(true);
+      expect(waitingNote(list).length).toBeLessThanOrEqual(NOTE_MAX);
+    }
+  });
+
   it('a parked step is not taken up outside the daytime hours', async () => {
     const w = worker([booking({ splitwise: { state: 'failed', at: AT, note: SIGNED_OUT_NOTE } })]);
     const s = splitwise();
@@ -407,7 +484,7 @@ describe('a run', () => {
     const r = go(w, s);
     expect(await r.run()).toBe(1);
     expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
-    expect(w.posts.map((p) => [p.state, p.note])).toEqual([['claimed', undefined], ['failed', 'Test Out: not in the Splitwise group under that name. Fix it, then Retry']]);
+    expect(w.posts.map((p) => [p.state, p.note])).toEqual([['claimed', undefined], ['failed', 'Waiting for Splitwise. Test Out: not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself']]);
     expect(r.saved).toEqual([]);
     expect(r.lines.join('\n')).not.toMatch(/Test Out/);
   });
@@ -980,6 +1057,46 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(matchSplitwise(['Lee Drake', 'Leon Drake'], [{ id: 35, first_name: 'Lee', last_name: 'Drake' }, { id: 36, first_name: 'Leon', last_name: 'Drake' }]).why).toBe('2 people in the Splitwise group could be them');   // the app and Kevin's contacts disagree: no guess
   });
 
+  // Kevin, 19 Dec 2026: Splitwise held a new player's surname with one letter wrong, and his first booking
+  // stopped. One slip of the keyboard now links; two close names, a short name or a taken member never do.
+  it('one slip of the keyboard: a letter changed, dropped, added or two swapped; four letters at least', () => {
+    for (const [a, b] of [['pheasant', 'pheadant'], ['nordmann', 'nordman'], ['fuller', 'fueller'], ['nordmann', 'nordmnan'], ['cole', 'cole']]) expect([a, b, oneSlip(a, b)]).toEqual([a, b, true]);
+    for (const [a, b] of [['fox', 'fix'], ['nordmann', 'nordmxnx'], ['smith', 'smithson'], ['niamh', 'nia'], ['abcd', 'badc']]) expect([a, b, oneSlip(a, b)]).toEqual([a, b, false]);
+  });
+
+  it('Splitwise: the same first name and a surname one slip out links, only with the app\'s list to hand and only when no other player fits that member', () => {
+    const typo = [{ id: 51, first_name: 'Tam', last_name: 'Quilfeather' }, { id: 52, first_name: 'Ola', last_name: 'Nordman' }, { id: 53, first_name: 'Oliver', last_name: 'Grange' }];
+    expect(matchSplitwise(['Tam Quillfeather'], typo, new Set(), { rivals: [] })).toEqual({ id: 51, as: 'Tam Quilfeather' });   // Kevin's note shows what it matched
+    expect(matchSplitwise(['Tam Quillfeather'], typo).why).toBe('not in the Splitwise group under that name');   // no list: no slip
+    expect(matchSplitwise(['Ola Nordmann'], typo, new Set(), { rivals: ['Tam Quillfeather'] }).id).toBe(52);
+    // Kevin adds a player to Splitwise after their first game: the free member one slip out is someone else's.
+    expect(matchSplitwise(['Ola Nordmann'], typo, new Set(), { rivals: ['Ola Nordman'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Ola Nordmann'], typo, new Set(), { rivals: ['Ola Nordmen'] }).why).toBe('not in the Splitwise group under that name');   // one slip each way
+    expect(matchSplitwise(['Olivr Grange'], typo, new Set(), { rivals: [] }).why).toBe('not in the Splitwise group under that name');   // first names never slip
+    expect(matchSplitwise(['Ola Nordmann'], [...typo, { id: 54, first_name: 'Ola', last_name: 'Nordmann' }], new Set(), { rivals: [] }).id).toBe(54);   // exact first
+    expect(matchSplitwise(['Ola Nordmann'], [...typo, { id: 55, first_name: 'Ola', last_name: 'Nordmanns' }], new Set(), { rivals: [] }).why).toBe('2 people in the Splitwise group could be them');
+    expect(matchSplitwise(['Ola Nordmann'], typo, new Set([52]), { rivals: [] }).why).toBe('not in the Splitwise group under that name');   // another player's member
+    expect(matchSplitwise(['Ola Nordmann'], typo, new Set(), { fullOnly: true, rivals: [] }).why).toBe('not in the Splitwise group under that name');   // a stale id: the full name only
+    expect(matchSplitwise(['Ana Fox'], [{ id: 56, first_name: 'Ana', last_name: 'Fix' }], new Set(), { rivals: [] }).why).toBe('not in the Splitwise group under that name');   // three letters: no slip
+    // Any other player with that surname, or one a slip from it, may own the member: "Tom Hill" for "Thomas Hill".
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hill'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hull'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Brown'] }).id).toBe(59);
+    for (const rival of ['Tom H', 'Tom']) expect([rival, matchSplitwise(['Tom Hall'], [{ id: 60, first_name: 'Tom', last_name: 'Hill' }], new Set(), { rivals: [rival] }).why]).toEqual([rival, 'not in the Splitwise group under that name']);
+    // A member known by one name, when another player on the list has that first name: no guess.
+    expect(matchSplitwise(['Tom Hall'], [{ id: 61, first_name: 'Tom', last_name: null }], new Set(), { rivals: ['Tom Smith'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Tom Hall'], [{ id: 61, first_name: 'Tom', last_name: null }], new Set(), { rivals: ['Ann Smith'] }).id).toBe(61);
+    expect(matchSplitwise(['Chris Long'], [{ id: 62, first_name: 'Chris', last_name: null }], new Set(), { rivals: ['Christopher Smith'] }).why).toBe('not in the Splitwise group under that name');
+    // A member known by one name and one a slip out are one level: two at once is never a guess.
+    expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }, { id: 58, first_name: 'Chris', last_name: 'Lang' }], new Set(), { rivals: [] }).why).toBe('2 people in the Splitwise group could be them');
+    expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }], new Set(), { rivals: [] }).id).toBe(57);
+  });
+
+  it('a mobile needs the name as written: one slip, or a short first name, never gives someone\'s number', () => {
+    expect(matchPhone(['Tam Quillfeather'], [{ contact: ['Tam Quilfeather'], pushname: null, phones: ['+447700900061'] }]).why).toBe('not in the Padel WhatsApp group under that name');
+    expect(matchPhone(['Niamh Cole'], [{ contact: ['Nia Cole'], pushname: null, phones: ['+447700900063'] }]).why).toBe('not in the Padel WhatsApp group under that name');
+  });
+
   it("Splitwise: a member another player's entry already has is never picked, even when the name fits", () => {
     expect(matchSplitwise(['Pip Larkin'], SWM, new Set([24])).why).toBe('not in the Splitwise group under that name');
     expect(matchSplitwise(['Pat One', 'Pat Two'], SWM, new Set([26])).id).toBe(25);
@@ -1068,7 +1185,7 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     const r = go(w, s, { whatsapp: [] });
     expect(await r.run()).toBe(1);
     expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
-    expect(w.posts.at(-1).note).toBe('Sam Fairweather: not in the Padel WhatsApp group under that name, not in the Splitwise group under that name. Fix it, then Retry');
+    expect(w.posts.at(-1).note).toBe('Waiting for Splitwise. Sam Fairweather: not in the Padel WhatsApp group under that name, not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself');
     expect(r.saved).toEqual([]);
     const r2 = go(worker([booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 7, name: 'Sam Fairweather' }] })]), splitwise(), { whatsapp: WA });
     expect(await r2.run()).toBe(1);
@@ -1081,9 +1198,8 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     const members = [...NEW_MEMBERS];                                 // Ola is not in Splitwise yet
     const r = go(w, splitwise({ members }), { whatsapp: WA });
     expect(await r.run()).toBe(1);
-    expect(w.posts.at(-1).note).toBe('Ola Nordmann: not in the Splitwise group under that name. Fix it, then Retry');
-    members.push({ id: 21, first_name: 'Ola', last_name: 'Nordmann' });   // Kevin adds Ola, then taps Retry
-    b.splitwise = { state: null, at: null, note: null };
+    expect(w.posts.at(-1).note).toBe('Waiting for Splitwise. Ola Nordmann: not in the Splitwise group under that name. Add or fix them there and the robot carries on by itself');
+    members.push({ id: 21, first_name: 'Ola', last_name: 'Nordmann' });   // Kevin adds Ola: no Retry (19 Dec 2026)
     expect(await r.run()).toBe(0);
     expect(w.posts.at(-1).note).toBe('entry 5000; new: Sam Fairweather = Splitwise Samuel Fairweather, mobile from your contacts; Ola Nordmann = Splitwise Ola Nordmann, mobile from your contacts');
     const players = { players: { 7: { linked_at: '2026-11-01', splitwise_as: 'Samuel Fairweather' } } };
@@ -1098,11 +1214,11 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(await go(w, splitwise(), { whatsapp: [] }).run()).toBe(1);
     const note = w.posts.at(-1).note;
     expect(note.length).toBeLessThanOrEqual(200);
-    expect(note).toMatch(/^Can't link Bartholomew Fairweather-Smythe, Maximilian Featherstonehaugh: check each is in the Splitwise group/);
+    expect(note).toMatch(/^Waiting for Splitwise\. Can't link Bartholomew Fairweather-Smythe, Maximilian Featherstonehaugh: add or fix each there/);
     const w2 = worker([booking({ players: [{ id: 1, name: 'Test Payer' }, { id: 7, name: 'Sam Fairweather' }] })]);
     const r2 = go(w2, splitwise({ members: NEW_MEMBERS }), { whatsapp: WA, opts: { save: () => { throw Object.assign(new Error('disk'), { code: 'EACCES' }); } } });
     expect(await r2.run()).toBe(1);
-    expect(w2.posts.at(-1).note).toBe('Sam Fairweather: found, but the entry could not be saved. Fix it, then Retry');
+    expect(w2.posts.at(-1).note).toBe('Sam Fairweather: found, but the entry could not be saved. Fix it, then Retry');   // adding them would not fix it
     expect(r2.lines.join('\n')).toMatch(/could not save a new player's entry \(EACCES\)/);
   });
 
@@ -1242,11 +1358,11 @@ describe('the setup check, and a Splitwise id that changes when an invite is acc
   });
 
   // The Worker and Splitwise behind the setup check, as fakes.
-  const setupWorker = (people, { getStatus = 200, postStatus = 200 } = {}) => {
+  const setupWorker = (people, { getStatus = 200, postStatus = 200, everyone = undefined } = {}) => {
     const posts = [];
     const fetchImpl = async (url, init = {}) => {
       if (url !== SETUP_URL) throw new Error(`unexpected ${url}`);
-      if (!init.method) return new Response(JSON.stringify({ ok: true, people }), { status: getStatus });
+      if (!init.method) return new Response(JSON.stringify({ ok: true, people, everyone }), { status: getStatus });
       posts.push(JSON.parse(init.body));
       return new Response('{"ok":true}', { status: postStatus });
     };
@@ -1369,6 +1485,28 @@ describe('the setup check, and a Splitwise id that changes when an invite is acc
     h.state.now = NOON + SETUP_RETRY_MS - 2 * 60000;                       // this run started a little early: still the hourly one
     await run();
     expect(h.g.calls.length).toBe(2);
+  });
+
+  // Review, 19 Dec 2026: the setup check saves links for players with an entry (a waiting player's mobile
+  // makes one), and runs before the paid list, so its guard needs removed players too.
+  it('the setup check links a name one slip out only with the whole list, and never a removed player\'s member', async () => {
+    const people = [{ id: 1, name: 'Test Payer' }, { id: 5, name: 'Jo Quillfeather' }];
+    const quil = { id: 63, first_name: 'Jo', last_name: 'Quilfeather' };
+    const setup = (everyone) => {
+      const h = setupHarness(people, { everyone });
+      h.players.players[5] = { page_name: 'Jo Quillfeather', phones: ['+447700900065'] };   // a waiting player's entry: a mobile, no Splitwise id
+      h.state.members = [...MEM, quil];
+      return h;
+    };
+    const ok = setup([...people]);
+    await ok.run();
+    expect(ok.saved).toContainEqual([5, expect.objectContaining({ splitwise_id: 63 })]);
+    const removed = setup([...people, { id: 6, name: 'Jo Quilfeather' }]);           // the member's own name, removed from the app
+    await removed.run();
+    expect(removed.saved.filter(([id]) => id === 5)).toEqual([]);
+    const old = setup(undefined);                                                    // an older Worker: no list, no slip
+    await old.run();
+    expect(old.saved.filter(([id]) => id === 5)).toEqual([]);
   });
 
   it('two new names never both read ready on one Splitwise member: the first claims it', async () => {
