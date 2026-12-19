@@ -10433,15 +10433,34 @@ def cmd_outcome(args):
     holders = [t["agentId"]] + t["teamMemberIds"]
     trial = trial_problem(t["sentForApprovalByIds"] + holders, t["name"], t["notes"], t["approvedAt"])
     card = form_card(t["name"], t["notes"])
+    # An answered decision card is an approval (finding 20261202-agent-dispatch-1555). Kevin approved
+    # option A on the DECIDE card for recrZWc0evcTjIeiW on 19 Nov; since finding
+    # 20261119-agent-dispatch-1379 the queue hands that task out as kind carry_out with its
+    # decidedVerdict, but THIS gate read only the Approval Outcome field, which
+    # decision_carry_out_fields had already archived to blank. So `outcome` returned '' and
+    # `approved` false, agent-browser's assertApproved refused, and the approved request could not be
+    # filed at all: an approved job with no door, which is exactly what fix 4 set out to close.
+    # Read once here and used for every verdict this gate prints, so the browser gate and the queue
+    # can never disagree about what "approved" means — a second reading of the same state is how the
+    # drift this command exists to prevent gets back in. decided_carry_out is the dispatcher's own
+    # narrow test and requires the Approval Outcome field to be EMPTY, so the two can never both
+    # answer: it reads the stamped 'Decision carried out: Approved as-is' line, an as-is verdict with
+    # nothing after it, no park on his answer, the same holder the escalation names, and a live task.
+    # The trial and form-card guards below are untouched: a form is still Kevin's to send.
+    decided = decided_carry_out(t)
+    outcome = t["outcome"] or decided
     print(json.dumps({
         "id": t["id"],
         "name": t["name"],
         "status": t["status"],
-        "outcome": t["outcome"],
-        "approved": t["outcome"] in APPROVED and not trial and not card,
+        "outcome": outcome,
+        "approved": outcome in APPROVED and not trial and not card,
         "trial": trial,
         "formCard": card,
-        "window": (t["outcome"] in APPROVED and t["status"] not in ("Completed", "Cancelled")
+        # True when Kevin answered the card rather than approving the task, so a caller that needs to
+        # tell the two apart can, and nothing has to infer it from an empty Approval Outcome.
+        "decidedCarryOut": bool(decided),
+        "window": (outcome in APPROVED and t["status"] not in ("Completed", "Cancelled")
                    and form_card(t["name"], t["notes"], holders=holders)),
         # Kevin's step is open: the window command opens only then (a closed step is never run again).
         "turn": bool((task_blocker(t["notes"]) or {}).get("kind") == "KEVIN")
