@@ -72,7 +72,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, monthBefore } from '../workers/padel/padel.js';
+import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, WAITING_MARK, monthBefore } from '../workers/padel/padel.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PAID_URL = 'https://padel.runpreneur.org.uk/api/robot/paid';
@@ -237,10 +237,28 @@ const digits10 = (n) => String(n || '').replace(/\D/g, '').slice(-10);
 const firstFits = (a, b) => a === b || (Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a)));
 // The Splitwise member for these names, among members no other entry has. Most exact first: the full
 // name; then the first name fits and the surname is the same, or Splitwise holds only its initial
-// ("Sam F" for Sam Fox); then a member known by one name only ("Chris"). A one-word name is
+// ("Sam F" for Sam Fox); then one slip of the keyboard in either name ("Sam Foz"); then a member known
+// by one name only ("Chris"). A one-word name is
 // used only when no name with a surname is known, so "Rich" never outranks "Richard Jones". Two at
 // one level is never a guess.
 const nameParts = (n) => { const w = words(n); return { full: w.join(' '), first: w[0] || '', last: w.length > 1 ? w[w.length - 1] : '' }; };
+// One slip of the keyboard: a letter added, dropped or changed, or two letters swapped (Kevin, 19 Dec 2026:
+// Splitwise held "Tim Pheadant" for Tim Pheasant, and his first booking stopped). Words of four letters or
+// more only, so "Fox" never stands in for "Fix".
+export function oneSlip(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short.slice(i) === long.slice(i + 1);
+}
+// A first name and a surname, with one slip in one of them: never both, never a name with no surname.
+// For Splitwise the first name may also be the short form ("Rich Pheadant" for Richard Pheasant), as in
+// the level above; a mobile needs the first name as written, so "Nia Cole" never gives Niamh's number.
+const slipFits = (s, n, short = true) => !!(s.last && n.last)
+  && (((short ? firstFits(s.first, n.first) : s.first === n.first) && oneSlip(s.last, n.last)) || (oneSlip(s.first, n.first) && s.last === n.last));
 // fullOnly: the full name and nothing looser, for a player whose saved id has left the group (review of
 // PR #1022): a "Chris L" who joined later must never inherit a "Chris Long" who left.
 export function matchSplitwise(names, members, taken = new Set(), { fullOnly = false } = {}) {
@@ -251,8 +269,9 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
   const levels = [
     (s, n) => s.full === n.full,
     (s, n) => s.last && n.last && (s.last === n.last || (s.last.length === 1 && n.last.startsWith(s.last))) && firstFits(s.first, n.first),
+    (s, n) => slipFits(s, n),
     (s, n) => !s.last && s.first === n.first,
-  ].slice(0, fullOnly ? 1 : 3);
+  ].slice(0, fullOnly ? 1 : undefined);
   for (const fits of levels) {
     const hit = free.filter((m) => want.some((n) => fits(nameParts(`${m.first_name || ''} ${m.last_name || ''}`), n)));
     if (hit.length === 1) return { id: hit[0].id, as: `${hit[0].first_name || ''} ${hit[0].last_name || ''}`.trim() };
@@ -265,15 +284,22 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
 // nobody else's. The contact name returned is that number's own.
 export function matchPhone(names, members, taken = new Set()) {
   const want = names.map(fold).filter(Boolean);
-  const by = (pick) => (members || []).filter((m) => pick(m).some((x) => want.includes(fold(x))));
-  let hit = by((m) => m.contact || []);
-  if (!hit.length) hit = by((m) => [m.pushname]);
+  const exact = (x) => want.includes(fold(x));
+  const slip = (x) => want.some((n) => slipFits(nameParts(x), nameParts(n), false));
+  const by = (pick, fits) => (members || []).filter((m) => pick(m).some((x) => x && fits(x)));
+  // The exact name first, in the contacts then WhatsApp; only then one slip of the keyboard, the same way.
+  let hit = [];
+  for (const fits of [exact, slip]) {
+    hit = by((m) => m.contact || [], fits);
+    if (!hit.length) hit = by((m) => [m.pushname], fits);
+    if (hit.length) break;
+  }
   const phones = [...new Set(hit.flatMap((m) => m.phones || []))].filter((ph) => !taken.has(digits10(ph)));
   if (phones.length === 1) {
     const own = hit.filter((m) => (m.phones || []).includes(phones[0]));
     const contact = own.flatMap((m) => m.contact || [])[0] || null;
     // The note says where the number came from, never a contact name: /api/state is public.
-    return { phone: phones[0], contact, as: own.some((m) => (m.contact || []).some((x) => want.includes(fold(x)))) ? 'mobile from your contacts' : 'mobile from their WhatsApp name' };
+    return { phone: phones[0], contact, as: own.some((m) => (m.contact || []).some((x) => exact(x) || slip(x))) ? 'mobile from your contacts' : 'mobile from their WhatsApp name' };
   }
   if (phones.length > 1) return { why: `${phones.length} mobiles in the Padel WhatsApp group fit that name` };
   return { why: hit.length ? 'their mobile is already on another player' : 'not in the Padel WhatsApp group under that name' };
@@ -319,8 +345,21 @@ export function linkPlayer(p, players, { members = null, whatsapp = null, today 
 export const whoNote = (list) => list.map(({ name, why }) => `${name}: ${why}`).join('; ');
 // The Worker keeps 200 characters of a note: past that, the names and one plain fix.
 export const NOTE_MAX = 200;
-export const fitNote = (note, list) => (note.length <= NOTE_MAX ? note
-  : `Can't link ${list.map((x) => x.name).join(', ')}: check each is in the Splitwise group and the Padel WhatsApp group under the app's name, then Retry`.slice(0, NOTE_MAX));
+// A booking held only because a player is not in the Splitwise group yet (Kevin, 19 Dec 2026: "I'll only add
+// them to Splitwise when they've actually participated in a session"). The note starts with WAITING_MARK,
+// so the 200-character cut never loses it: the robot looks again every run and carries on by itself once
+// every player links, and the Worker lets it (resume). Kevin's part is adding the player, never a Retry.
+export const waitingNote = (list) => `${WAITING_MARK}. ${(() => {
+  const long = `${whoNote(list)}. Add or fix them there and the robot carries on by itself`;
+  return long.length <= NOTE_MAX - WAITING_MARK.length - 2 ? long
+    : `Can't link ${list.map((x) => x.name).join(', ')}: add or fix each there and the robot carries on by itself`;
+})()}`.slice(0, NOTE_MAX);
+// Who on the booking cannot be put on a Splitwise entry, and why: never linked (with everything the robot
+// could not find for that player, so one fix covers both), or linked but no longer in the group.
+export const notInSplitwise = (b, players, memberIds, unlinked = []) => b.players
+  .map((p) => ({ p, id: players.players[String(p.id)] && players.players[String(p.id)].splitwise_id }))
+  .filter(({ id }) => !id || !memberIds.includes(id))
+  .map(({ p, id }) => ({ name: p.name || `player ${p.id}`, why: id ? 'not in the Splitwise group' : (unlinked.find((u) => u.id === p.id) || {}).why || 'no entry' }));
 // For a week after the robot made a player's entry, every note on that player's bookings says what
 // it matched, so Kevin can see it is the right person: "; new: Sam Fox = Splitwise Sam Fox, contact
 // Sam Fox". Read from the entry itself, so a link made in an earlier run is shown too.
@@ -790,6 +829,18 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
       }
     }
     if (stale) continue;
+    // A Splitwise step held only because a player was not in the group yet (waitingNote): looked at again
+    // every run, in the same hours as the step itself, and taken up by itself once every player links.
+    // Nothing is written while it still waits: the note on the booking already says who.
+    if (b.splitwise.state === 'failed' && String(b.splitwise.note || '').startsWith(WAITING_MARK)) {
+      if (!textStart(now())) continue;
+      const group = (await swJson(`${SW}/api/v3.0/get_group/${players.splitwise_group.id}`, ab))?.group;
+      if (!group) { problems.push(`${b.slot} splitwise: could not read the Splitwise group to look for the missing player again`); continue; }
+      link(b, group.members || []);
+      if (notInSplitwise(b, players, (group.members || []).map((m) => m.id)).length) continue;
+      if (!(await mark(b, 'splitwise', 'resume'))) continue;        // not recorded: mark has said so
+      b.splitwise = { state: null, at: null, note: null };
+    }
     // A step that failed only because the robot was signed out of Splitwise: taken up again by the robot
     // the first run Splitwise answers, in the same hours as the step itself.
     const parked = ['splitwise', 'texts'].find((s) => b[s].state === 'failed' && String(b[s].note || '').includes(SIGNED_OUT_MARK));
@@ -845,12 +896,9 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link 
   const members = (group.members || []).map((m) => m.id);
   const unlinked = link(b, group.members || []);                     // a new player's entry, found and saved
   const ids = b.players.map((p) => players.players[String(p.id)] && players.players[String(p.id)].splitwise_id);
-  // Who cannot be put on the entry, and why: never linked (with everything the robot could not find
-  // for that player, so one fix covers both), or linked but no longer in the group.
-  const missing = b.players.map((p, i) => ({ p, id: ids[i] })).filter(({ id }) => !id || !members.includes(id))
-    .map(({ p, id }) => ({ name: p.name || `player ${p.id}`, why: id ? 'not in the Splitwise group' : (unlinked.find((u) => u.id === p.id) || {}).why || 'no entry' }));
+  const missing = notInSplitwise(b, players, members, unlinked);
   if (missing.length || !kevinSw) {
-    const note = kevinSw ? fitNote(`${whoNote(missing)}. Fix it, then Retry`, missing) : 'your own entry has no Splitwise id';
+    const note = kevinSw ? waitingNote(missing) : 'your own entry has no Splitwise id';
     if (await mark(b, 'splitwise', 'claimed')) await mark(b, 'splitwise', 'failed', note);
     return `${missing.length || 1} player(s) not linked to the Splitwise group`;
   }

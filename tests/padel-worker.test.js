@@ -18,7 +18,7 @@ import worker from '../workers/padel/worker.js';
 import {
   parseMatchi, parsePulse, hoursFromStarts, londonParts, londonDates, londonMidnightMs, computeState,
   decideAlerts, handleRequest, makeRepo, cleanName, cleanSlots, alertText, venueConfig, callerKey,
-  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK,
+  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK, WAITING_MARK,
   levelChanges, matchResult, decayedLevel, cleanLevel, cleanScore, kFactor, expectedWin, setDone, FEEDBACK_MS,
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
@@ -430,7 +430,8 @@ function mapRepo() {
         const cur = b[`${step}_state`] ?? null;
         const ok = state === 'claimed' ? cur === null && b.paid_at === paidAt && (step === 'splitwise' || b.splitwise_state === 'done')
           : state === 'retry' ? cur === 'failed'
-          : state === 'resume' ? cur === 'failed' && String(b[`${step}_note`] || '').toLowerCase().includes('signed out of splitwise') : cur === 'claimed';
+          : state === 'resume' ? cur === 'failed' && (String(b[`${step}_note`] || '').toLowerCase().includes('signed out of splitwise')
+            || String(b[`${step}_note`] || '').toLowerCase().startsWith('waiting for splitwise')) : cur === 'claimed';
         if (!ok) return false;
         const to = state === 'retry' || state === 'resume' ? null : state;
         Object.assign(b, { [`${step}_state`]: to, [`${step}_at`]: to ? now : null, [`${step}_note`]: to ? note : null });
@@ -1477,6 +1478,23 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect((await t.call('/api/state')).json.booked[SLOT].paid.splitwise).toMatchObject({ state: null, note: null });
       expect((await step('splitwise', 'resume')).json.changed).toBe(false);             // once
       expect((await t.call('/api/robot/paid', { slot: SLOT, step: 'splitwise', state: 'retry' }, { robot: ROBOT })).status).toBe(400);   // Retry stays Kevin's
+    });
+
+    // Kevin, 19 Dec 2026: a player is added to Splitwise only once they owe money, so a booking held for
+    // one goes on by itself once they are added, with no Retry. Only the note's start counts.
+    it('the robot also resumes a Splitwise entry held only for a player not in the Splitwise group yet', async () => {
+      const [a, b] = await t.addPeople(['Test Ann', 'Test Bob']);
+      await book(a);
+      await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 36, players: [a, b] }, { admin: ADMIN });
+      const step = (step, state, note) => t.call('/api/robot/paid', { slot: SLOT, step, state, note, paidAt: iso(NOW) }, { robot: ROBOT });
+      expect((await step('splitwise', 'claimed')).json.changed).toBe(true);
+      expect((await step('splitwise', 'failed', `Test Bob: not in the Splitwise group. ${WAITING_MARK}`)).json.changed).toBe(true);
+      expect((await step('splitwise', 'resume')).json.changed).toBe(false);             // the mark must start the note
+      expect((await t.call('/api/admin', { action: 'retry', slot: SLOT, step: 'splitwise' }, { admin: ADMIN })).status).toBe(200);
+      expect((await step('splitwise', 'claimed')).json.changed).toBe(true);
+      expect((await step('splitwise', 'failed', `${WAITING_MARK}. Test Bob: not in the Splitwise group under that name`)).json.changed).toBe(true);
+      expect((await step('splitwise', 'resume')).json.changed).toBe(true);
+      expect((await t.call('/api/state')).json.booked[SLOT].paid.splitwise).toMatchObject({ state: null, note: null });
     });
     // 27 Nov 2026: the robot's setup check, shown only on Kevin's phone (the People screen).
     it('the robot reads the list and posts each player\'s setup; only Kevin\'s phone gets it back', async () => {
