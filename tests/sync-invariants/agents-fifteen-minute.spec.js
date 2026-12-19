@@ -168,6 +168,29 @@ test.describe('the 15-Minute Dashboard', () => {
     await expect(w).toContainText('Rejected: 13%');
     await expect(w).toContainText('baseline 26%');
   });
+  // Approved build recmWkW7gAbJVQuQu (finding 20261014-agent-dispatch-872): the phase follows
+  // Kevin's checkpoint rulings. On 14 Oct the calendar alone said Every other day; he had ruled
+  // on 5 Oct to stay in Route away. The test above accepts any phase name, so it never caught it.
+  test('on 14 Oct 2026 the box reads Route away on his 5 Oct ruling, not the calendar', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-10-14T12:00:00Z'));
+    await mockAgentsPage(page, withHandled());
+    await loadAgentsPage(page);
+    const w = page.locator('[data-f15="withdrawal"]');
+    await expect(w).toContainText('Withdrawal: week 6, Route away');
+    await expect(w.locator('[data-f15-ruling]')).toHaveText('Your ruling 5 Oct: stay in Route away. Next check 15 Oct.');
+    await expect(w).toContainText('against 8');
+    await expect(w).not.toContainText('Every other day,');
+    await expect(w.locator('[data-f15-overdue]')).toHaveCount(0);
+  });
+  test('past the last ruling\'s check with no newer ruling, the phase stands and the overdue line shows', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2027-01-05T12:00:00Z'));
+    await mockAgentsPage(page, withHandled());
+    await loadAgentsPage(page);
+    const w = page.locator('[data-f15="withdrawal"]');
+    await expect(w).toHaveAttribute('data-f15-phase', 'Every other day');
+    await expect(w.locator('[data-f15-ruling]')).toContainText('Your ruling 30 Nov: step back to every other day.');
+    await expect(w.locator('[data-f15-overdue]')).toHaveText('The 28 Dec re-check has no ruling recorded yet.');
+  });
   test('a broken 30-day read shows an error, never zeros', async ({ page }) => {
     const fx = withHandled();
     fx.taskHistory = [];
