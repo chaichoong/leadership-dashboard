@@ -2346,7 +2346,11 @@ export function cleanSetup(body, people) {
 async function handleRobotSetup(request, env, repo, nowMs) {
   if (!keyOk(request.headers.get('X-Robot-Key'), env.ROBOT_KEY)) return fail('Robot key needed', 401);
   const people = await repo.listPeople();
-  if (request.method === 'GET') return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })) });
+  // everyone: removed players too, so the robot never links a new name one slip out to their member (19 Dec 2026).
+  if (request.method === 'GET') {
+    return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })),
+      everyone: (await repo.listAllPeople()).map((p) => ({ id: p.id, name: p.realName || p.name })) });
+  }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request, MAX_COURTS_BODY);
   if (parsed.error) return fail(parsed.error, parsed.status);

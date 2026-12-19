@@ -1078,6 +1078,10 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(matchSplitwise(['Ola Nordmann'], typo, new Set([52]), { rivals: [] }).why).toBe('not in the Splitwise group under that name');   // another player's member
     expect(matchSplitwise(['Ola Nordmann'], typo, new Set(), { fullOnly: true, rivals: [] }).why).toBe('not in the Splitwise group under that name');   // a stale id: the full name only
     expect(matchSplitwise(['Ana Fox'], [{ id: 56, first_name: 'Ana', last_name: 'Fix' }], new Set(), { rivals: [] }).why).toBe('not in the Splitwise group under that name');   // three letters: no slip
+    // Any other player with that surname, or one a slip from it, may own the member: "Tom Hill" for "Thomas Hill".
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hill'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Hull'] }).why).toBe('not in the Splitwise group under that name');
+    expect(matchSplitwise(['Thomas Hall'], [{ id: 59, first_name: 'Thomas', last_name: 'Hill' }], new Set(), { rivals: ['Tom Brown'] }).id).toBe(59);
     // A member known by one name and one a slip out are one level: two at once is never a guess.
     expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }, { id: 58, first_name: 'Chris', last_name: 'Lang' }], new Set(), { rivals: [] }).why).toBe('2 people in the Splitwise group could be them');
     expect(matchSplitwise(['Chris Long'], [{ id: 57, first_name: 'Chris', last_name: null }], new Set(), { rivals: [] }).id).toBe(57);
@@ -1349,11 +1353,11 @@ describe('the setup check, and a Splitwise id that changes when an invite is acc
   });
 
   // The Worker and Splitwise behind the setup check, as fakes.
-  const setupWorker = (people, { getStatus = 200, postStatus = 200 } = {}) => {
+  const setupWorker = (people, { getStatus = 200, postStatus = 200, everyone = undefined } = {}) => {
     const posts = [];
     const fetchImpl = async (url, init = {}) => {
       if (url !== SETUP_URL) throw new Error(`unexpected ${url}`);
-      if (!init.method) return new Response(JSON.stringify({ ok: true, people }), { status: getStatus });
+      if (!init.method) return new Response(JSON.stringify({ ok: true, people, everyone }), { status: getStatus });
       posts.push(JSON.parse(init.body));
       return new Response('{"ok":true}', { status: postStatus });
     };
@@ -1476,6 +1480,28 @@ describe('the setup check, and a Splitwise id that changes when an invite is acc
     h.state.now = NOON + SETUP_RETRY_MS - 2 * 60000;                       // this run started a little early: still the hourly one
     await run();
     expect(h.g.calls.length).toBe(2);
+  });
+
+  // Review, 19 Dec 2026: the setup check saves links for players with an entry (a waiting player's mobile
+  // makes one), and runs before the paid list, so its guard needs removed players too.
+  it('the setup check links a name one slip out only with the whole list, and never a removed player\'s member', async () => {
+    const people = [{ id: 1, name: 'Test Payer' }, { id: 5, name: 'Jo Quillfeather' }];
+    const quil = { id: 63, first_name: 'Jo', last_name: 'Quilfeather' };
+    const setup = (everyone) => {
+      const h = setupHarness(people, { everyone });
+      h.players.players[5] = { page_name: 'Jo Quillfeather', phones: ['+447700900065'] };   // a waiting player's entry: a mobile, no Splitwise id
+      h.state.members = [...MEM, quil];
+      return h;
+    };
+    const ok = setup([...people]);
+    await ok.run();
+    expect(ok.saved).toContainEqual([5, expect.objectContaining({ splitwise_id: 63 })]);
+    const removed = setup([...people, { id: 6, name: 'Jo Quilfeather' }]);           // the member's own name, removed from the app
+    await removed.run();
+    expect(removed.saved.filter(([id]) => id === 5)).toEqual([]);
+    const old = setup(undefined);                                                    // an older Worker: no list, no slip
+    await old.run();
+    expect(old.saved.filter(([id]) => id === 5)).toEqual([]);
   });
 
   it('two new names never both read ready on one Splitwise member: the first claims it', async () => {

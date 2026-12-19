@@ -1507,6 +1507,11 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect((await t.call('/api/robot/setup')).status).toBe(401);
       expect((await t.call('/api/robot/setup', undefined, { robot: ROBOT })).json.people)
         .toEqual([{ id: a, name: 'Test Ann', nick: 'Test Ann' }, { id: b, name: 'Test Robert', nick: 'Test Bob' }]);
+      await t.call('/api/admin', { action: 'remove', id: a }, { admin: ADMIN });
+      const after = (await t.call('/api/robot/setup', undefined, { robot: ROBOT })).json;
+      expect(after.people.map((p) => p.id)).toEqual([b]);                                   // checked: the list as it is
+      expect(after.everyone).toEqual([{ id: a, name: 'Test Ann' }, { id: b, name: 'Test Robert' }]);   // the guard: removed too
+      await t.call('/api/admin', { action: 'restore', id: a }, { admin: ADMIN });
       expect((await t.call('/api/state', undefined, { admin: ADMIN })).json.setup).toBe(null);   // before the first check
       const post = (people) => t.call('/api/robot/setup', { people }, { robot: ROBOT });
       const long = 'x'.repeat(200);

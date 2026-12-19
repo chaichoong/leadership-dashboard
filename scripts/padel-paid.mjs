@@ -269,7 +269,10 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
   let want = [...new Set(names.map(fold).filter(Boolean))].map(nameParts);
   if (want.some((n) => n.last)) want = want.filter((n) => n.last);
   if (fullOnly && !want.some((n) => n.last)) return { why: 'not in the Splitwise group under that name' };   // "Gil" alone is no full name
-  const rivalFits = (s) => rivals.map(nameParts).some((r) => s.full === r.full || surnameFits(s, r) || slipFits(s, r));
+  // Any other player whose surname is the member's, one slip from it, or its initial: that member may be
+  // theirs ("Tom Hill" for a member "Thomas Hill"), so it is never linked on a slip (review, 19 Dec 2026).
+  const rivalFits = (s) => rivals.map(nameParts).some((r) => s.full === r.full
+    || (r.last && (r.last === s.last || oneSlip(r.last, s.last) || (s.last.length === 1 && r.last.startsWith(s.last)))));
   const levels = [
     (s, n) => s.full === n.full,
     surnameFits,
@@ -414,7 +417,9 @@ export async function setupRun({ fetchImpl, headers, ab, players, whatsapp, save
   if (!players || !players.players || !players.splitwise_group) return [`setup check: no players file at ${PLAYERS_FILE}`];
   const r = await fetchImpl(SETUP_URL, { headers, signal: AbortSignal.timeout(20000) }).catch(() => null);
   if (!r || r.status !== 200) return [`setup check: the Worker answered ${r ? r.status : 'nothing'}`];
-  const { people = [] } = await r.json().catch(() => ({}));
+  // everyone: the whole list, removed players too, for the guard on a name one slip out. An older Worker
+  // sends none, and then the setup check never links on a slip (review, 19 Dec 2026).
+  const { people = [], everyone = null } = await r.json().catch(() => ({}));
   if (!people.length) return [];
   const sig = people.map((p) => `${p.id}:${p.name}`).join('|');
   let last = {};
@@ -436,7 +441,7 @@ export async function setupRun({ fetchImpl, headers, ab, players, whatsapp, save
   // player was already shown as ready with.
   const unsaved = new Set();
   for (const p of people) {
-    const { add } = players.players[String(p.id)] ? linkPlayer(p, players, { members, whatsapp: wa, today, roster: people }) : { add: {} };
+    const { add } = players.players[String(p.id)] ? linkPlayer(p, players, { members, whatsapp: wa, today, roster: everyone }) : { add: {} };
     if (!Object.keys(add).length) continue;
     try {
       players.players[String(p.id)] = { ...save(p.id, add) };
@@ -452,15 +457,15 @@ export async function setupRun({ fetchImpl, headers, ab, players, whatsapp, save
   for (const p of people) {
     if (unsaved.has(p.id)) out[p.id] = { state: 'missing', notes: ['found, but the entry could not be saved'] };
     else {
-      out[p.id] = setupStatus(p, view, { members, whatsapp: wa, membersWhy, roster: people });
+      out[p.id] = setupStatus(p, view, { members, whatsapp: wa, membersWhy, roster: everyone });
       // Not found only because a new name earlier on the list fits the same member: say that, not
       // "not in the group", which would be wrong advice ("Rich Jones" before "Richard Jones").
       const notIn = out[p.id].notes.indexOf('not in the Splitwise group under that name');
-      if (notIn >= 0 && !players.players[String(p.id)] && linkPlayer(p, players, { members, whatsapp: wa, roster: people }).add.splitwise_id) {
+      if (notIn >= 0 && !players.players[String(p.id)] && linkPlayer(p, players, { members, whatsapp: wa, roster: everyone }).add.splitwise_id) {
         out[p.id].notes[notIn] = 'another new name on the list fits the same Splitwise member: check both names';
       }
       if (!view.players[String(p.id)]) {
-        const { add } = linkPlayer(p, view, { members, whatsapp: wa, today, roster: people });
+        const { add } = linkPlayer(p, view, { members, whatsapp: wa, today, roster: everyone });
         if (Object.keys(add).length) view.players[String(p.id)] = { ...add };
       }
     }
