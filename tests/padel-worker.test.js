@@ -1959,6 +1959,11 @@ describe('singles: one player a side', () => {
     expect(clean({ sets: [[6, 2], [6, 3], [6, 2]] }).error).toMatch(/leave the third set empty/);
     expect(clean({ team_b: [5] })).toEqual({ error: 'Ed Five has no level yet: pick one first, or tick Friendly', status: 409 });
   });
+  it('match day never counts a singles side as a partnership', () => {
+    const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: {}, feedback: {} };
+    expect([...partnerCounts([m], '2026-12-01').values()]).toEqual([]);
+    expect([...partnerCounts([{ ...m, a: [1, 3], b: [2, 4] }], '2026-12-01').values()]).toEqual([1, 1]);   // the control: doubles counts
+  });
   it('boards: a singles win is a match win, and never a partnership', () => {
     const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: { 1: 0.1, 2: -0.1 }, feedback: {}, winChance: 0.4 };
     const b = monthBoards({ matches: [m], sessions: [], attendance: [], month: '2026-12', today: '2026-12-20' });

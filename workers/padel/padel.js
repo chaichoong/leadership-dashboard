@@ -40,11 +40,11 @@
 //   POST /api/level  -> 403   players no longer pick their own level (28 Nov 2026): everyone starts at
 //        START_LEVEL (2.5); Kevin's phone sets anyone's ({ action: 'level' }).
 //   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score, or a 1-v-1 singles match
-//        from one of the four (or Kevin's phone), in the last 7 days; a rated one moves all four levels
-//        by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
+//        from one of the players (or Kevin's phone), in the last 7 days; a rated one moves every player's
+//        level by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
 //        which reverses its changes exactly.
 //   POST /api/feedback { match_id, from_id, votes: { <id>: higher|expected|lower } } -> state   within 24 h
-//        of a rated score, each of the four marks the other three; 2 matching votes move a player 0.05.
+//        of a rated doubles score, each of the four marks the other three; 2 matching votes move a player 0.05.
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
 //        the first Kings and challengers game); swap { a, b } (b may be anyone on the list: they come in for a,

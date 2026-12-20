@@ -1103,6 +1103,8 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: [] } });
       await openAsTestAnn(page);
       await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');            // a doubles pick first: never sent once it is singles
+      await page.locator('[data-sf="b1"]').selectOption('4');
       await page.locator('#score-kind').selectOption('singles');
       await expect(page.locator('#score-form .pair strong')).toHaveText(['Player 1', 'Player 2']);
       await expect(page.locator('[data-sf="a1"]')).toHaveCount(0);
