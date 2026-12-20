@@ -25,13 +25,15 @@ Usage:
 
 Exit: 0 written (or already present, or the check passed), 1 refused with the reason, 2 could not read.
 Tests: OD_AGENTS_DIR points the door at a test folder; only then may OD_TASK_JSON stand in for the
-Airtable read (a real agent file always needs the real approval read).
+Airtable read, and never for a file that resolves inside the real ~/.claude (read from the account,
+not $HOME). OD_TASK_JSON anywhere else is refused (exit 2), never silently ignored.
 """
 
 import argparse
 import datetime as dt
 import json
 import os
+import pwd
 import re
 import shutil
 import sys
@@ -45,6 +47,11 @@ from approval_evidence import approval_evidence_problem  # noqa: E402
 
 HOME = os.path.expanduser("~")
 TEST_DIR = os.environ.get("OD_AGENTS_DIR")
+# The real ~/.claude, from the account database, NOT from $HOME: a forger can set HOME as easily as
+# OD_AGENTS_DIR. The test stub (OD_TASK_JSON) is never honoured for a file that resolves inside it
+# (second reviewer, PR #1112, 18 Dec 2026: the stub was taken whenever OD_AGENTS_DIR was set, so
+# OD_AGENTS_DIR=~/.claude/agents plus a forged stub wrote a real agent file with no approval read).
+REAL_CLAUDE = os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"))
 AGENTS_DIR = TEST_DIR or os.path.join(HOME, ".claude/agents")
 BACKUPS = os.path.join(HOME, "knowledge-os/logs/agent-files")
 REFUSED_FILES = {"ESTATE.md", "GUARDRAILS.md", "BINDING-RULES.md"}
@@ -63,10 +70,23 @@ class CannotRead(Exception):
     pass
 
 
-def read_task(card):
+def stub_allowed(target, real_claude=None):
+    """True only for a test run: OD_AGENTS_DIR set, and the target file (symlinks followed) is not
+    inside the real ~/.claude."""
+    real = real_claude or REAL_CLAUDE
+    if not TEST_DIR:
+        return False
+    t = os.path.realpath(target)
+    return t != real and not t.startswith(real.rstrip(os.sep) + os.sep)
+
+
+def read_task(card, target):
     """(fields keyed by field id, createdTime). Raises CannotRead on any failure."""
     stub = os.environ.get("OD_TASK_JSON")
-    if stub and TEST_DIR:
+    if stub and not stub_allowed(target):
+        raise CannotRead("OD_TASK_JSON stands in for the Airtable read only in a test folder outside "
+                         "~/.claude; refused for %s" % target)
+    if stub:
         try:
             with open(stub) as fh:
                 d = json.load(fh)
@@ -169,7 +189,7 @@ def write(slug, anchor, section, card, check=False, agents_dir=None, backups=BAC
     if drops_a_line(old, new):
         return 1, "refused: the result drops a line of the old file; this door only adds"
     try:
-        fields, created = read_task(card)
+        fields, created = read_task(card, path)
     except CannotRead as e:
         return 2, "could not read the approving card: %s" % e
     problem = approval_evidence_problem(fields, created)

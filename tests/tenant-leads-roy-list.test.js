@@ -196,6 +196,28 @@ print(json.dumps(out))
         expect(r.called).toBe(0);
     });
 
+    it('record never PATCHes a lead when the read-back is an error reply (sent back on PR #1112)', () => {
+        const r = py(`
+calls = []
+def fake_api(method, table, body=None, params=None):
+    calls.append(method)
+    if method == "GET":
+        return {"error": {"type": "INVALID_PERMISSIONS"}}
+    return {"records": [{"id": "recX"}]}
+tl.api = fake_api
+out = {}
+try:
+    tl.Writer(False).update_lead("recLEAD0000000001", {L["phone"]: "07000000000"}, "")
+    out["raised"] = ""
+except RuntimeError as e:
+    out["raised"] = str(e)
+out["calls"] = calls
+print(json.dumps(out))
+`);
+        expect(r.raised).toMatch(/read-back returned no fields/);
+        expect(r.calls).toEqual(['GET']);
+    });
+
     it('screening never touches an Email enquiry; convert moves one who became a tenant', () => {
         const r = py(`
 ee = lead("recE", "Email Person", stage=tl.EMAIL_ENQUIRY, phone="07222222222", created="2026-12-01T09:00:00.000Z")

@@ -2635,7 +2635,10 @@ class Writer:
         if self.dry:
             return
         cur = api("GET", f"{T_LEADS}/{rid}", params={"returnFieldsByFieldId": "true"})
-        now_notes = str((cur.get("fields") or {}).get(L["notes"]) or "")
+        if not isinstance(cur, dict) or not isinstance(cur.get("fields"), dict):
+            # An error reply is not a lead with blank Notes (CLAUDE.md, 4 Nov 2026): never PATCH on it.
+            raise RuntimeError(f"STOP: {rid} read-back returned no fields: {str(cur)[:200]}; nothing written")
+        now_notes = str(cur["fields"].get(L["notes"]) or "")
         if notes_seen.strip() and not now_notes.strip():
             raise RuntimeError(f"STOP: {rid} Notes read blank by id but the listing showed text; nothing written")
         if now_notes.strip() != notes_seen.strip():

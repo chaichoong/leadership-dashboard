@@ -126,3 +126,58 @@ describe('agent-section-write', () => {
         expect(file(env)).toBe(AGENT);
     });
 });
+
+describe('agent-section-write: the test stub never reaches the real ~/.claude (sent back on PR #1112)', () => {
+    // Drives write() in-process with REAL_CLAUDE pointed at a temp folder standing in for ~/.claude,
+    // so no test ever touches the real agent files. On the build before this fix the stub was taken
+    // whenever OD_AGENTS_DIR was set, so both cases below returned 0 and wrote.
+    function inProc(env, agentsDir) {
+        const prog = `
+import importlib.util, json, os, sys
+sys.path.insert(0, ${JSON.stringify(path.join(root, 'scripts'))})
+spec = importlib.util.spec_from_file_location("asw", ${JSON.stringify(SCRIPT)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.REAL_CLAUDE = os.path.realpath(${JSON.stringify(path.join(env.box, 'fake-claude'))})
+code, msg = m.write("inbound-comms-response", ${JSON.stringify(ANCHOR)}, ${JSON.stringify(SECTION)}, ${JSON.stringify(CARD)},
+                    agents_dir=${JSON.stringify(agentsDir)}, backups=${JSON.stringify(path.join(env.box, 'bk'))})
+print(json.dumps({"code": code, "msg": msg}))
+`;
+        const p = spawnSync('python3', ['-c', prog], {
+            encoding: 'utf8',
+            env: { ...process.env, HOME: env.box, OD_AGENTS_DIR: agentsDir, OD_TASK_JSON: env.taskFile },
+        });
+        return JSON.parse(p.stdout.trim().split('\n').pop());
+    }
+
+    it('refuses the stub when OD_AGENTS_DIR is the real agents folder', () => {
+        const env = setup();
+        const realAgents = path.join(env.box, 'fake-claude', 'agents');
+        fs.mkdirSync(realAgents, { recursive: true });
+        fs.writeFileSync(path.join(realAgents, 'inbound-comms-response.md'), AGENT);
+        const r = inProc(env, realAgents);
+        expect(r.code).toBe(2);
+        expect(r.msg).toMatch(/only in a test folder outside ~\/\.claude/);
+        expect(fs.readFileSync(path.join(realAgents, 'inbound-comms-response.md'), 'utf8')).toBe(AGENT);
+    });
+
+    it('refuses the stub when a test-folder file is a symlink into the real ~/.claude', () => {
+        const env = setup();
+        const realAgents = path.join(env.box, 'fake-claude', 'agents');
+        fs.mkdirSync(realAgents, { recursive: true });
+        const real = path.join(realAgents, 'inbound-comms-response.md');
+        fs.writeFileSync(real, AGENT);
+        const link = path.join(env.agents, 'inbound-comms-response.md');
+        fs.unlinkSync(link);
+        fs.symlinkSync(real, link);
+        const r = inProc(env, env.agents);
+        expect(r.code).toBe(2);
+        expect(fs.readFileSync(real, 'utf8')).toBe(AGENT);
+    });
+
+    it('still honours the stub in a plain test folder outside it', () => {
+        const env = setup();
+        const r = inProc(env, env.agents);
+        expect(r.code).toBe(0);
+        expect(r.msg).toMatch(/^written:/);
+    });
+});
