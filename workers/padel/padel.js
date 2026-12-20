@@ -39,7 +39,7 @@
 //        booked; with a price and no price yet, pays it, players from the votes at that moment.
 //   POST /api/level  -> 403   players no longer pick their own level (28 Nov 2026): everyone starts at
 //        START_LEVEL (2.5); Kevin's phone sets anyone's ({ action: 'level' }).
-//   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score
+//   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score, or a 1-v-1 singles match
 //        from one of the four (or Kevin's phone), in the last 7 days; a rated one moves all four levels
 //        by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
 //        which reverses its changes exactly.
@@ -103,7 +103,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-19.1';
+export const VERSION = '2026-12-20.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -830,9 +830,10 @@ export function pointsChanges({ a, b, kind, sets }) {
   const margin = Math.max(0.25, 0.5 + (pw - pl) / (pw + pl));
   return { ...res, changes: pairChanges({ win, lose, margin, weight: (pw + pl) / POINTS_PER_MATCH }) };
 }
-// The change for each player when one pair beat the other: the less likely the win, the bigger it is.
+// The change for each player when one pair beat the other: the less likely the win, the bigger it is. A
+// side is a pair, or one player in a singles match (Kevin, 20 Dec 2026), whose own level is the side's.
 export function pairChanges({ win, lose, margin = 1, half = 1, weight = 1 }) {
-  const avg = (t) => (t[0].level + t[1].level) / 2;
+  const avg = (t) => t.reduce((sum, p) => sum + p.level, 0) / t.length;
   const base = 1 - expectedWin(avg(win), avg(lose));
   const changes = {};
   for (const [team, sign] of [[win, 1], [lose, -1]]) {
@@ -865,15 +866,19 @@ export function cleanScore(body, people, levels, dates, admin = false) {
   const playedOn = String(body.played_on || '');
   const realDay = /^\d{4}-\d{2}-\d{2}$/.test(playedOn) && !Number.isNaN(Date.parse(`${playedOn}T12:00:00Z`)) && new Date(`${playedOn}T12:00:00Z`).toISOString().slice(0, 10) === playedOn;
   if (!realDay || playedOn > today || playedOn < addDays(today, -(SCORE_DAYS - 1))) return { error: `A score is for today or the ${SCORE_DAYS - 1} days before` };
-  const team = (t) => (Array.isArray(t) && t.length === 2 ? t.map(intId) : null);
+  const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
+  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
+  // Two pairs, or one player a side in a singles match (Kevin, 20 Dec 2026: "keep the levels changing
+  // every time we play"). Singles is a match in sets; the points games stay two a side.
+  const singles = isMatchKind(kind) && Array.isArray(body.team_a) && body.team_a.length === 1;
+  const size = singles ? 1 : 2;
+  const team = (t) => (Array.isArray(t) && t.length === size ? t.map(intId) : null);
   const a = team(body.team_a), b = team(body.team_b);
-  if (!a || !b || [...a, ...b].some((x) => !x) || new Set([...a, ...b]).size !== 4) return { error: 'Pick two pairs: four different players' };
+  if (!a || !b || [...a, ...b].some((x) => !x) || new Set([...a, ...b]).size !== size * 2) return { error: singles ? 'Pick two different players' : 'Pick two pairs: four different players' };
   const known = new Map(people.map((p) => [p.id, p]));
   if ([...a, ...b].some((x) => !known.has(x))) return { error: 'One of those players is not on the list' };
   const enteredBy = admin ? (intId(body.entered_by) || 0) : intId(body.entered_by);
   if (!admin && (!enteredBy || ![...a, ...b].includes(enteredBy))) return { error: 'Only someone who played can put the score in' };
-  const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
-  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
   const rated = body.rated !== false;
   const unlevelled = () => [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
   // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started (an Americano
@@ -980,7 +985,7 @@ export function scoreView(m, voted, nowMs) {
   const at = stamp ? stamp.replace(/^R/, 'Round ') : null;
   return {
     id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
-    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
+    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.a.length === 2 && m.rated && !!r.winner && nowMs < until, voted,
   };
 }
 // The first day of the month after this one.
@@ -2028,6 +2033,8 @@ async function addFeedback(repo, body, nowMs, nowIso) {
   const m = intId(body.match_id) ? await repo.getMatch(intId(body.match_id)) : null;
   if (!m || m.deletedAt) return fail('No such score', 404);
   if (!isMatchKind(m.kind)) return fail('Feedback is for matches, not single games', 400);
+  // Feedback moves a level on two matching votes, and a singles player has one opponent to vote on them.
+  if (m.a.length !== 2) return fail('Feedback is for doubles matches', 400);
   if (!m.rated || !matchResult(m.sets).winner) return fail('This score changed no level, so it takes no feedback', 400);
   if (nowMs >= Date.parse(m.enteredAt) + FEEDBACK_MS) return fail('Feedback closes 24 hours after the score goes in', 409);
   const four = [...m.a, ...m.b];
