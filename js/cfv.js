@@ -252,6 +252,10 @@
                 // Rent paid by set-off is paid: never listed as a cash flow void. The status itself is
                 // moved by the agent through scripts/tenancy-record.py, never from a page load.
                 if (cfvSetOffCovers(tenancy, today, txIndex)) return;
+                // A letting agent's nil statement month is not owed, and it is not a payment either: never listed,
+                // and never auto-returned (no In Payment write, no "transaction detected" comment from a page load).
+                if (typeof nilCoversCurrentCycle === 'function'
+                    && nilCoversCurrentCycle(tenancy, getTenantTypeForTenancy(tenancy, tenantLookup), today)) return;
 
                 const paidDetected = hasLinkedPaymentThisMonth(tenancy.id, today, txIndex);
 

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const AR = readFileSync(process.env.NIL_BACKTEST_AR || resolve(ROOT, 'js/arrears.js'), 'utf8');
+const CFV = readFileSync(process.env.NIL_BACKTEST_CFV || resolve(ROOT, 'js/cfv.js'), 'utf8');
 
 function extract(src, name) {
   const start = src.indexOf(`function ${name}(`);
@@ -38,18 +39,20 @@ const F = { tenRent: 'rent', tenStartDate: 'start', tenDueDay: 'due', tenSetOffF
 const getField = (o, k) => (o.fields ? o.fields[k] : o[k]);
 const getNumVal = (o, k, d) => { const v = Number(getField(o, k)); return Number.isFinite(v) && v > 0 ? v : d; };
 
-function load(win) {
+function load(win, tenantTypeOf = null) {
   const names = ['F', 'getField', 'getNumVal', 'allTransactions', 'txLinkedToTenancy', 'txDisplayAmount',
-    'S8_THRESHOLD_DAYS', 'rentSetOffWindow', 'window'];
+    'S8_THRESHOLD_DAYS', 'rentSetOffWindow', 'window', 'getTenantTypeForTenancy', 'buildTenantLookup'];
   const body = [
     constLine('NIL_STATEMENT_SENTENCE'), constLine('NIL_WITHDRAWN_SENTENCE'), constLine('DATA_START'),
     ...['rsDayNo', 'rsIsoDayNo', 'rsLocalIso', 'rsSetOffAfterPayments', 'getTenancyStartDate', 'nilStatementDates',
-      'rsNilDates', 'rsNilCredits', 'isCurrentlyInArrears', 'computeRentStatement'].map((n) => extract(AR, n)),
+      'rsNilDates', 'rsNilCredits', 'nilCoversCurrentCycle', 'isCurrentlyInArrears', 'computeRentStatement'].map((n) => extract(AR, n)),
     `return { nilStatementDates: typeof nilStatementDates === 'function' ? nilStatementDates : () => new Set(),
+      nilCoversCurrentCycle: typeof nilCoversCurrentCycle === 'function' ? nilCoversCurrentCycle : () => false,
       isCurrentlyInArrears, computeRentStatement };`,
   ].join('\n');
   // eslint-disable-next-line no-new-func
-  return new Function(...names, body)(F, getField, getNumVal, [], () => false, (tx) => tx.amount, 62, () => null, win);
+  return new Function(...names, body)(F, getField, getNumVal, [], () => false, (tx) => tx.amount, 62, () => null, win,
+    tenantTypeOf || (() => null), () => new Map());
 }
 
 const SENT = "the letting agent's statement shows no payout for the rent due that day";
@@ -143,5 +146,35 @@ describe('computeRentStatement: the nil month comes off the balance', () => {
     const plain = load({ nilStatementsByTenancy: new Map() });
     expect(m.computeRentStatement(TEN, 'Working', today, pays).balance)
       .toBeCloseTo(plain.computeRentStatement(TEN, 'Working', today, pays).balance, 6);
+  });
+});
+
+// Review of PR #1136: a nil month made a CFV tenancy look paid, so the CFV page's auto-return wrote In Payment and a
+// false "reconciled transaction detected" comment from a page load. And the Leadership Dashboard passes no tenant type,
+// so its potential count ignored the nil month and disagreed with the CFV tab.
+describe('a nil month is never a payment: the CFV tab skips it before the auto-return', () => {
+  const today = day('2026-11-13');
+  const map = { nilStatementsByTenancy: new Map([['recTenA', new Set(['2026-11-10'])]]) };
+  it('nilCoversCurrentCycle names the cycle isCurrentlyInArrears judges', () => {
+    const m = load(map);
+    expect(m.nilCoversCurrentCycle(TEN, 'Agent-Managed', today)).toBe(true);
+    expect(m.nilCoversCurrentCycle(TEN, 'Agent-Managed', day('2026-11-11'))).toBe(false);   // before the tolerance: October's cycle
+    expect(m.nilCoversCurrentCycle(TEN, 'Working', today)).toBe(false);
+    expect(load({ nilStatementsByTenancy: new Map() }).nilCoversCurrentCycle(TEN, 'Agent-Managed', today)).toBe(false);
+  });
+  it('detectCFVs Path A returns on the nil month BEFORE the auto-return queue', () => {
+    const body = extract(CFV, 'detectCFVs');
+    const nilAt = body.indexOf('nilCoversCurrentCycle(');
+    const queueAt = body.indexOf('autoReturnQueue.push(');
+    expect(nilAt, 'no nil-month check in detectCFVs').toBeGreaterThan(-1);
+    expect(nilAt).toBeLessThan(queueAt);
+    expect(body.slice(nilAt, body.indexOf('\n', body.indexOf(')) return;', nilAt)))).toContain('return');
+  });
+  it('a caller with no tenant type (the dashboard count) has it looked up', () => {
+    const paidOct = new Map([['recTenA', [tx('2026-10-10', 620)]]]);
+    const m = load(map, () => 'Agent-Managed');
+    expect(m.isCurrentlyInArrears(TEN, null, today, paidOct)).toBe(false);
+    const w = load(map, () => 'Working');
+    expect(w.isCurrentlyInArrears(TEN, null, today, paidOct)).toBe(true);
   });
 });

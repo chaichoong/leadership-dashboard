@@ -172,11 +172,28 @@
 
     // The nil months of one tenancy, or null when none is known. Only agent-managed tenancies carry them. A tenancy
     // whose comments could not be read is in window.nilStatementsUnchecked and is counted exactly as before.
+    // A caller that passes no tenant type (the Leadership Dashboard's potential count) has it looked up, so every count
+    // agrees with the CFV tab (review of PR #1136).
     function rsNilDates(tenancy, tenantType) {
-        if (tenantType !== 'Agent-Managed') return null;
         const map = (typeof window !== 'undefined') ? window.nilStatementsByTenancy : null;
         const set = map && typeof map.get === 'function' ? map.get(tenancy.id) : null;
-        return set && set.size ? set : null;
+        if (!set || !set.size) return null;
+        const type = tenantType || (typeof getTenantTypeForTenancy === 'function' && typeof buildTenantLookup === 'function'
+            ? getTenantTypeForTenancy(tenancy, buildTenantLookup()) : null);
+        return type === 'Agent-Managed' ? set : null;
+    }
+
+    // Is the cycle isCurrentlyInArrears judges today a nil-statement month? The CFV tab skips such a tenancy before
+    // its auto-return (review of PR #1136): a nil month is not a payment, so it must never write In Payment or a
+    // "reconciled transaction detected" comment. The same due date isCurrentlyInArrears picks.
+    function nilCoversCurrentCycle(tenancy, tenantType, today) {
+        const nil = rsNilDates(tenancy, tenantType);
+        if (!nil) return false;
+        const dueDay = getNumVal(tenancy, F.tenDueDay, 1);
+        const dueThisMonth = new Date(today.getFullYear(), today.getMonth(), dueDay);
+        const daysSinceDue = Math.floor((today - dueThisMonth) / 86400000);
+        const due = daysSinceDue >= 2 ? dueThisMonth : new Date(today.getFullYear(), today.getMonth() - 1, dueDay);
+        return nil.has(rsLocalIso(due));
     }
 
     // Read the comments of every live agent-managed tenancy, once per page load (in memory only, so a withdrawal is
@@ -1799,5 +1816,6 @@
     window.txLinkedToTenancy = txLinkedToTenancy;
     window.computeRentStatement = computeRentStatement;
     window.nilStatementDates = nilStatementDates;
+    window.nilCoversCurrentCycle = nilCoversCurrentCycle;
     window.loadNilStatements = loadNilStatements;
     window.nilStatementsNotCheckedHtml = nilStatementsNotCheckedHtml;
