@@ -53,6 +53,10 @@
     function refreshCFVSidebarBadges() {
         if (typeof updateCFVSidebarBadges !== 'function') return;
         if (typeof detectCFVs !== 'function') return;
+        // The nil-statement months (task rec0UMFVeEMxOAcXx) feed the count: read once, then the badge is drawn again.
+        if (typeof loadNilStatements === 'function') {
+            loadNilStatements().then(first => { if (first) refreshCFVSidebarBadges(); });
+        }
         // Read-only: a badge count must never write to Airtable.
         const visible = detectCFVs({ autoReturn: false }).filter(cfvIsVisible);
         updateCFVSidebarBadges(
@@ -579,6 +583,17 @@
 
         // Update sidebar badges
         updateCFVSidebarBadges(confirmedCfvs.length + potentialCfvs.length, cfvActioned.length);
+
+        // A letting agent's nil statement month is not owed (task rec0UMFVeEMxOAcXx). The months are read from the
+        // tenancy comments once per page load; the first time the read finishes the tab and badge are drawn again.
+        // A tenancy whose comments could not be read is counted as before and named in one NOT CHECKED line.
+        if (summaryCards && typeof nilStatementsNotCheckedHtml === 'function') {
+            const nilNote = nilStatementsNotCheckedHtml();
+            if (nilNote) summaryCards.insertAdjacentHTML('beforeend', `<div style="grid-column:1/-1">${nilNote}</div>`);
+        }
+        if (typeof loadNilStatements === 'function') {
+            loadNilStatements().then(first => { if (first) { renderCFVTab(); refreshCFVSidebarBadges(); } });
+        }
 
         // Render the Arrears Pipeline section below the legacy CFV table.
         // Loads arrears records on demand so the section appears as soon as the

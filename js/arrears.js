@@ -139,6 +139,115 @@
     }
 
     // ══════════════════════════════════════════
+    // A LETTING AGENT'S NIL STATEMENT (task rec0UMFVeEMxOAcXx, follow-up to finding 1354)
+    // ══════════════════════════════════════════
+    // Kevin, 19 Nov 2026: a month the letting agent's statement shows as a nil payout is not owed. The month lives ONLY
+    // as a dated comment on the tenancy, written by `scripts/tenancy-record.py nil-statement`. This is a line-for-line
+    // port of nil_statement_dates() in scripts/agent_email_format.py (tests/nil-statement-pages.test.js runs both on the
+    // same comments): only a comment that BEGINS with the door's stamp and exact sentence counts, a withdrawal takes the
+    // date back out, and the newest of the two wins. Returns a Set of 'YYYY-MM-DD'.
+    const NIL_STATEMENT_SENTENCE = "the letting agent's statement shows no payout for the rent due that day";
+    const NIL_WITHDRAWN_SENTENCE = 'the nil statement recorded for that rent is withdrawn';
+    function nilStatementDates(comments) {
+        const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stamp = '^\\d{2} [A-Z][a-z]{2} \\d{4} \\d{2}:\\d{2}: ';
+        const made = new RegExp(stamp + 'NIL STATEMENT (\\d{4}-\\d{2}-\\d{2}): ' + esc(NIL_STATEMENT_SENTENCE));
+        const taken = new RegExp(stamp + 'NIL STATEMENT WITHDRAWN (\\d{4}-\\d{2}-\\d{2}): ' + esc(NIL_WITHDRAWN_SENTENCE));
+        const events = [];
+        for (const c of comments || []) {
+            const text = String((c && c.text) || '');
+            const m = made.exec(text), t = taken.exec(text);
+            if (m || t) events.push({ at: String((c && c.createdTime) || ''), made: !!m, day: (m || t)[1] });
+        }
+        // Python sorts the (createdTime, made, day) tuples: same order here, False before True on a tie.
+        events.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : (a.made - b.made) || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)));
+        const out = new Set();
+        for (const e of events) {
+            const d = new Date(e.day + 'T00:00:00');
+            if (isNaN(d.getTime()) || rsLocalIso(d) !== e.day) continue;   // strptime refuses a day the month lacks
+            if (e.made) out.add(e.day); else out.delete(e.day);
+        }
+        return out;
+    }
+
+    // The nil months of one tenancy, or null when none is known. Only agent-managed tenancies carry them. A tenancy
+    // whose comments could not be read is in window.nilStatementsUnchecked and is counted exactly as before.
+    function rsNilDates(tenancy, tenantType) {
+        if (tenantType !== 'Agent-Managed') return null;
+        const map = (typeof window !== 'undefined') ? window.nilStatementsByTenancy : null;
+        const set = map && typeof map.get === 'function' ? map.get(tenancy.id) : null;
+        return set && set.size ? set : null;
+    }
+
+    // Read the comments of every live agent-managed tenancy, once per page load (in memory only, so a withdrawal is
+    // followed on the next load). A failed read, or no token, puts the tenancy in nilStatementsUnchecked: it is never
+    // read as "no nil statement". Resolves true the first time it finishes, so callers re-render once.
+    let _nilLoad = null;
+    function loadNilStatements() {
+        if (_nilLoad) return _nilLoad.then(() => false);
+        if (typeof allTenancies === 'undefined' || !allTenancies.length) return Promise.resolve(false);
+        const lookup = buildTenantLookup();
+        const live = allTenancies.filter(t => isTenantStatusActive(t) && getTenantTypeForTenancy(t, lookup) === 'Agent-Managed');
+        const byTenancy = new Map(), unchecked = new Set();
+        const readOne = async (t) => {
+            if (!PAT) { unchecked.add(t.id); return; }
+            const all = [];
+            let offset = null;
+            do {
+                let url = `https://api.airtable.com/v0/${BASE_ID}/${TABLES.tenancies}/${t.id}/comments`;
+                if (offset) url += '?offset=' + encodeURIComponent(offset);
+                const resp = await limitedApiFetch(() => fetch(url, { headers: { 'Authorization': 'Bearer ' + PAT } }));
+                if (!resp.ok) throw new Error('comments read refused, status ' + resp.status);
+                const data = await resp.json();
+                if (!data || !Array.isArray(data.comments)) throw new Error('comments reply had no comments list');
+                all.push(...data.comments);
+                offset = data.offset || null;
+            } while (offset);
+            const dates = nilStatementDates(all);
+            if (dates.size) byTenancy.set(t.id, dates);
+        };
+        _nilLoad = Promise.all(live.map(t => readOne(t).catch(e => {
+            unchecked.add(t.id);
+            console.warn('Nil statements NOT CHECKED for tenancy', t.id, e && e.message);
+        }))).then(() => {
+            window.nilStatementsByTenancy = byTenancy;
+            window.nilStatementsUnchecked = unchecked;
+            window.nilStatementsCheckedCount = live.length;
+        });
+        return _nilLoad.then(() => true);
+    }
+
+    // One line, never silent, when any letting-agent tenancy's nil statements could not be read.
+    function nilStatementsNotCheckedHtml() {
+        const u = (typeof window !== 'undefined') ? window.nilStatementsUnchecked : null;
+        if (!u || !u.size) return '';
+        return `<div class="od-text-muted-sm" style="padding:6px 10px;margin:6px 0;border:1px solid var(--warning);border-radius:var(--radius-md);background:var(--warning-bg);color:var(--warning)">Nil statements NOT CHECKED for ${u.size} letting-agent ${u.size === 1 ? 'tenancy' : 'tenancies'} (comments could not be read).</div>`;
+    }
+
+    // The nil months inside the days the statement charges rent for, each credited at the daily rate for its rent
+    // period (the due date to the day before the next due date, clipped to effectiveStart .. today-1), counted in
+    // calendar days. A nil month inside a set-off window is already credited there and is skipped.
+    function rsNilCredits(tenancy, tenantType, effectiveStart, today, dailyRent, win) {
+        const nil = rsNilDates(tenancy, tenantType);
+        if (!nil) return [];
+        const dueDay = getNumVal(tenancy, F.tenDueDay, 1);
+        const dueIn = (y, m) => new Date(y, m, Math.min(dueDay, new Date(y, m + 1, 0).getDate()));
+        const first = rsDayNo(effectiveStart), last = rsDayNo(today) - 1;
+        const out = [];
+        for (const day of [...nil].sort()) {
+            const due = new Date(day + 'T00:00:00');
+            if (isNaN(due.getTime())) continue;
+            if (win && win.from && due >= win.from && due <= win.until) continue;
+            const next = dueIn(due.getFullYear(), due.getMonth() + 1);
+            const a = Math.max(rsDayNo(due), first), b = Math.min(rsDayNo(next) - 1, last);
+            const days = b - a + 1;
+            if (days <= 0) continue;
+            out.push({ due, days, amount: dailyRent * days });
+        }
+        return out;
+    }
+
+    // ══════════════════════════════════════════
     // RENT STATEMENT CALCULATION
     // ══════════════════════════════════════════
 
@@ -235,6 +344,10 @@
             }
         }
 
+        // A letting agent's nil statement month is not owed (Kevin, 19 Nov 2026): credited like the set-off, no money moved.
+        const nilCredits = (typeof rsNilCredits === 'function') ? rsNilCredits(tenancy, tenantType, effectiveStart, today, dailyRent, win) : [];
+        for (const c of nilCredits) totalRentPaid += c.amount;
+
         const balance = totalRentOwed - totalRentPaid;
         const daysInArrears = Math.round(balance / dailyRent);
         const s8Ready = daysInArrears >= S8_THRESHOLD_DAYS;
@@ -251,6 +364,7 @@
             totalRentPaid,
             payments,
             setOff,
+            nilCredits,
             balance,
             daysInArrears,
             s8Ready,
@@ -332,7 +446,10 @@
         // reconciled payment is dated on/after (due − EARLY_PAY_DAYS), i.e. it
         // covers this cycle or a later one. Using the latest payment is equivalent
         // to "any payment in the window" because a newer payment only strengthens it.
+        // A due date the letting agent's statement shows as nil is covered, as a payment would cover it.
+        const nilDates = (typeof rsNilDates === 'function') ? rsNilDates(tenancy, tenantType) : null;
         const paidForCycle = (due) => {
+            if (nilDates && nilDates.has(rsLocalIso(due))) return true;
             if (!latestPaid) return false;
             const windowStart = new Date(due);
             windowStart.setDate(windowStart.getDate() - EARLY_PAY_DAYS);
@@ -1165,6 +1282,7 @@
                         <div>Total rent owed:</div><div style="font-weight:600">${fmtMoney(s.totalRentOwed)}</div>
                         <div>Total rent paid:</div><div style="font-weight:600">${fmtMoney(s.totalRentPaid)}</div>
                         ${s.setOff ? `<div>of which by set-off:</div><div>${fmtMoney(s.setOff.amount)} <span style="color:var(--text-muted);font-size:11px">(${fmtDate(s.setOff.from)} to ${fmtDate(s.setOff.until < new Date() ? s.setOff.until : new Date())}, kept by the letting agent against our bill${s.setOff.paidInside > 0 ? `, less ${fmtMoney(s.setOff.paidInside)} rent paid in that time` : ''})</span></div>` : ''}
+                        ${(s.nilCredits || []).map(c => `<div>of which nil statement:</div><div>${fmtMoney(c.amount)} <span style="color:var(--text-muted);font-size:11px">${escHtml(`Letting agent's statement showed nil for the rent due ${fmtDate(c.due)}: not owed`)}</span></div>`).join('')}
                         <div>Balance:</div><div style="font-weight:700;color:${balanceColour}">${fmtMoney(s.balance)} <span style="font-weight:400;font-size:11px">(${balanceLabel})</span></div>
                         <div>Days in arrears:</div><div style="font-weight:700;color:${s.daysInArrears >= S8_THRESHOLD_DAYS ? 'var(--danger)' : s.daysInArrears > 0 ? 'var(--warning)' : 'var(--success)'}">${s.daysInArrears}</div>
                         <div>Section 8 ready:</div><div>${s.s8Ready ? '<strong style="color:var(--danger)">Yes</strong> (>= 62 days)' : 'No'}</div>
@@ -1279,6 +1397,7 @@
                     <h2 class="section-title" style="margin-bottom:0">Rent Statements</h2>
                     <span style="font-size:12px;color:var(--text-muted)">Daily balance from tenancy start. Rent owed = daily rate (monthly / 31) x days elapsed. Payments deducted from running total.</span>
                 </div>
+                ${typeof nilStatementsNotCheckedHtml === 'function' ? nilStatementsNotCheckedHtml() : ''}
                 ${kpiCardsHtml}
                 <div style="overflow-x:auto">
                     <!-- table-layout:fixed + explicit column widths keep the summary
@@ -1444,6 +1563,7 @@
         }
         payments.sort((a, b) => a.date - b.date);
         const fmtDateStr = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+        const fmtLedgerDay = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
         // Each due date built fresh from its year and month, a due day the month lacks falling on its last day, the
         // rule cfvSetOffCovers uses (item 3). setMonth(+1) on the 31st drifted: 31 Jan, then 3 Mar.
@@ -1485,10 +1605,19 @@
             setOffEvents = setOffEvents.filter(e => e.amount > 0);
         }
         totalPaid += setOffEvents.reduce((t, e) => t + e.amount, 0);
+        // A letting agent's nil statement month: the rent due that day is shown as not owed, as on screen.
+        const nilSet = (typeof rsNilDates === 'function') ? rsNilDates(tenancy, tenantType) : null;
+        const nilEvents = nilSet
+            ? rentDues.filter(r => nilSet.has(rsLocalIso(r.date)) && !(win && win.from && r.date >= win.from && r.date <= win.until))
+                .map(r => ({ type: 'payment', date: new Date(r.date), amount: r.amount,
+                    desc: `Letting agent's statement showed nil for the rent due ${fmtLedgerDay(r.date)}: not owed` }))
+            : [];
+        totalPaid += nilEvents.reduce((t, e) => t + e.amount, 0);
         const allEvents = [
             ...rentDues.map(r => ({ ...r, desc: `Monthly rent due` })),
             ...payments.map(p => ({ type: 'payment', date: p.date, amount: p.amount, desc: p.description || 'Payment received' })),
             ...setOffEvents,
+            ...nilEvents,
         ];
         allEvents.sort((a, b) => a.date - b.date || (a.type === 'rent' ? -1 : 1));
 
@@ -1669,3 +1798,6 @@
     window.explainCFV = explainCFV;
     window.txLinkedToTenancy = txLinkedToTenancy;
     window.computeRentStatement = computeRentStatement;
+    window.nilStatementDates = nilStatementDates;
+    window.loadNilStatements = loadNilStatements;
+    window.nilStatementsNotCheckedHtml = nilStatementsNotCheckedHtml;
