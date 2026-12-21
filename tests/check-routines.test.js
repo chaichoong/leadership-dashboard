@@ -419,7 +419,9 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
-  it('the SECOND build slot, 15:30, is sanctioned too (finding 20261208-phase-1-1624)', () => {
+  it('the 15:30 build slot is sanctioned too', () => {
+    // Finding 20261208-phase-1-1624. Title kept short on purpose: the second reviewer's answer was
+    // truncated inside the long version on 18 Dec 2026 and PR #1125 was closed on that, not on a verdict.
     // Kevin approved two slots a day on 4 Dec 2026 (throughput fix 3) and build-slot-afternoon went
     // live on 6 Dec. check-routines.py allowlisted only the morning one, so the guard shouted
     // ROUTINE STACKING at an approved routine every morning for eleven mornings running
