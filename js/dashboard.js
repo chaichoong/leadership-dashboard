@@ -2507,6 +2507,15 @@
     }
 
     function renderDashboard(accounts, costs, tenancies, transactions, rentalUnits, tenants) {
+        // A letting agent's nil statement month is not owed (approved build rec0UMFVeEMxOAcXx; review of PR #1136): the
+        // potential-CFV count below reads the nil months, which load from the tenancy comments. The first time that read
+        // finishes, the dashboard is drawn again with the newest data it was given, so the count agrees with the CFV tab.
+        window._dashLastRenderArgs = [accounts, costs, tenancies, transactions, rentalUnits, tenants];
+        if (typeof loadNilStatements === 'function') {
+            loadNilStatements().then(first => {
+                if (first && window._dashLastRenderArgs) renderDashboard(...window._dashLastRenderArgs);
+            });
+        }
         const now = new Date();
         const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 

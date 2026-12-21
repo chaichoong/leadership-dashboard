@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const AR = readFileSync(process.env.NIL_BACKTEST_AR || resolve(ROOT, 'js/arrears.js'), 'utf8');
+const DASH = readFileSync(process.env.NIL_BACKTEST_DASH || resolve(ROOT, 'js/dashboard.js'), 'utf8');
 const CFV = readFileSync(process.env.NIL_BACKTEST_CFV || resolve(ROOT, 'js/cfv.js'), 'utf8');
 
 function extract(src, name) {
@@ -176,5 +177,17 @@ describe('a nil month is never a payment: the CFV tab skips it before the auto-r
     expect(m.isCurrentlyInArrears(TEN, null, today, paidOct)).toBe(false);
     const w = load(map, () => 'Working');
     expect(w.isCurrentlyInArrears(TEN, null, today, paidOct)).toBe(true);
+  });
+});
+
+// Review of PR #1136, round 2: the Leadership Dashboard's potential-CFV count was drawn before anything started the
+// nil read and was never drawn again, so on a load with no cache it went on counting the nil month.
+describe('the Leadership Dashboard count waits for the nil months', () => {
+  it('renderDashboard starts the nil read and draws itself again when it first finishes', () => {
+    const body = extract(DASH, 'renderDashboard');
+    const loadAt = body.indexOf('loadNilStatements()');
+    expect(loadAt, 'renderDashboard never starts the nil read').toBeGreaterThan(-1);
+    expect(loadAt).toBeLessThan(body.indexOf('isCurrentlyInArrears('));
+    expect(body.slice(loadAt, loadAt + 300)).toMatch(/if \(first[^)]*\) renderDashboard\(/);
   });
 });
