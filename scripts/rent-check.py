@@ -1130,13 +1130,123 @@ def read_agent_late():
     return out
 
 
-def agent_late(res, tenancies, day, writes, on, tenants=()):
+NIL_CLOSED_LINE = ("Closed: the letting agent's statement showed no payout for the rent due {due}, so nothing is owed "
+                   "and there is nothing to phone about.")
+NIL_PART_MARK = "No payout due, do not chase: "      # the once-only line on a Roy task where only some units are nil
+CLOSE_PLAN_PREFIX = "close Roy's task "               # a dry run's planned close, told apart from a planned raise
+
+
+def _iso(d):
+    return d.isoformat() if isinstance(d, date) else str(d)[:10]
+
+
+def _due_words(owed):
+    days = sorted({parse_day(o) or str(o) for o in owed}, key=str)
+    return ", ".join(d.strftime("%-d %b %Y") if isinstance(d, date) else d for d in days)
+
+
+def roy_tasks_to_close(existing, nil, nil_unchecked, by_id):
+    """Which open Roy phone-chase tasks the letting agent's nil statements settle. Pure: reads nothing, writes nothing.
+    `existing` is read_agent_late()'s {key: {id, status, sent}}, keyed per unit key (`<tenancy>:<owed>[:2|:roy]`), so
+    it is grouped by task id first. Only `:roy` keys on a task that is not Completed or Cancelled count. A task closes
+    only when EVERY :roy key on it names a tenancy whose owed date is a nil statement date and no unit on it is in
+    `nil_unchecked`. Returns {"close": [...], "partial": [...], "unchecked": [...]}, each item {id, tenancies, owed,
+    units} (partial items also carry `nil`, the nil tenancies, and `nilUnits`). With `nil` empty nothing closes, so a
+    broken read of the nil statements can never close a task."""
+    nil = {k: {_iso(d) for d in (v or ())} for k, v in (nil or {}).items()}
+    unchecked = set(nil_unchecked or ())
+    by_id = by_id or {}
+    tasks = {}
+    for key, t in (existing or {}).items():
+        if not key.endswith(":roy") or t.get("status") in ("Completed", "Cancelled"):
+            continue
+        parts = key.split(":")
+        if len(parts) != 3:
+            continue
+        tasks.setdefault(t["id"], []).append((parts[0], parts[1]))
+
+    def unit(tid):
+        ref = ((by_id.get(tid) or {}).get("fields") or {}).get(TY["unitRef"])
+        ref = ref[0] if isinstance(ref, list) and ref else ref
+        return str(ref or tid)
+
+    out = {"close": [], "partial": [], "unchecked": []}
+    for task_id in sorted(tasks):
+        pairs = sorted(set(tasks[task_id]))
+        item = {"id": task_id, "tenancies": [p[0] for p in pairs], "owed": sorted({p[1] for p in pairs}),
+                "units": [unit(p[0]) for p in pairs]}
+        if any(p[0] in unchecked for p in pairs):
+            out["unchecked"].append(dict(item, notChecked=sorted({p[0] for p in pairs if p[0] in unchecked})))
+            continue
+        hit = [p for p in pairs if p[1] in nil.get(p[0], ())]
+        if hit and len(hit) == len(pairs):
+            out["close"].append(item)
+        elif hit:
+            out["partial"].append(dict(item, nil=[p[0] for p in hit], nilUnits=[unit(p[0]) for p in hit]))
+    return out
+
+
+def _read_task(task_id):
+    """{status, notes} of one task, by id through the table list. Notes on a Roy task always hold its key lines, so a
+    blank read is a broken read: raised, and nothing is written over it."""
+    recs = api("GET", T_TASKS, params={"filterByFormula": f"RECORD_ID()='{task_id}'", "pageSize": 1,
+                                       "returnFieldsByFieldId": "true",
+                                       "fields[]": [TK["status"], TK["notes"]]}).get("records")
+    if not isinstance(recs, list) or len(recs) != 1:
+        raise RuntimeError(f"task {task_id} could not be read back")
+    f = recs[0].get("fields") or {}
+    notes = str(f.get(TK["notes"]) or "")
+    if AGENT_LATE_MARK not in notes:
+        raise RuntimeError(f"task {task_id} read back with blank Notes or no key line; nothing written")
+    return {"status": sel(f.get(TK["status"])), "notes": notes}
+
+
+def close_nil_roy_task(item):
+    """Cancel one Roy task the nil statements settle and append the Closed line. Cancelled, not Completed: no phoning
+    was done, so it must not count as Roy's work. Read back before it counts (a 200 is not a write). True when
+    closed now, False when it was already closed by the time it was read."""
+    live = _read_task(item["id"])
+    if live["status"] in ("Completed", "Cancelled"):
+        return False
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    line = f"[{stamp} — rent-check] " + NIL_CLOSED_LINE.format(due=_due_words(item["owed"]))
+    api("PATCH", T_TASKS, {"records": [{"id": item["id"], "fields": {
+        TK["status"]: "Cancelled", TK["notes"]: (live["notes"].rstrip() + "\n\n" + line)[-90000:]}}]})
+    back = _read_task(item["id"])
+    if back["status"] != "Cancelled" or line not in back["notes"]:
+        raise RuntimeError(f"task {item['id']} read back as {back['status'] or 'blank'} after the close"
+                           + ("" if line in back["notes"] else ", without the Closed line"))
+    return True
+
+
+def note_nil_units(item):
+    """Put ONE stamped line on a Roy task where only some units had a nil statement, naming those units so Roy does
+    not chase them. Found by its text, so a re-run adds nothing. True when written now."""
+    text = NIL_PART_MARK + "; ".join(item["nilUnits"]) + (
+        f". The letting agent's statement showed no payout for these units for the rent due {_due_words(item['owed'])}. "
+        "Phone about the other units only.")
+    live = _read_task(item["id"])
+    if live["status"] in ("Completed", "Cancelled") or text in live["notes"]:
+        return False
+    stamp = datetime.now(LONDON).strftime("%d %b %Y %H:%M")
+    api("PATCH", T_TASKS, {"records": [{"id": item["id"], "fields": {
+        TK["notes"]: (live["notes"].rstrip() + "\n\n" + f"[{stamp} — rent-check] " + text)[-90000:]}}]})
+    if text not in _read_task(item["id"])["notes"]:
+        raise RuntimeError(f"task {item['id']} read back without its no-payout line")
+    return True
+
+
+def agent_late(res, tenancies, day, writes, on, tenants=(), nil=None, nil_unchecked=None):
     """Plan and (on a real run) raise the AGENT RENT LATE steps: the agent's emails to the letting agent, and Roy's
     task at the last step, emailed to him; offer any still-open Roy task to notify again (its ledger never sends a
     second copy). One task per letting agent per due date per step (agent_late_plan): it links every tenancy it covers
     and carries every unit's key line in Notes. Gated on the same agent switch as lanes A and B. Never stops the rent
-    check: a failure is said on the row and in the exit code."""
-    out = {"on": on, "raised": [], "planned": [], "problems": [], "failed": ""}
+    check: a failure is said on the row and in the exit code.
+    First, a Roy task every unit of which the letting agent's statement showed as a nil month (`nil`, the rent check's
+    nilDues) is cancelled with a Closed line, and never offered to Roy again; no email goes to Roy about it. A unit
+    whose statements could not be read (`nil_unchecked`) keeps its task open and is said as NOT CHECKED."""
+    out = {"on": on, "raised": [], "planned": [], "problems": [], "failed": "", "closed": [], "noted": [],
+           "notChecked": []}
     if not on:
         return out
     fails = []
@@ -1144,10 +1254,29 @@ def agent_late(res, tenancies, day, writes, on, tenants=()):
         existing = read_agent_late()
         plan = agent_late_plan(res, tenancies, existing, day, tenants)
         out["planned"] = [p["name"] for p in plan]
+        settle = roy_tasks_to_close(existing, nil, nil_unchecked, {r["id"]: r for r in tenancies or ()})
+        out["notChecked"] = [f"Roy's task {u['id']} ({', '.join(u['units'])}): the letting agent's statements for "
+                             f"{', '.join(u['notChecked'])} could not be read, so it stays open" for u in settle["unchecked"]]
+        out["planned"] += [f"{CLOSE_PLAN_PREFIX}{c['id']} ({', '.join(c['units'])}, rent due {_due_words(c['owed'])}): "
+                           "no payout on the letting agent's statement" for c in settle["close"]]
         if not writes:
             return out
+        # Closed before Roy's tasks are offered again, so Roy is never emailed about a task that is closing.
+        settled = {c["id"] for c in settle["close"]}
+        for c in settle["close"]:
+            try:
+                if close_nil_roy_task(c):
+                    out["closed"].append(f"{c['id']} ({', '.join(c['units'])}, rent due {_due_words(c['owed'])})")
+            except Exception as exc:                  # noqa: BLE001 — a close that did not land turns the run red
+                fails.append(f"Roy's task {c['id']} could not be closed: {str(exc)[:160]}")
+        for p in settle["partial"]:
+            try:
+                if note_nil_units(p):
+                    out["noted"].append(f"{p['id']} ({', '.join(p['nilUnits'])})")
+            except Exception as exc:                  # noqa: BLE001
+                fails.append(f"Roy's task {p['id']} could not be given its no-payout line: {str(exc)[:160]}")
         ad = lane_b_rules.module("ad")
-        offered = set()
+        offered = set(settled)
         for key, t in existing.items():
             # A batched Roy task carries a :roy key per unit: offered once, not once per unit.
             if key.endswith(":roy") and t["status"] not in ("Completed", "Cancelled") and t["id"] not in offered:
@@ -1193,14 +1322,25 @@ def agent_late(res, tenancies, day, writes, on, tenants=()):
 
 def agent_late_line(late):
     check = (" Check: " + "; ".join(late["problems"]) + ".") if late.get("problems") else ""
+    if late.get("closed"):
+        check += (" Roy's phone-chase task closed (Cancelled), no payout on the letting agent's statement: "
+                  + "; ".join(late["closed"]) + ". No email goes to Roy about the closure: the task leaves his list.")
+    if late.get("noted"):
+        check += " Roy's task told which units had no payout due: " + "; ".join(late["noted"]) + "."
+    if late.get("notChecked"):
+        check += " NOT CHECKED: " + "; ".join(late["notChecked"]) + "."
+    planned = [p for p in late.get("planned") or () if not str(p).startswith(CLOSE_PLAN_PREFIX)]
+    closing = [p for p in late.get("planned") or () if str(p).startswith(CLOSE_PLAN_PREFIX)]
+    if closing and not late.get("closed") and not late["failed"]:
+        check += " A real run would " + "; ".join(closing) + "."
     if late["failed"]:
         return f"Agent-managed late rent FAILED: {late['failed']}{check}"
     if not late["on"]:
         return f"Agent-managed late rent: none raised, the Accounts Receivable agent is switched off or unread.{check}"
     if late["raised"]:
         return "Agent-managed late rent raised: " + "; ".join(late["raised"]) + "." + check
-    if late["planned"]:
-        return "Agent-managed late rent a real run would raise: " + "; ".join(late["planned"]) + "." + check
+    if planned and not late.get("closed"):
+        return "Agent-managed late rent a real run would raise: " + "; ".join(planned) + "." + check
     return "Agent-managed late rent: none needed today." + check
 
 
@@ -1279,7 +1419,8 @@ def main(argv=None):
     # Roy's emailed answers to a housing costs check go on his task first, so lane B reads them this run.
     res["royEmail"] = rent_roy_email.run(_Here(), data, now, writes, switch)
     res["setup"] = lane_b_rules.lane_b(_Here(), res, data, day, writes, switch, now)
-    res["agentLate"] = agent_late(res, data["tenancies"], day, writes, switch, data["tenants"])
+    res["agentLate"] = agent_late(res, data["tenancies"], day, writes, switch, data["tenants"],
+                                  nil=data.get("nilDues"), nil_unchecked=data.get("nilUnchecked"))
     res["plans"] = rent_plans.act(_Here(), plans, data, day, writes, switch, res)
     res["cap"] = rent_cap.run(_Here(), data, day, res, writes, switch, plans["onTrack"])
     res["forms"] = rent_form_chase.run(_Here(), data, day, res, writes, switch)

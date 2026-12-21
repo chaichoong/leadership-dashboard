@@ -296,3 +296,162 @@ print(json.dumps({"second": [[p["step"], p["name"], tcys(p), keys(p)] for p in s
     expect(r.failed).toBe('');
   });
 });
+
+// Roy's phone-chase task closes itself when the letting agent's statement showed no payout for that month (approved
+// build rec0UMFVeEMxOAcXx, PR 2). A fake Tasks table answers the GET-by-id and the PATCH; the plan finds nothing new to
+// raise because every unit already holds its :roy key. Back-test: against origin/main's rent-check.py (which takes no
+// `nil`) every case below fails on behaviour: nothing closes, nothing is noted, nothing is NOT CHECKED.
+const NIL = `
+mailed, patches = [], []
+rc.lane_b_rules.notify_roy = lambda tid, to: mailed.append(tid) or {"notified": tid}
+TASKS = {}
+def roy_task(tid, units, status="Today", owed="2026-11-10"):
+    TASKS[tid] = {"status": status, "notes": "\\n".join(rc.AGENT_LATE_MARK + u + ":" + owed + ":roy" for u in units)}
+    # Both emails to the letting agent went, so the plan has nothing new to raise for these units.
+    ex = {}
+    for u in units:
+        ex[u + ":" + owed] = {"id": "recFIRSTEMAIL001", "status": "Completed", "sent": DAY - timedelta(days=8)}
+        ex[u + ":" + owed + ":2"] = {"id": "recSECONDEMAIL01", "status": "Completed", "sent": DAY - timedelta(days=4)}
+        ex[u + ":" + owed + ":roy"] = {"id": tid, "status": status, "sent": None}
+    return ex
+STICK = {"status": True}          # False: the PATCH "lands" but the status never changes (a 200 that is not a write)
+def nil_api(method, path, payload=None, params=None):
+    if method == "GET" and path == rc.T_TASKS:
+        rid = params["filterByFormula"].split("'")[1]
+        t = TASKS.get(rid)
+        return {"records": [{"id": rid, "fields": {TK["status"]: t["status"], TK["notes"]: t["notes"]}}] if t else []}
+    if method == "PATCH" and path == rc.T_TASKS:
+        r = payload["records"][0]
+        patches.append(r)
+        if TK["notes"] in r["fields"]:
+            TASKS[r["id"]]["notes"] = r["fields"][TK["notes"]]
+        if TK["status"] in r["fields"] and STICK["status"]:
+            TASKS[r["id"]]["status"] = r["fields"][TK["status"]]
+        return {"records": [{"id": r["id"]}]}
+    raise AssertionError("unexpected Airtable call: %s %s" % (method, path))
+rc.api = nil_api
+def NLATE(existing, nil, unchecked=(), writes=True):
+    rc.read_agent_late = lambda: dict(existing)
+    ts = [t for t in BAY if any(k.startswith(t["id"] + ":") for k in existing)]
+    args = [run(ts, TX10), ts, DAY, writes, True]
+    params = inspect.signature(rc.agent_late).parameters
+    if "tenants" in params:
+        args.append(TENANTS)
+    kw = {"nil": nil, "nil_unchecked": set(unchecked)} if "nil" in params else {}
+    out = rc.agent_late(*args, **kw)
+    return {"closed": out.get("closed", []), "noted": out.get("noted", []), "notChecked": out.get("notChecked", []),
+            "planned": out["planned"], "failed": out["failed"], "line": rc.agent_late_line(out)}
+N10 = date(2026, 11, 10)
+`;
+
+describe("rent-check: Roy's phone-chase task closes itself on a nil statement (21 Dec 2026)", () => {
+  it('a one-unit Roy task whose owed month was a nil statement is Cancelled with the Closed line, and Roy gets no email', () => {
+    const r = py(NIL + `
+ex = roy_task("recROYONE0000001", ["recBay1"])
+out = NLATE(ex, {"recBay1": {N10}})
+print(json.dumps(dict(out, task=TASKS["recROYONE0000001"], mailed=mailed, patches=len(patches))))`);
+    expect(r.failed).toBe('');
+    expect(r.task.status).toBe('Cancelled');
+    expect(r.task.notes).toMatch(/\[\d{2} \w{3} \d{4} \d{2}:\d{2} — rent-check\] Closed: the letting agent's statement showed no payout for the rent due 10 Nov 2026, so nothing is owed and there is nothing to phone about\.$/);
+    expect(r.task.notes).toContain('RENT AGENT KEY: recBay1:2026-11-10:roy');
+    expect(r.closed).toEqual(['recROYONE0000001 (Flat 1 – 4 Sample Lane, rent due 10 Nov 2026)']);
+    expect(r.mailed).toEqual([]);
+    expect(r.patches).toBe(1);
+    expect(r.line).toContain('No email goes to Roy about the closure');
+  });
+
+  it('a batched Roy task closes when all three units were nil; with one unit not nil it stays open with ONE note line, never two', () => {
+    const r = py(NIL + `
+ex = roy_task("recROYALL0000001", ["recBay1", "recBay2", "recBay3"])
+allnil = NLATE(ex, {"recBay1": {N10}, "recBay2": {N10}, "recBay3": {N10}})
+ex2 = roy_task("recROYPART000001", ["recBay1", "recBay2", "recBay3"])
+part = {"recBay1": {N10}, "recBay2": {"2026-11-10"}}
+one = NLATE(ex2, part)
+after_one = TASKS["recROYPART000001"]["notes"]
+two = NLATE(ex2, part)
+print(json.dumps({"all": allnil, "allTask": TASKS["recROYALL0000001"], "one": one, "two": two,
+                  "partTask": TASKS["recROYPART000001"], "afterOne": after_one, "mailed": mailed}))`);
+    expect(r.all.failed).toBe('');
+    expect(r.allTask.status).toBe('Cancelled');
+    expect(r.all.closed).toHaveLength(1);
+    expect(r.partTask.status).toBe('Today');
+    expect(r.one.closed).toEqual([]);
+    expect(r.one.noted).toEqual(['recROYPART000001 (Flat 1 – 4 Sample Lane, Flat 2 – 4 Sample Lane)']);
+    expect(r.afterOne.match(/No payout due, do not chase: /g)).toHaveLength(1);
+    expect(r.afterOne).toContain('Flat 1 – 4 Sample Lane; Flat 2 – 4 Sample Lane');
+    expect(r.afterOne).not.toContain('Unit 1 – 9 Model Street.');
+    expect(r.two.noted).toEqual([]);
+    expect(r.partTask.notes).toBe(r.afterOne);
+    // The open part-nil task is still Roy's to phone about, so it is offered; the closed one never is.
+    expect(r.mailed).toEqual(['recROYPART000001', 'recROYPART000001']);
+    expect(r.one.failed + r.two.failed).toBe('');
+  });
+
+  it('a unit whose statements could not be read keeps its task open and is said NOT CHECKED', () => {
+    const r = py(NIL + `
+ex = roy_task("recROYUNCHK00001", ["recBay1", "recBay2"])
+out = NLATE(ex, {"recBay1": {N10}, "recBay2": {N10}}, unchecked=["recBay2"])
+print(json.dumps(dict(out, task=TASKS["recROYUNCHK00001"], patches=len(patches))))`);
+    expect(r.task.status).toBe('Today');
+    expect(r.patches).toBe(0);
+    expect(r.closed).toEqual([]);
+    expect(r.notChecked).toHaveLength(1);
+    expect(r.line).toContain('NOT CHECKED: Roy\'s task recROYUNCHK00001');
+    expect(r.failed).toBe('');
+  });
+
+  it('a Completed or Cancelled Roy task is never touched, even with every unit nil', () => {
+    const r = py(NIL + `
+ex = dict(roy_task("recROYDONE000001", ["recBay1"], status="Completed"), **roy_task("recROYGONE000001", ["recBay2"], status="Cancelled"))
+before = json.dumps(TASKS, sort_keys=True)
+out = NLATE(ex, {"recBay1": {N10}, "recBay2": {N10}})
+print(json.dumps(dict(out, same=json.dumps(TASKS, sort_keys=True) == before, patches=len(patches),
+                      pure=rc.roy_tasks_to_close(ex, {"recBay1": {N10}, "recBay2": {N10}}, set(), {}) if hasattr(rc, "roy_tasks_to_close") else None)))`);
+    expect(r.same).toBe(true);
+    expect(r.patches).toBe(0);
+    expect(r.closed).toEqual([]);
+    expect(r.pure).toEqual({ close: [], partial: [], unchecked: [] });
+  });
+
+  it('--dry-run writes nothing and lists the close under planned', () => {
+    const r = py(NIL + `
+ex = roy_task("recROYDRY0000001", ["recBay1"])
+out = NLATE(ex, {"recBay1": {N10}}, writes=False)
+print(json.dumps(dict(out, task=TASKS["recROYDRY0000001"], patches=len(patches), mailed=mailed)))`);
+    expect(r.patches).toBe(0);
+    expect(r.mailed).toEqual([]);
+    expect(r.task.status).toBe('Today');
+    expect(r.planned).toEqual(["close Roy's task recROYDRY0000001 (Flat 1 – 4 Sample Lane, rent due 10 Nov 2026): no payout on the letting agent's statement"]);
+    expect(r.line).toContain("A real run would close Roy's task recROYDRY0000001");
+  });
+
+  it('a close whose read-back does not show Cancelled fails the run red, and the task is not offered to Roy', () => {
+    const r = py(NIL + `
+STICK["status"] = False
+ex = roy_task("recROYSTUCK00001", ["recBay1"])
+out = NLATE(ex, {"recBay1": {N10}})
+print(json.dumps(dict(out, mailed=mailed)))`);
+    expect(r.failed).toContain("Roy's task recROYSTUCK00001 could not be closed");
+    expect(r.failed).toContain('read back as Today');
+    expect(r.closed).toEqual([]);
+    expect(r.line).toMatch(/^Agent-managed late rent FAILED/);
+    expect(r.mailed).toEqual([]);
+  });
+
+  it('control: with no nil statements nothing closes, and the open Roy task is offered as before', () => {
+    const r = py(NIL + `
+ex = roy_task("recROYCTRL000001", ["recBay1", "recBay2", "recBay3"])
+empty, none = NLATE(ex, {}), NLATE(ex, None)
+wrong = NLATE(ex, {"recBay1": {date(2026, 10, 10)}, "recBay2": {date(2026, 10, 10)}, "recBay3": {date(2026, 10, 10)}})
+print(json.dumps({"closed": empty["closed"] + none["closed"] + wrong["closed"], "noted": wrong["noted"],
+                  "patches": len(patches), "status": TASKS["recROYCTRL000001"]["status"], "mailed": mailed,
+                  "hasFn": hasattr(rc, "roy_tasks_to_close")}))`);
+    // The control only means something where the feature exists.
+    expect(r.hasFn).toBe(true);
+    expect(r.closed).toEqual([]);
+    expect(r.noted).toEqual([]);
+    expect(r.patches).toBe(0);
+    expect(r.status).toBe('Today');
+    expect(r.mailed).toEqual(['recROYCTRL000001', 'recROYCTRL000001', 'recROYCTRL000001']);
+  });
+});
