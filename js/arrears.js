@@ -183,6 +183,15 @@
         return type === 'Agent-Managed' ? set : null;
     }
 
+    // The due date of month m of year y as the nil-statement tool stores it: a due day the month lacks moves to the
+    // month's last day (tenancy-record.py via rc.due_on), so due day 31 in November is 2026-11-30, never 1 December
+    // (review of PR #1136, round 3). m may run past either end of the year; the Date constructor rolls it.
+    function rsNilDueIso(y, m, dueDay) {
+        const first = new Date(y, m, 1);
+        const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+        return rsLocalIso(new Date(first.getFullYear(), first.getMonth(), Math.min(dueDay, last)));
+    }
+
     // Is the cycle isCurrentlyInArrears judges today a nil-statement month? The CFV tab skips such a tenancy before
     // its auto-return (review of PR #1136): a nil month is not a payment, so it must never write In Payment or a
     // "reconciled transaction detected" comment. The same due date isCurrentlyInArrears picks.
@@ -192,8 +201,8 @@
         const dueDay = getNumVal(tenancy, F.tenDueDay, 1);
         const dueThisMonth = new Date(today.getFullYear(), today.getMonth(), dueDay);
         const daysSinceDue = Math.floor((today - dueThisMonth) / 86400000);
-        const due = daysSinceDue >= 2 ? dueThisMonth : new Date(today.getFullYear(), today.getMonth() - 1, dueDay);
-        return nil.has(rsLocalIso(due));
+        const m = daysSinceDue >= 2 ? today.getMonth() : today.getMonth() - 1;
+        return nil.has(rsNilDueIso(today.getFullYear(), m, dueDay));
     }
 
     // Read the comments of every live agent-managed tenancy, once per page load (in memory only, so a withdrawal is
@@ -465,8 +474,10 @@
         // to "any payment in the window" because a newer payment only strengthens it.
         // A due date the letting agent's statement shows as nil is covered, as a payment would cover it.
         const nilDates = (typeof rsNilDates === 'function') ? rsNilDates(tenancy, tenantType) : null;
-        const paidForCycle = (due) => {
-            if (nilDates && nilDates.has(rsLocalIso(due))) return true;
+        // `cycleMonth` names the cycle's own month, so the nil date is matched as the tool stores it (rsNilDueIso),
+        // never through the unclamped `due`, which rolls due day 31 in November into 1 December.
+        const paidForCycle = (due, cycleMonth) => {
+            if (nilDates && nilDates.has(rsNilDueIso(today.getFullYear(), cycleMonth, dueDay))) return true;
             if (!latestPaid) return false;
             const windowStart = new Date(due);
             windowStart.setDate(windowStart.getDate() - EARLY_PAY_DAYS);
@@ -480,12 +491,12 @@
 
         if (daysSinceDue >= tolerance) {
             // This month's due date has passed beyond tolerance — require this cycle paid.
-            return !paidForCycle(dueThisMonth);
+            return !paidForCycle(dueThisMonth, today.getMonth());
         }
         // Before/at the due date (within tolerance) — require the PREVIOUS cycle paid.
         const prevDue = new Date(dueThisMonth);
         prevDue.setMonth(prevDue.getMonth() - 1);
-        return !paidForCycle(prevDue);
+        return !paidForCycle(prevDue, today.getMonth() - 1);
     }
 
     // ══════════════════════════════════════════

@@ -46,7 +46,7 @@ function load(win, tenantTypeOf = null) {
   const body = [
     constLine('NIL_STATEMENT_SENTENCE'), constLine('NIL_WITHDRAWN_SENTENCE'), constLine('DATA_START'),
     ...['rsDayNo', 'rsIsoDayNo', 'rsLocalIso', 'rsSetOffAfterPayments', 'getTenancyStartDate', 'nilStatementDates',
-      'rsNilDates', 'rsNilCredits', 'nilCoversCurrentCycle', 'isCurrentlyInArrears', 'computeRentStatement'].map((n) => extract(AR, n)),
+      'rsNilDates', 'rsNilDueIso', 'rsNilCredits', 'nilCoversCurrentCycle', 'isCurrentlyInArrears', 'computeRentStatement'].map((n) => extract(AR, n)),
     `return { nilStatementDates: typeof nilStatementDates === 'function' ? nilStatementDates : () => new Set(),
       nilCoversCurrentCycle: typeof nilCoversCurrentCycle === 'function' ? nilCoversCurrentCycle : () => false,
       isCurrentlyInArrears, computeRentStatement };`,
@@ -118,6 +118,30 @@ describe('isCurrentlyInArrears: a nil month is covered as a payment would cover 
   it('a tenancy that is not agent-managed ignores the map', () => {
     const m = load({ nilStatementsByTenancy: new Map([['recTenA', new Set(['2026-11-10'])]]) });
     expect(m.isCurrentlyInArrears(TEN, 'Working', today, paidOct)).toBe(true);
+  });
+});
+
+// Review of PR #1136, round 3: the nil-statement tool stores a due day the month lacks as the month's last day, so a
+// due-day-31 tenancy's November nil month is 2026-11-30. The page built its date unclamped (1 December) and never
+// matched it, so the tenancy stayed a CFV.
+describe('a due day the month lacks matches the nil date as the tool stores it', () => {
+  const TEN31 = { id: 'recTenA', fields: { rent: 620, start: '2026-01-31', due: '31' } };
+  const paidOct = new Map([['recTenA', [tx('2026-10-31', 620)]]]);
+  const nov30 = { nilStatementsByTenancy: new Map([['recTenA', new Set(['2026-11-30'])]]) };
+  it('isCurrentlyInArrears: flagged without the nil date (control), cleared by 2026-11-30', () => {
+    const today = day('2026-12-02');      // before December's due day: November's cycle is judged
+    expect(load({ nilStatementsByTenancy: new Map() }).isCurrentlyInArrears(TEN31, 'Agent-Managed', today, paidOct)).toBe(true);
+    expect(load(nov30).isCurrentlyInArrears(TEN31, 'Agent-Managed', today, paidOct)).toBe(false);
+  });
+  it('nilCoversCurrentCycle names 2026-11-30 for November, and February clamps to the 28th', () => {
+    expect(load(nov30).nilCoversCurrentCycle(TEN31, 'Agent-Managed', day('2026-12-02'))).toBe(true);
+    const feb = { nilStatementsByTenancy: new Map([['recTenA', new Set(['2027-02-28'])]]) };
+    expect(load(feb).nilCoversCurrentCycle(TEN31, 'Agent-Managed', day('2027-03-05'))).toBe(true);
+    expect(load(feb).nilCoversCurrentCycle(TEN31, 'Agent-Managed', day('2027-04-05'))).toBe(false);
+  });
+  it('the cycle a January judgement looks back to is December of the year before', () => {
+    const dec = { nilStatementsByTenancy: new Map([['recTenA', new Set(['2026-12-31'])]]) };
+    expect(load(dec).nilCoversCurrentCycle(TEN31, 'Agent-Managed', day('2027-01-05'))).toBe(true);
   });
 });
 
