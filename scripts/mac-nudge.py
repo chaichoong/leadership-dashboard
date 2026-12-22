@@ -20,13 +20,14 @@ THE RULES
   reminder says to get that repaired first.
 
 Usage:
-  mac-nudge.py raise <memory|restart|claude-login> "what is wrong"
-  mac-nudge.py clear <memory|restart|claude-login>
-  mac-nudge.py again <memory|restart|claude-login>   # raise the last reason again, if one is on file
+  mac-nudge.py raise <memory|restart|claude-login|claude-login-down> "what is wrong"
+  mac-nudge.py clear <memory|restart|claude-login|claude-login-down>
+  mac-nudge.py again <memory|restart|claude-login|claude-login-down>   # raise the last reason again, if one is on file
 
-claude-login (22 Dec 2026) is raised by claude-login-watch.py, from mac-guard.sh:
-the Mac's own Claude sign-in, which every phone door runs on, is near or past its
-end date. It is not a restart problem, so the broken-launchd-file wording that
+claude-login and claude-login-down (22 Dec 2026) are raised by claude-login-watch.py,
+from mac-guard.sh: the Mac's own Claude sign-in, which every phone door runs on, is
+near its end date (claude-login) or gone (claude-login-down, a key of its own so the
+break pings even while the earlier reminder is still open). Neither is a restart problem, so the broken-launchd-file wording that
 turns a reminder into "repair, then restart" never applies to it.
 """
 import datetime as dt
@@ -48,6 +49,7 @@ TITLES = {
     "memory": "Restart the Mac mini today: memory is running out",
     "restart": "Restart the Mac mini: its weekly restart did not happen",
     "claude-login": "Renew the Mac mini's Claude sign-in: 1 minute at the Mac",
+    "claude-login-down": "Your phone's agent chats are down: renew the Mac mini's Claude sign-in",
 }
 # Problems whose fix is a restart. Only these get the "repair the launchd file
 # first" wording, because a restart is what would switch a broken job off.

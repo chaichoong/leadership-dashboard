@@ -43,12 +43,12 @@ const signedInUntil = (iso) => credential({
 const CLI_IN = '{"loggedIn": true, "authMethod": "claude.ai"}';
 const CLI_OUT = '{"loggedIn": false, "authMethod": "none"}';
 
-function run({ cred, cli = CLI_IN, args = [], now = NOW } = {}) {
+function run({ cred, cli = CLI_IN, args = [], now = NOW, state } = {}) {
   const env = {
     ...process.env,
     HOME: join(dir, 'home'),
     CLAUDE_LOGIN_WATCH_NOW: now,
-    CLAUDE_LOGIN_WATCH_STATE: join(dir, 'state.json'),
+    CLAUDE_LOGIN_WATCH_STATE: state || join(dir, 'state.json'),
     CLAUDE_LOGIN_WATCH_NUDGE: join(dir, 'stub.sh'),
     CLAUDE_LOGIN_WATCH_LAUNCHCTL: join(dir, 'stub.sh'),
     CLAUDE_LOGIN_WATCH_AUTH_STATUS: cli,
@@ -61,7 +61,9 @@ function run({ cred, cli = CLI_IN, args = [], now = NOW } = {}) {
   return { code: res.status, out: res.stdout + res.stderr, calls: made };
 }
 const restarts = (r) => r.calls.filter((c) => c.startsWith('kickstart'));
+// The stub answers 0 to launchctl print, so every test door reads as loaded.
 const nudges = (r) => r.calls.filter((c) => /^(raise|clear) claude-login/.test(c));
+const raised = (r) => r.calls.filter((c) => c.startsWith('raise '));
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'claude-login-'));
@@ -86,8 +88,8 @@ describe('claude-login-watch: the end date', () => {
     const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     expect(r.code).toBe(0);
     expect(r.out).toContain('claude-login: HEALTHY, signed in until Tue 30 Mar at 11:07');
-    expect(r.out).toMatch(/DOORS\s+3 read, 0 with a dead link/);
-    expect(nudges(r)).toEqual(['clear claude-login']);
+    expect(r.out).toMatch(/DOORS\s+3 read, 0 signed out since their last start, 0 dropped/);
+    expect(nudges(r)).toEqual(['clear claude-login', 'clear claude-login-down']);
     expect(restarts(r)).toEqual([]);
     expect(r.out).not.toContain('PLANTED');
   });
@@ -96,7 +98,8 @@ describe('claude-login-watch: the end date', () => {
     const r = run({ cred: signedInUntil('2027-03-15T10:07:00Z') });
     expect(r.code).toBe(0);
     expect(r.out).toContain('claude-login: DUE, renew before Mon 15 Mar at 10:07');
-    const [raise] = nudges(r);
+    expect(nudges(r)[0]).toBe('clear claude-login-down');
+    const [raise] = raised(r);
     expect(raise).toMatch(/^raise claude-login It runs out Mon 15 Mar at 10:07\. When it does, your phone's agent chats stop\./);
     expect(raise).toContain('click Authorize');
   });
@@ -108,9 +111,11 @@ describe('claude-login-watch: the end date', () => {
     const r = run({ cred, cli: CLI_OUT });
     expect(r.code).toBe(1);
     expect(r.out).toContain('LOGIN       no claude.ai sign-in is stored on this Mac');
-    expect(r.out).toMatch(/DOORS\s+3 read, 3 with a dead link/);
+    expect(r.out).toMatch(/DOORS\s+3 read, 1 signed out since their last start, 3 dropped/);
     expect(r.out).toContain('claude-login: BROKEN');
-    expect(nudges(r)[0]).toMatch(/^raise claude-login Your phone's agent chats are down: no claude.ai sign-in is stored/);
+    expect(nudges(r)[0]).toBe('clear claude-login');
+    // Its own key, so the break pings even while last week's "renew" reminder is still open.
+    expect(raised(r)).toEqual([expect.stringMatching(/^raise claude-login-down Your phone's agent chats are down: no claude.ai sign-in is stored/)]);
     expect(restarts(r)).toEqual([]);
   });
 
@@ -148,18 +153,27 @@ describe('claude-login-watch: a blind check is red, and never Kevin\'s job', () 
     expect(nudges(r)).toEqual([]);
   });
 
-  it('a door whose log cannot be read turns the run red', () => {
+  it('a door whose log cannot be read is UNKNOWN: red, and the reminder is not ticked off', () => {
     rmSync(log('b'));
     const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     expect(r.code).toBe(1);
     expect(r.out).toContain('agent-door-test-desk: log unreadable');
+    expect(r.out).toContain('claude-login: UNKNOWN, cannot tell, the check is blind: unreadable door logs: agent-door-test-desk');
+    expect(nudges(r)).toEqual([]);
+  });
+
+  it('an end date no clock can hold is UNKNOWN, not a crash', () => {
+    const r = run({ cred: credential({ accessToken: 'x', refreshToken: TOKEN, refreshTokenExpiresAt: 1e20 }) });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('claude-login: UNKNOWN');
+    expect(r.out).not.toContain('Traceback');
   });
 });
 
 describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring back', () => {
   it('a door dead since its last start is restarted once the sign-in is back; an older death is ignored', () => {
-    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + died);
-    writeFileSync(log('b'), started('2027-02-20 08:00:00', 'b') + died + started('2027-03-01 08:00:00', 'b'));
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut + died);
+    writeFileSync(log('b'), started('2027-02-20 08:00:00', 'b') + signedOut + started('2027-03-01 08:00:00', 'b'));
     const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     expect(r.code).toBe(0);
     expect(restarts(r)).toEqual([`kickstart -k gui/${process.getuid()}/${DOOR_A}`]);
@@ -167,12 +181,12 @@ describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring b
   });
 
   it('a door that dies again after its one restart is broken, not restarted for ever', () => {
-    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + died);
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut);
     run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     const again = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     expect(restarts(again)).toEqual([]);
     expect(again.code).toBe(1);
-    expect(nudges(again)[0]).toContain('these doors lost their link on a sign-in error: agent-door-test-room');
+    expect(raised(again)[0]).toContain('these doors are signed out: agent-door-test-room');
   });
 
   it('a new sign-in restarts every door once, so each carries it', () => {
@@ -183,6 +197,37 @@ describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring b
     expect(restarts(next)).toEqual([]);
   });
 
+  // Review, 22 Dec 2026: on 21 Nov two doors logged this 401 when one chat dropped after a
+  // 35-minute reconnect, with the sign-in valid, and went straight back to Ready. Acting on
+  // it would restart working doors, killing their other chats, then nag Kevin hourly.
+  it('a 401 on one chat of a working door is shown, never acted on', () => {
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a')
+      + '[1A\u001b[J[08:53:07] Reconnected after 35m 39s\n' + died + '·✔︎· Ready · test · HEAD\n');
+    run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
+    const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
+    expect(r.code).toBe(0);
+    expect(restarts(r)).toEqual([]);
+    expect(r.out).toMatch(/DOORS\s+3 read, 0 signed out since their last start, 1 dropped/);
+    expect(r.out).toContain('claude-login: HEALTHY');
+  });
+
+  it('a state file that cannot be written means no restart, so no hourly restart loop', () => {
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut);
+    writeFileSync(join(dir, 'blocker'), 'a file where a folder should be');
+    const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z'), state: join(dir, 'blocker', 'state.json') });
+    expect(restarts(r)).toEqual([]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('the state file cannot be written');
+  });
+
+  it('a refresh that nudges the end date is the same sign-in: no second restart', () => {
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut);
+    run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
+    const r = run({ cred: signedInUntil('2027-03-30T10:07:00.001Z') });
+    expect(restarts(r)).toEqual([]);
+    expect(r.out).toContain('claude-login: BROKEN');
+  });
+
   it('a small move in the end date is not a new sign-in', () => {
     run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
     const moved = run({ cred: signedInUntil('2027-03-31T10:07:00Z') });
@@ -190,7 +235,7 @@ describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring b
   });
 
   it('a dry run reports and changes nothing', () => {
-    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + died);
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut);
     const r = run({ cred: signedInUntil('2027-03-15T10:07:00Z'), args: ['--dry-run'] });
     expect(r.calls).toEqual([]);
     expect(existsSync(join(dir, 'state.json'))).toBe(false);

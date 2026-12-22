@@ -24,10 +24,11 @@ the date known and the break loud:
   DUE      the end date is within WARN_DAYS: one reminder on Kevin's phone
            (mac-nudge.py, key claude-login) to renew it at the Mac.
   BROKEN   the sign-in is gone or past its end date, the CLI says it is signed
-           out, or a door's link died again after this watch restarted it: the
-           same reminder, and the run exits 1.
-  UNKNOWN  the sign-in cannot be read, or carries no end date: exit 1 and no
-           reminder. The check is blind, which is a fault for the fixer, not a
+           out, or a door says "signed out" again after this watch restarted it:
+           a fresh reminder (key claude-login-down, so it pings even while the
+           DUE one is open), and the run exits 1.
+  UNKNOWN  the sign-in or a door log cannot be read, or the sign-in carries no
+           end date: exit 1 and no reminder. The check is blind, which is a fault for the fixer, not a
            step for Kevin.
   HEALTHY  the reminder is ticked off.
 
@@ -35,8 +36,9 @@ So that Kevin's one click is the whole fix, it restarts door jobs in exactly two
 cases, and nothing else ever:
   - a new sign-in (the end date moved on by more than RENEWED_MIN_DAYS): every
     door once, so each carries the new sign-in;
-  - a door whose link died on a sign-in error since it last started, once the
-    sign-in is valid again: that door, once per sign-in.
+  - a door that logged "signed out" since it last started, once the sign-in is
+    valid again: that door, once per sign-in. A bare 401 on one chat is not
+    "signed out" (see DROPPED). A door not loaded in launchd is left alone.
 
 It never prints a token, only whether one is present.
 
@@ -61,19 +63,24 @@ WARN_DAYS = 7
 # A refresh can rewrite the entry. Only a move this large is a new sign-in.
 RENEWED_MIN_DAYS = 2
 KEYCHAIN_SERVICE = "Claude Code-credentials"
-NUDGE_KEY = "claude-login"
+NUDGE_DUE = "claude-login"        # renew before the date
+NUDGE_DOWN = "claude-login-down"  # the doors are down now: a fresh ping, not the old reminder
 TAIL_BYTES = 2 * 1024 * 1024
 DOOR_LABEL = re.compile(r"^com\.kevinbrittain\.(agent-door-[a-z0-9-]+|remote-control-server)$")
 # Each door's wrapper echoes this before every start (make-door.py, the Mini HQ plist).
 START_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} starting ")
-# Every way a door has said "no sign-in" (the 18 Nov, 5 Dec and 20 Dec 2026 logs).
-SIGNIN_FAIL = re.compile(
-    r"transport closed permanently \(code 401\)"
-    r"|only available with claude\.ai subscriptions"
+# A door's own words for "no sign-in" (the 18 Nov, 5 Dec and 20 Dec 2026 logs).
+SIGNED_OUT = re.compile(
+    r"only available with claude\.ai subscriptions"
     r"|must be logged in"
     r"|requires a full-scope login",
     re.I,
 )
+# NOT a sign-out on its own: a working door logs this when one chat drops after a
+# long reconnect (21 Nov 2026, inbox-triage and property-room, sign-in valid, door
+# Ready again at once). It is counted and shown, never acted on. On 20 Dec it was
+# all most doors said, and the sign-in check itself caught that day.
+DROPPED = re.compile(r"transport closed permanently \(code 401\)", re.I)
 ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
 REMEDY = ("At the Mac mini, tell Claude: renew the Mac's Claude sign-in. "
           "Then click Authorize when the browser asks.")
@@ -164,7 +171,10 @@ def judge_login(oauth, now, cli):
     end_ms = oauth.get("refreshTokenExpiresAt")
     end = None
     if isinstance(end_ms, (int, float)) and not isinstance(end_ms, bool) and end_ms > 0:
-        end = dt.datetime.fromtimestamp(end_ms / 1000, dt.timezone.utc)
+        try:
+            end = dt.datetime.fromtimestamp(end_ms / 1000, dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            end = None  # a date no clock can hold is no date: UNKNOWN below
     if not oauth.get("refreshToken"):
         return "gone", end, "no claude.ai sign-in is stored on this Mac"
     if end is not None and end <= now:
@@ -195,7 +205,7 @@ def doors():
 
 
 def failure_since_start(log):
-    """The last sign-in failure after the door's last start: the line, '' for none, None if unreadable."""
+    """Since the door's last start: (last sign-out line or '', dropped-chat count); None if unreadable."""
     if not log:
         return None
     try:
@@ -208,8 +218,8 @@ def failure_since_start(log):
     lines = [ANSI.sub("", l).strip() for l in raw.decode("utf-8", "replace").replace("\r", "\n").split("\n")]
     starts = [i for i, l in enumerate(lines) if START_LINE.match(l)]
     after = lines[starts[-1] + 1:] if starts else lines
-    hits = [l for l in after if SIGNIN_FAIL.search(l)]
-    return hits[-1][:160] if hits else ""
+    hits = [l for l in after if SIGNED_OUT.search(l)]
+    return (hits[-1][:160] if hits else ""), sum(1 for l in after if DROPPED.search(l))
 
 
 def load_state():
@@ -241,6 +251,13 @@ def run_tool(env_name, default_cmd, args):
     return res.returncode == 0, (res.stdout + res.stderr).strip()
 
 
+def loaded(label):
+    """A door file left in LaunchAgents but not loaded is not ours to start."""
+    ok, _ = run_tool("CLAUDE_LOGIN_WATCH_LAUNCHCTL", ["/bin/launchctl"],
+                     ["print", "gui/%d/%s" % (os.getuid(), label)])
+    return ok
+
+
 def restart(label):
     return run_tool("CLAUDE_LOGIN_WATCH_LAUNCHCTL", ["/bin/launchctl"],
                     ["kickstart", "-k", "gui/%d/%s" % (os.getuid(), label)])
@@ -250,12 +267,22 @@ def nudge(*args):
     return run_tool("CLAUDE_LOGIN_WATCH_NUDGE", [sys.executable, os.path.join(HERE, "mac-nudge.py")], list(args))
 
 
-def renewed(old_iso, end):
+def parse(iso):
     try:
-        old = dt.datetime.fromisoformat(old_iso)
+        return dt.datetime.fromisoformat(iso)
     except (TypeError, ValueError):
-        return False
-    return (end - old) > dt.timedelta(days=RENEWED_MIN_DAYS)
+        return None
+
+
+def renewed(old_iso, end):
+    old = parse(old_iso)
+    return old is not None and (end - old) > dt.timedelta(days=RENEWED_MIN_DAYS)
+
+
+def same_signin(iso, end):
+    """A refresh may nudge the stored date; only a move past RENEWED_MIN_DAYS is a new sign-in."""
+    old = parse(iso)
+    return old is not None and abs(end - old) <= dt.timedelta(days=RENEWED_MIN_DAYS)
 
 
 def main(argv):
@@ -273,87 +300,103 @@ def main(argv):
     restarted = state.get("restarted") if isinstance(state.get("restarted"), dict) else {}
     end_key = end.isoformat() if end else ""
     red = False
-    still_down = []
+    still_down, unreadable, plan, failed = [], [], [], []
+    signed_out = dropped = 0
     door_list = doors()
     if not door_list:
         say("  DOORS       none found in ~/Library/LaunchAgents")
 
-    dead = 0
     new_signin = login == "valid" and bool(state.get("end")) and renewed(state["end"], end)
     for door in door_list:
-        hit = failure_since_start(door["log"])
+        seen = failure_since_start(door["log"])
         name = door["label"].replace("com.kevinbrittain.", "")
-        if hit is None:
+        if seen is None:
             say("  DOOR        %s: log unreadable (%s)" % (name, door["log"] or "no log set"))
-            red = True
+            unreadable.append(name)
             continue
-        if hit:
-            dead += 1
-            say("  DOOR        %s: link died since its last start: %s" % (name, hit))
+        line, drops = seen
+        dropped += drops
+        if line:
+            signed_out += 1
+            say("  DOOR        %s: signed out since its last start: %s" % (name, line))
         if login != "valid":
-            if hit:
+            if line:
                 still_down.append(name)
             continue
-        why = ""
         if new_signin:
-            why = "new sign-in"
-        elif hit and restarted.get(door["label"]) != end_key:
-            why = "sign-in is back"
-        elif hit:
-            still_down.append(name)  # restarted once for this sign-in, and down again
-        if not why:
-            continue
+            plan.append((door, "new sign-in"))
+        elif line and not same_signin(restarted.get(door["label"]), end):
+            plan.append((door, "sign-in is back"))
+        elif line:
+            still_down.append(name)  # restarted once for this sign-in, and signed out again
+    if door_list:
+        say("  DOORS       %d read, %d signed out since their last start, %d dropped chat(s) (a 401 on one chat, not acted on)"
+            % (len(door_list), signed_out, dropped))
+
+    # Save first: a state file that cannot be written must never make every hour a "new sign-in".
+    if plan and not dry:
+        for door, _ in plan:
+            restarted[door["label"]] = end_key
+        try:
+            save_state({"end": end_key, "restarted": restarted, "checked": now.isoformat()})
+        except OSError as exc:
+            say("  RESTART     none: the state file cannot be written (%s)" % exc.strerror)
+            plan, red = [], True
+    for door, why in plan:
+        name = door["label"].replace("com.kevinbrittain.", "")
         if dry:
             say("  RESTART     %s (%s): dry run, not restarted" % (name, why))
             continue
+        if not loaded(door["label"]):
+            say("  RESTART     %s (%s): not loaded in launchd, left alone" % (name, why))
+            continue
         ok, out = restart(door["label"])
         say("  RESTART     %s (%s): %s" % (name, why, "done" if ok else "FAILED " + out))
-        if ok:
-            restarted[door["label"]] = end_key
-        else:
-            red = True
-
-    if door_list:
-        say("  DOORS       %d read, %d with a dead link since their last start" % (len(door_list), dead))
+        if not ok:
+            failed.append(name)
 
     if login == "gone" or still_down:
         verdict = "BROKEN"
-    elif login == "unknown":
+    elif login == "unknown" or unreadable:
         verdict = "UNKNOWN"
     elif end - now <= dt.timedelta(days=WARN_DAYS):
         verdict = "DUE"
     else:
         verdict = "HEALTHY"
 
+    steps = []
     if verdict == "BROKEN":
-        cause = words if login == "gone" else "these doors lost their link on a sign-in error: %s" % ", ".join(still_down)
-        text = "Your phone's agent chats are down: %s. %s" % (cause, REMEDY)
+        cause = words if login == "gone" else "these doors are signed out: %s" % ", ".join(still_down)
+        steps = [("clear", NUDGE_DUE), ("raise", NUDGE_DOWN, "Your phone's agent chats are down: %s. %s" % (cause, REMEDY))]
     elif verdict == "DUE":
-        text = "It runs out %s. When it does, your phone's agent chats stop. %s" % (shown(end), REMEDY)
-    else:
-        text = ""
-
-    if dry:
-        say("  NUDGE       dry run, no reminder %s" % ("raised" if text else "touched"))
-    elif text:
-        ok, out = nudge("raise", NUDGE_KEY, text)
-        say("  NUDGE       %s" % (out or "raised"))
-        red = red or not ok
+        steps = [("clear", NUDGE_DOWN), ("raise", NUDGE_DUE, "It runs out %s. When it does, your phone's agent chats stop. %s" % (shown(end), REMEDY))]
     elif verdict == "HEALTHY":
-        ok, out = nudge("clear", NUDGE_KEY)
-        if out:
-            say("  NUDGE       %s" % out)
-        red = red or not ok
+        steps = [("clear", NUDGE_DUE), ("clear", NUDGE_DOWN)]
+    if dry:
+        say("  NUDGE       dry run, no reminder raised or cleared")
+    else:
+        for step in steps:
+            ok, out = nudge(*step)
+            if out:
+                say("  NUDGE       %s: %s" % (step[1], out))
+            red = red or not ok
 
     if not dry and login == "valid":
-        save_state({"end": end_key, "restarted": restarted, "checked": now.isoformat()})
+        try:
+            save_state({"end": end_key, "restarted": restarted, "checked": now.isoformat()})
+        except OSError as exc:
+            say("  STATE       cannot be written (%s)" % exc.strerror)
+            red = True
 
     tail = {"HEALTHY": "signed in until %s" % (shown(end) if end else "?"),
             "DUE": "renew before %s" % (shown(end) if end else "?"),
             "BROKEN": "the phone doors are down until Kevin signs the Mac's Claude back in",
-            "UNKNOWN": "cannot tell, the check is blind: %s" % words}[verdict]
+            "UNKNOWN": "cannot tell, the check is blind: %s" % (
+                words if login == "unknown" else "unreadable door logs: " + ", ".join(unreadable))}[verdict]
+    if failed:
+        tail += "; restart FAILED for %s" % ", ".join(failed)
     say("claude-login: %s, %s" % (verdict, tail))
-    return 1 if red or verdict in ("BROKEN", "UNKNOWN") else 0
+    return 1 if red or failed or verdict in ("BROKEN", "UNKNOWN") else 0
 
 
 if __name__ == "__main__":
