@@ -352,7 +352,7 @@
   "maxLateMinutes": 120,
   "mode": "wrapped",
   "queued": false,
-  "note": "reaps preview servers and test browsers that outlived their session, and since 22 Nov 2026 turns red when memory runs low or one program passes 4 GB (fseventsd reached 14.4 GB and froze the Mac that morning). Must run even while a routine holds the queue, since a stuck routine is exactly when strays pile up"
+  "note": "reaps preview servers and test browsers that outlived their session, and since 22 Nov 2026 turns red when memory runs low or one program passes 4 GB (fseventsd reached 14.4 GB and froze the Mac that morning). Must run even while a routine holds the queue, since a stuck routine is exactly when strays pile up. Since 22 Dec 2026 it also runs claude-login-watch.py (step 6): the phone doors' Claude sign-in, red when it is gone or a door stays down, a reminder on Kevin's phone 7 days before its end date"
  },
  "monday-restart": {
   "cron": "25 7 * * 1",

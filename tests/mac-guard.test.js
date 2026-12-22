@@ -159,12 +159,19 @@ describe('mac-guard: dry run changes nothing', () => {
     const started = Date.now();
     const out = execFileSync('bash', [resolve(ROOT, GUARD), '--dry-run'], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home },
+      // The sign-in step must not read this Mac's keychain or run its CLI in a test (review,
+      // 22 Dec 2026): a missing file and an empty answer keep it offline and fast.
+      env: {
+        ...process.env, HOME: home,
+        CLAUDE_LOGIN_WATCH_CREDENTIAL: join(home, 'no-such-credential.json'),
+        CLAUDE_LOGIN_WATCH_AUTH_STATUS: '{}',
+      },
     });
     const elapsed = Date.now() - started;
     expect(out).toMatch(/mac-guard done: \d+ reaped/);
     expect(out).not.toMatch(/^\s+KILLED/m);
     expect(out).toMatch(/dry run/);
+    expect(out).toContain('claude-login: UNKNOWN');
     expect(out).toContain("COPY OF 'airtable_pat'");
     expect(out).toContain(leak);
     expect(out).not.toContain(token);

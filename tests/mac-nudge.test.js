@@ -105,6 +105,18 @@ describe('mac-nudge: one reminder per problem', () => {
     expect(create[2]).toMatch(/^Restarting now would switch that job off for good\./);
   });
 
+  // 22 Dec 2026: the sign-in reminder's fix is a click on Authorize, not a restart, so a
+  // broken launchd file must not turn it into "repair, then restart".
+  it('keeps the sign-in reminder as it is while a launchd file is broken', () => {
+    const agents = join(dir, 'Library', 'LaunchAgents');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'com.kevinbrittain.some-job.plist'), '["not","a","plist"]');
+    const calls = py(`(lambda f: (m.cmd_raise("claude-login", "It runs out Mon 15 Mar at 10:07.", f), f.calls))(Fake(""))`, { ...env(), HOME: dir }).result[1];
+    const create = calls.find((c) => c[0] === 'CREATE');
+    expect(create[1]).toBe("Renew the Mac mini's Claude sign-in: 1 minute at the Mac");
+    expect(create[2]).toBe('It runs out Mon 15 Mar at 10:07. [mac-nudge claude-login]');
+  });
+
   const breakFile = () => {
     const agents = join(dir, 'Library', 'LaunchAgents');
     mkdirSync(agents, { recursive: true });

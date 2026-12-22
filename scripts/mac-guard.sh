@@ -9,6 +9,10 @@
 #
 # SAFETY RULES, in order of importance. This script must never cost work:
 #   1. It NEVER touches a Claude Code session, a launchd job, or a GUI app.
+#      One exception, owned by claude-login-watch.py (step 6): a phone door job
+#      (agent-door-*, remote-control-server) is restarted after a new Claude
+#      sign-in, or once its link has died on a sign-in error and the sign-in is
+#      back. Its chats are already dead then. Nothing else is ever restarted.
 #   2. It NEVER kills a test browser while a test run exists.
 #   3. It NEVER kills a preview server that something is connected to.
 #   4. Anything younger than the grace period is left alone, always.
@@ -293,7 +297,31 @@ if [ "$DRY_RUN" -eq 0 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# 6. Claude sign-in for the phone doors (22 Dec 2026). Kevin's phone reaches his
+#    agent chats through launchd "doors" that run on the Mac's own Claude
+#    sign-in. It has a fixed end date. It ran out at 03:23 UTC on 20 Dec, every
+#    door's link died at 06:31, and the doors kept printing "Ready", so nothing
+#    went red. Kevin found out from his phone the next day (the 18 Nov lapse went
+#    two days unseen the same way). claude-login-watch.py reads the end date,
+#    puts a reminder on Kevin's phone 7 days ahead or the moment it breaks, and
+#    restarts the doors once he has signed back in. A dry run only reports.
+CLAUDE_LOGIN_RED=0
+LOGIN_VERDICT=""
+if [ -f "$HERE_DIR/claude-login-watch.py" ]; then
+  LOGIN_ARGS=()
+  [ "$DRY_RUN" -eq 1 ] && LOGIN_ARGS=(--dry-run)
+  LOGIN_OUT=$(python3 "$HERE_DIR/claude-login-watch.py" "${LOGIN_ARGS[@]+"${LOGIN_ARGS[@]}"}" 2>&1); LOGIN_RC=$?
+  while IFS= read -r line; do [ -n "$line" ] && say "  $line"; done <<< "$LOGIN_OUT"
+  LOGIN_VERDICT=$(printf '%s\n' "$LOGIN_OUT" | grep '^claude-login:' | tail -1)
+  [ "$LOGIN_RC" -ne 0 ] && [ "$DRY_RUN" -eq 0 ] && CLAUDE_LOGIN_RED=1
+else
+  say "  SKIP        claude-login-watch.py not in $HERE_DIR"
+fi
+
 say "mac-guard done: $KILLED reaped, $SKIPPED left alone"
+# The job log keeps the last 600 characters: a red sign-in line goes near the end.
+[ "$CLAUDE_LOGIN_RED" -eq 1 ] && [ -n "$LOGIN_VERDICT" ] && say "$LOGIN_VERDICT"
 # Last on purpose: the job log keeps only the final 600 characters of a run.
 [ -n "$MEM_ALARM_TEXT" ] && say "$MEM_ALARM_TEXT"
 
@@ -305,6 +333,8 @@ say "mac-guard done: $KILLED reaped, $SKIPPED left alone"
 [ "$SECRET_COPIES" -eq 1 ] && exit 1
 # A memory breach is the other: left alone it ends in a frozen Mac.
 [ -n "$MEM_ALARM_TEXT" ] && exit 1
+# The phone doors' Claude sign-in is gone, a door stays down, or the check is blind.
+[ "$CLAUDE_LOGIN_RED" -eq 1 ] && exit 1
 # An alarm that could not reach Kevin, or a reminder that could not be cleared.
 [ "$NUDGE_FAILED" -eq 1 ] && exit 1
 exit 0

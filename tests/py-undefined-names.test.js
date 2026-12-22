@@ -124,6 +124,8 @@ const ESTATE_SCRIPTS = [
   'scripts/host-move.py',
   'scripts/magic-battery.py',
   'scripts/mac-nudge.py',
+  // 22 Dec 2026: the phone doors' Claude sign-in, run hourly by mac-guard.sh
+  'scripts/claude-login-watch.py',
   'scripts/home-battery.py',
   'scripts/uk-gigs.py',
   'scripts/sport-calendar.py',
