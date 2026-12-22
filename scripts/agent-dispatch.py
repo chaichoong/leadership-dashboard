@@ -129,6 +129,8 @@ from agent_email_format import (  # noqa: E402
     PROPERTY_SENDER,
     TEXT_CARD_MARKS,
     RENT_ARREARS_STAGE,
+    RENT_REPLY_PREFIXES,
+    TASK_TENANCIES,
     RENT_KEY_RE,
     rent_chase_card,
     AGENT_RENT_LATE_PREFIX,
@@ -640,11 +642,11 @@ AUTO_ROUTES = (
 # goes, so "open only" missed the replies it was for. The formula is the superset (modified in the window); the
 # SENT stamp decides (rent_reply_senders).
 REPLY_WINDOW_DAYS = 14
-RENT_REPLY_PREFIXES = ("RENT LATE: ", "RENT PLAN: ", "RENT CAP: ", "RENT DETAILS: ", "AGENT RENT LATE: ")
 RENT_REPLY_FORMULA = ("AND(OR(" + ", ".join(f"LEFT({{Task Name}}, {len(p)})='{p}'" for p in RENT_REPLY_PREFIXES) + "), "
                       "OR(AND(NOT({Status}='Completed'), NOT({Status}='Cancelled')), "
                       f"IS_AFTER(LAST_MODIFIED_TIME(), DATEADD(TODAY(), -{REPLY_WINDOW_DAYS}, 'days'))))")
-REPLY_SENT_RE = re.compile(r"\[(\d{2} \w{3} \d{4}) \d{2}:\d{2} — send-email\] SENT:")
+# Either send door's stamp: a card that went as a text only is answered by its tenant too (build 1424).
+REPLY_SENT_RE = re.compile(r"\[(\d{2} \w{3} \d{4}) \d{2}:\d{2} — send-(?:email|text)\] SENT:")
 RUNNING_PLAN_FORMULA = ("AND(FIND('PLAN FOR: rec', {Agent Output}&''), LEN({Approval Outcome}&'')>0, "
                         "FIND('— send-email] SENT: email to', {Notes}&''), NOT(FIND('RENT PLAN MISSED: ', {Notes}&'')), "
                         "NOT(FIND('RENT PLAN KEPT: ', {Notes}&'')), NOT(FIND('RENT PLAN SUPERSEDED: ', {Notes}&'')))")
@@ -657,20 +659,22 @@ TENANT_EMAIL, TENANT_PHONE = "fldybEduFY3DWWTfT", "fldraHUkWfqo4olLF"
 def rent_reply_senders(today=None):
     """The emails and mobiles a reply to the rent lane could come from, as sender_key spells them: the tenants on an
     open rent card or one SENT in the last REPLY_WINDOW_DAYS, and, for a letting agent's card (AGENT RENT LATE), the
-    address it went to, never the tenant, who was not written to. Empty, reading nothing, while the Accounts Receivable
+    address it went to, never the tenant, who was not written to. A card with no Tenants link (a RENT ARREARS card is
+    made by hand) is read through its Tenancies link instead. Empty, reading nothing, while the Accounts Receivable
     agent is on trial or its trial has not ended."""
     if RENT_REC_ID in TRIAL_AGENTS or RENT_REC_ID not in TRIAL_ENDED:
         return set()
     today = today or datetime.now().date()
-    tenant_ids, keys = set(), set()
+    tenant_ids, tenancies, keys = set(), set(), set()
     for rec in query_records(TASKS, RENT_REPLY_FORMULA, [AF["name"], AF["status"], AF["notes"], AF["agentOutput"],
-                                                         TASK_TENANTS]):
+                                                         TASK_TENANTS, TASK_TENANCIES]):
         f = rec.get("fields") or {}
         status = f.get(AF["status"])
         status = status.get("name", "") if isinstance(status, dict) else (status or "")
         if status in ("Completed", "Cancelled"):
-            m = REPLY_SENT_RE.search(str(f.get(AF["notes"]) or ""))
-            sent = datetime.strptime(m.group(1), "%d %b %Y").date() if m else None
+            days = [datetime.strptime(d, "%d %b %Y").date()
+                    for d in REPLY_SENT_RE.findall(str(f.get(AF["notes"]) or ""))]
+            sent = max(days) if days else None        # the newest message is the one being answered
             if not sent or (today - sent).days > REPLY_WINDOW_DAYS:
                 continue                              # closed with nothing sent, or sent too long ago
         if str(f.get(AF["name"]) or "").startswith("AGENT RENT LATE: "):
@@ -686,9 +690,11 @@ def rent_reply_senders(today=None):
             own = {sender_key(a) for a in RULE_OWN_ADDRESSES}
             keys |= {k for k in (sender_key(x) for x in to if x) if k and k not in own}
             continue
-        tenant_ids |= set(links(f.get(TASK_TENANTS)))
+        named = set(links(f.get(TASK_TENANTS)))
+        tenant_ids |= named
+        if not named:
+            tenancies |= {t for t in links(f.get(TASK_TENANCIES)) if re.fullmatch(r"rec\w+", t)}
     # A running plan: its card names the tenancy, whose tenants are read from the tenancy itself.
-    tenancies = set()
     for rec in query_records(TASKS, RUNNING_PLAN_FORMULA, [AF["agentOutput"]]):
         try:
             plan = parse_plan((rec.get("fields") or {}).get(AF["agentOutput"]) or "")
@@ -696,8 +702,9 @@ def rent_reply_senders(today=None):
             plan = None
         if plan:
             tenancies.add(plan["tenancy"])
-    if tenancies:
-        formula = "OR(" + ",".join(f"RECORD_ID()='{t}'" for t in sorted(tenancies)) + ")"
+    held = sorted(tenancies)
+    for i in range(0, len(held), 50):
+        formula = "OR(" + ",".join(f"RECORD_ID()='{t}'" for t in held[i:i + 50]) + ")"
         for rec in query_records(TENANCIES_TABLE, formula, [TENANCY_TENANTS]):
             tenant_ids |= set(links((rec.get("fields") or {}).get(TENANCY_TENANTS)))
     if not tenant_ids:
@@ -6940,7 +6947,7 @@ def owed_cycle_lines(bank, tenancy, owed, due_day):
     return [b for b in bank if tenancy in b["tenancyIds"] and lo <= b["date"] < hi]
 
 
-def rent_landed_state(name, notes, description, records=None, made=None):
+def rent_landed_state(name, notes, description, records=None, made=None, linked=None):
     """Has the owed cycle's rent landed since the rent check raised this RENT LATE task? One reading for
     the card (rent_paid_problem, at submit) and for the send (send-email.py and send-text.py, at send
     time; Kevin, 16 Nov 2026), so the two can never disagree about what "landed" means. `records` is
@@ -6950,12 +6957,20 @@ def rent_landed_state(name, notes, description, records=None, made=None):
     {"state": "nokey"} | {"state": "notenancy", "tenancy"} | {"state": "norent", "tenancy"} | {"state": ""}
     when it is not a rent chase card (RENT_CHASE_PREFIXES: RENT LATE, and RENT ARREARS since finding 1355)
     or the rent has not landed. The card lets the three that could not be checked through with a NOT
-    CHECKED stamp (rent_paid_problem); the send refuses all three (review of PR 959: running is not working)."""
+    CHECKED stamp (rent_paid_problem); the send refuses all three (review of PR 959: running is not working).
+    `linked` is the card's own Tenancies link. A key is often typed by hand, so one naming a tenancy the card is not
+    linked to is {"state": "mismatch", "tenancy", "linked"} and no bank is read: it would be another house's (build
+    1424). With several key lines the first naming a linked tenancy counts, so a right key added under a wrong one
+    mends the card. With no link there is nothing to check against: the first key is read, as before."""
     if not rent_chase_card(name, notes, description):
         return {"state": ""}
-    key = RENT_KEY_RE.search(f"{notes or ''}\n{description or ''}")
-    if not key:
+    found = list(RENT_KEY_RE.finditer(f"{notes or ''}\n{description or ''}"))
+    if not found:
         return {"state": "nokey"}
+    own = links(linked)
+    key = next((k for k in found if k.group(1) in own), None) if own else found[0]
+    if not key:
+        return {"state": "mismatch", "tenancy": found[0].group(1), "linked": own}
     tenancy, owed = key.group(1), datetime.strptime(key.group(2), "%Y-%m-%d").date()
     arrears = int(key.group(3)) >= RENT_ARREARS_STAGE
     since = (owed - timedelta(days=EARLY_RENT_DAYS + 1)).isoformat()
@@ -7006,8 +7021,12 @@ def rent_landed_state(name, notes, description, records=None, made=None):
     return {"state": "landed", "shown": shown, "total": total, "rent": rent, "owed": owed, "detail": detail}
 
 
-def rent_paid_problem(name, notes, description):
-    landed = rent_landed_state(name, notes, description)
+def rent_paid_problem(name, notes, description, linked=None):
+    landed = rent_landed_state(name, notes, description, linked=linked)
+    if landed["state"] == "mismatch":
+        return (f"its RENT CHECK KEY names {landed['tenancy']} but the card is linked to {', '.join(landed['linked'])}: "
+                "NOT CHECKED. Fix the key (python3 scripts/agent-dispatch.py annotate <this task> --note \"RENT CHECK KEY: "
+                "<tenancy id>:<that rent's due date, YYYY-MM-DD>:<stage>\") or the Tenancies link, then submit again")
     if landed["state"] == "nokey" and str(name or "").startswith("RENT ARREARS: "):
         # Nobody's code raises a RENT ARREARS card, so its key is whoever made it's to write. Without one the send
         # refuses after Kevin approves, and his approval is wasted (review of finding 1355): say so at submit.
@@ -8405,7 +8424,8 @@ def cmd_submit(args):
     rules = (lambda: paid_check_problem(rec_early, own, args.type),
              lambda: renewal_problem(_name, own, plain_approve),
              lambda: tenant_notice_problem(_name, own, args.type, getattr(args, "tenant_notice", None)),
-             lambda: rent_paid_problem(_name, tf_early.get(AF["notes"]), tf_early.get(AF["description"])),
+             lambda: rent_paid_problem(_name, tf_early.get(AF["notes"]), tf_early.get(AF["description"]),
+                                       tf_early.get(TASK_TENANCIES)),
              lambda: cost_line_problem(_creditor_agent, _name, own, plain_approve),
              lambda: bedroom_problem(_name, own),
              lambda: licence_cert_problem(_name, own, plain_approve, tf_early),

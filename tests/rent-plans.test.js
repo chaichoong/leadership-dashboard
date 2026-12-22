@@ -231,11 +231,56 @@ out = rp.act(fake, plans, data, date(2026, 10, 12), True, True, RES)
 again = rp.act(RC([card()], keys={raised[0]["key"]: date(2026, 10, 12)}), rp.read(RC([card()]), data, date(2026, 10, 13), RES), data, date(2026, 10, 13), True, True, RES)
 print(json.dumps({"out": out, "raised": raised, "note": notes_written.get("recPLANCARD00001", ""), "againRaised": len(raised), "line": rp.line(out)}))`);
     expect(r.out.missed).toEqual(['recPLANCARD00001']);
-    expect(r.raised[0]).toEqual({ key: 'recTENANCYPLAN001:plan:recPLANCARD00001:2026-10-10', name: 'RENT LATE: Unit 9 – 1 Example Road, payment plan promise of 10 Oct missed', tenants: ['recTENANTPLAN001'], also: [] });
+    expect(r.raised[0]).toEqual({ key: 'recTENANCYPLAN001:plan:recPLANCARD00001:2026-10-10', name: 'RENT LATE: Unit 9 – 1 Example Road, payment plan promise of 10 Oct missed', tenants: ['recTENANTPLAN001'], also: ['recTENANCYPLAN001:2026-10-03:4'] });
     expect(r.note).toMatch(/RENT PLAN MISSED: 2026-10-10: £100.00 owed by then, £40.00 received; the chase starts again/);
     // A second run with the task already raised raises no second one.
     expect(r.againRaised).toBe(1);
     expect(r.line).toBe('Payment plans: 1 missed a promise.');
+  });
+
+  // Build 1424 (22 Dec 2026): the plan's own key is not a shape the bank re-read can place, so a missed-plan card with
+  // no owed row had no readable key and the send refused it after Kevin had approved it.
+  it('a missed plan with no owed row carries one key the bank re-read can place, at the arrears stage, and lane A raises no twin', () => {
+    const r = py(RUN + `
+real_raise, real_api, posted = rc.raise_task, rc.api, []
+rc.api = lambda method, path, payload=None, params=None: posted.append(payload) or {"records": [{"id": "recNEW"}]}
+class Real(RC):
+    def raise_task(self, item, day): self.items = getattr(self, "items", []) + [item]; return real_raise(item, day)
+def go(promises, due, day, res=RES, keys=None, rent=500):
+    c = card(out=output(plan=promises))
+    fake = Real([c], keys=keys)
+    data = data_with([], rent=rent, due=due)
+    rp.act(fake, rp.read(fake, data, day, res), data, day, True, True, res)
+    item = fake.items[0]
+    f = posted[-1]["records"][0]["fields"]
+    text = f[rc.TK["notes"]] + "\\n" + f[rc.TK["description"]]
+    m = aef.RENT_KEY_RE.search(text)
+    return {"also": item["alsoKeys"], "key": list(m.groups()) if m else None, "own": item["key"] in text}
+out = {
+  # The plan began 5 Oct. No rent falls due by the 10 Oct promise: the last one before it, 3 Oct.
+  "before": go((("2026-10-10", 100),), 3, date(2026, 10, 12)),
+  # Two rents fall due by the promise missed (15 Oct, 15 Nov): the oldest.
+  "span": go((("2026-11-20", 1200),), 15, date(2026, 11, 22)),
+  # Due day 31 in a month without one: its last day.
+  "short": go((("2026-12-02", 100),), 31, date(2026, 12, 4)),
+}
+row = {"id": TEN, "lane": "late", "status": "In Payment", "type": "Universal Credit", "unit": "Unit 9", "rent": 500, "owed": "2026-10-03", "daysLate": 9, "note": "late"}
+owed = dict(RES, tenancies=[row], feed={"blocked": [], "asAt": "x"})
+out["owed"] = go((("2026-10-10", 100),), 3, date(2026, 10, 12), res=owed)
+# Every one of lane A's stages spent: still one readable key, never a fourth stage lane A would act on.
+spent = {f"{TEN}:2026-10-03:{n}": date(2026, 10, 3 + n) for n in rc.STAGES}
+out["spent"] = go((("2026-10-10", 100),), 3, date(2026, 10, 12), res=owed, keys=spent)
+keys = {k: date(2026, 10, 12) for k in ["%s:plan:recPLANCARD00001:2026-10-10" % TEN] + out["before"]["also"]}
+fake = Real([card()], keys=keys); data = data_with([])
+rp.act(fake, rp.read(fake, data, date(2026, 10, 13), RES), data, date(2026, 10, 13), True, True, RES)
+out["again"] = len(getattr(fake, "items", []))
+print(json.dumps(out))`);
+    expect(r.before).toEqual({ also: ['recTENANCYPLAN001:2026-10-03:4'], key: ['recTENANCYPLAN001', '2026-10-03', '4'], own: true });
+    expect(r.span.key).toEqual(['recTENANCYPLAN001', '2026-10-15', '4']);
+    expect(r.short.key).toEqual(['recTENANCYPLAN001', '2026-10-31', '4']);
+    expect(r.owed.also).toEqual(['recTENANCYPLAN001:2026-10-03:1']);
+    expect(r.spent.also).toEqual(['recTENANCYPLAN001:2026-10-03:4']);
+    expect(r.again).toBe(0);
   });
 
   it('a kept plan is marked kept; an open plan is on track and lane A does not chase that tenancy', () => {

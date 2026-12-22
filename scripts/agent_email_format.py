@@ -346,6 +346,10 @@ TEXT_CARD_MARKS = {"prefix": ("RENT LATE: ", "RENT ARREARS: ", "RENT ASK: ", "RE
 # A chase card with no key is refused at the send, never sent unchecked (review of PR 981).
 RENT_CHASE_PREFIXES = ("RENT LATE: ", "RENT ARREARS: ")
 RENT_ARREARS_STAGE = 4
+# The cards whose tenant's (or letting agent's) answer belongs to the rent agent. ONE list, read by the reply routing
+# (agent-dispatch.py RENT_REPLY_FORMULA) and by the tenancy note after a send (send-email.py OPEN_RENT_TASKS), so the
+# two cannot drift. RENT ARREARS joined on 22 Dec 2026 (build 1424): its replies had gone to Customer Service.
+RENT_REPLY_PREFIXES = ("RENT LATE: ", "RENT ARREARS: ", "RENT PLAN: ", "RENT CAP: ", "RENT DETAILS: ", "AGENT RENT LATE: ")
 # The key line of a rent chase: tenancy, the due date of the rent chased, the stage. No other lane's key has this
 # shape (RENT ASK's names a step word, RENT CAP's starts cap:, RENT DETAILS' details:, the proof of residency's
 # residency:), so a card carrying one is a rent chase whatever its name says (review of finding 1355: a RENT

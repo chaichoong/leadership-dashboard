@@ -1489,7 +1489,8 @@ def rent_chase_next(tenancy_id, since):
         for ln in str(f.get(TK["notes"]) or "").splitlines():
             m = key_re.match(ln.strip())
             due = rc.parse_day(m.group(1)) if m else None
-            if due and due >= since:
+            # Stage 4 (a missed payment plan's arrears key) is not a stage the rent check raises: it holds none.
+            if due and due >= since and int(m.group(2)) in rc.STAGES:
                 n = int(m.group(2))
                 if n > held.get(due, (0,))[0]:
                     held[due] = (n, r.get("id"), rc.sel(f.get(TK["status"])) or "no status")
