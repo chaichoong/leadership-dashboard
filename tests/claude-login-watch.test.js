@@ -43,7 +43,7 @@ const signedInUntil = (iso) => credential({
 const CLI_IN = '{"loggedIn": true, "authMethod": "claude.ai"}';
 const CLI_OUT = '{"loggedIn": false, "authMethod": "none"}';
 
-function run({ cred, cli = CLI_IN, args = [], now = NOW, state } = {}) {
+function run({ cred, cli = CLI_IN, args = [], now = NOW, state, unloaded = '' } = {}) {
   const env = {
     ...process.env,
     HOME: join(dir, 'home'),
@@ -53,6 +53,7 @@ function run({ cred, cli = CLI_IN, args = [], now = NOW, state } = {}) {
     CLAUDE_LOGIN_WATCH_LAUNCHCTL: join(dir, 'stub.sh'),
     CLAUDE_LOGIN_WATCH_AUTH_STATUS: cli,
     TZ: 'Europe/London',
+    UNLOADED: unloaded,
   };
   if (cred) env.CLAUDE_LOGIN_WATCH_CREDENTIAL = cred;
   const res = spawnSync('python3', [SCRIPT, ...args], { encoding: 'utf8', env });
@@ -71,7 +72,7 @@ beforeEach(() => {
   const agents = join(dir, 'home', 'Library', 'LaunchAgents');
   mkdirSync(agents, { recursive: true });
   mkdirSync(join(dir, 'logs'));
-  writeFileSync(join(dir, 'stub.sh'), `#!/bin/bash\necho "$*" >> "${calls}"\n`);
+  writeFileSync(join(dir, 'stub.sh'), `#!/bin/bash\necho "$*" >> "${calls}"\n[ "$1" = print ] && [ -n "$UNLOADED" ] && [ "\${2##*/}" = "$UNLOADED" ] && exit 113\nexit 0\n`);
   chmodSync(join(dir, 'stub.sh'), 0o755);
   writeFileSync(join(agents, `${DOOR_A}.plist`), plist(DOOR_A, log('a')));
   writeFileSync(join(agents, `${DOOR_B}.plist`), plist(DOOR_B, log('b')));
@@ -153,13 +154,13 @@ describe('claude-login-watch: a blind check is red, and never Kevin\'s job', () 
     expect(nudges(r)).toEqual([]);
   });
 
-  it('a door whose log cannot be read is UNKNOWN: red, and the reminder is not ticked off', () => {
+  it('a door whose log cannot be read turns the run red but never blocks the 7-day warning', () => {
     rmSync(log('b'));
-    const r = run({ cred: signedInUntil('2027-03-30T10:07:00Z') });
+    const r = run({ cred: signedInUntil('2027-03-15T10:07:00Z') });
     expect(r.code).toBe(1);
     expect(r.out).toContain('agent-door-test-desk: log unreadable');
-    expect(r.out).toContain('claude-login: UNKNOWN, cannot tell, the check is blind: unreadable door logs: agent-door-test-desk');
-    expect(nudges(r)).toEqual([]);
+    expect(r.out).toContain('claude-login: DUE, renew before Mon 15 Mar at 10:07; door log unreadable: agent-door-test-desk');
+    expect(raised(r)).toEqual([expect.stringMatching(/^raise claude-login It runs out/)]);
   });
 
   it('an end date no clock can hold is UNKNOWN, not a crash', () => {
@@ -226,6 +227,19 @@ describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring b
     const r = run({ cred: signedInUntil('2027-03-30T10:07:00.001Z') });
     expect(restarts(r)).toEqual([]);
     expect(r.out).toContain('claude-login: BROKEN');
+  });
+
+  // Review round 2, 22 Dec 2026: an unloaded door file must not end up "down" an hour later.
+  it('a door not loaded in launchd is left out of restarts and never reads as down', () => {
+    writeFileSync(log('a'), started('2027-03-01 08:00:00', 'a') + signedOut);
+    const first = run({ cred: signedInUntil('2027-03-30T10:07:00Z'), unloaded: DOOR_A });
+    const next = run({ cred: signedInUntil('2027-03-30T10:07:00Z'), unloaded: DOOR_A });
+    for (const r of [first, next]) {
+      expect(restarts(r)).toEqual([]);
+      expect(r.out).toContain('agent-door-test-room: not loaded in launchd, left alone');
+      expect(r.out).toContain('claude-login: HEALTHY');
+      expect(r.code).toBe(0);
+    }
   });
 
   it('a small move in the end date is not a new sign-in', () => {

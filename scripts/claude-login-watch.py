@@ -27,8 +27,9 @@ the date known and the break loud:
            out, or a door says "signed out" again after this watch restarted it:
            a fresh reminder (key claude-login-down, so it pings even while the
            DUE one is open), and the run exits 1.
-  UNKNOWN  the sign-in or a door log cannot be read, or the sign-in carries no
-           end date: exit 1 and no reminder. The check is blind, which is a fault for the fixer, not a
+  UNKNOWN  the sign-in cannot be read, or carries no end date: exit 1 and no
+           reminder. An unreadable door log only turns the run red; the reminders
+           follow the sign-in alone, so it never blocks the 7-day warning. The check is blind, which is a fault for the fixer, not a
            step for Kevin.
   HEALTHY  the reminder is ticked off.
 
@@ -323,11 +324,17 @@ def main(argv):
             if line:
                 still_down.append(name)
             continue
+        if not (new_signin or line):
+            continue
+        if not dry and not loaded(door["label"]):
+            # Not ours to start, and not "down": it is out of both the plan and still_down.
+            say("  RESTART     %s: not loaded in launchd, left alone" % name)
+            continue
         if new_signin:
             plan.append((door, "new sign-in"))
-        elif line and not same_signin(restarted.get(door["label"]), end):
+        elif not same_signin(restarted.get(door["label"]), end):
             plan.append((door, "sign-in is back"))
-        elif line:
+        else:
             still_down.append(name)  # restarted once for this sign-in, and signed out again
     if door_list:
         say("  DOORS       %d read, %d signed out since their last start, %d dropped chat(s) (a 401 on one chat, not acted on)"
@@ -347,9 +354,6 @@ def main(argv):
         if dry:
             say("  RESTART     %s (%s): dry run, not restarted" % (name, why))
             continue
-        if not loaded(door["label"]):
-            say("  RESTART     %s (%s): not loaded in launchd, left alone" % (name, why))
-            continue
         ok, out = restart(door["label"])
         say("  RESTART     %s (%s): %s" % (name, why, "done" if ok else "FAILED " + out))
         if not ok:
@@ -357,7 +361,7 @@ def main(argv):
 
     if login == "gone" or still_down:
         verdict = "BROKEN"
-    elif login == "unknown" or unreadable:
+    elif login == "unknown":
         verdict = "UNKNOWN"
     elif end - now <= dt.timedelta(days=WARN_DAYS):
         verdict = "DUE"
@@ -391,12 +395,14 @@ def main(argv):
     tail = {"HEALTHY": "signed in until %s" % (shown(end) if end else "?"),
             "DUE": "renew before %s" % (shown(end) if end else "?"),
             "BROKEN": "the phone doors are down until Kevin signs the Mac's Claude back in",
-            "UNKNOWN": "cannot tell, the check is blind: %s" % (
-                words if login == "unknown" else "unreadable door logs: " + ", ".join(unreadable))}[verdict]
+            "UNKNOWN": "cannot tell, the check is blind: %s" % words}[verdict]
+    # The reminders follow the sign-in alone; an unreadable door log only turns the run red.
+    if unreadable:
+        tail += "; door log unreadable: %s" % ", ".join(unreadable)
     if failed:
         tail += "; restart FAILED for %s" % ", ".join(failed)
     say("claude-login: %s, %s" % (verdict, tail))
-    return 1 if red or failed or verdict in ("BROKEN", "UNKNOWN") else 0
+    return 1 if red or failed or unreadable or verdict in ("BROKEN", "UNKNOWN") else 0
 
 
 if __name__ == "__main__":
