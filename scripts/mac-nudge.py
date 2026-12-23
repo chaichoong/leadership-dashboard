@@ -54,6 +54,8 @@ TITLES = {
 # Problems whose fix is a restart. Only these get the "repair the launchd file
 # first" wording, because a restart is what would switch a broken job off.
 RESTART_FIXES = ("memory", "restart")
+# The words mac-guard.sh's mem_advice writes when the fix is Chrome, not a restart.
+CHROME_FIX = "quit and reopen Chrome"
 
 
 def reminders():
@@ -163,6 +165,13 @@ def cmd_raise(key, text, mb=None):
         return 0
     at = alert_time(now)
     title = TITLES[key]
+    # The TITLE is the only part Kevin reads on his phone, and a memory alarm is not
+    # always a restart (finding 20261221-agent-dispatch-1767). mac-guard says which fix
+    # it is in the alarm text; a leaking Chrome tab is fixed by reopening Chrome, so the
+    # title must not tell him to restart. Same key as any other memory alarm, so a
+    # clear or an again still finds the reminder it raised.
+    if key == "memory" and CHROME_FIX in text:
+        title = "Quit and reopen Chrome on the Mac mini: a tab is leaking memory"
     shown = text
     if broken:
         title = "Mac mini: ask Claude to repair %s, then restart" % broken[0]
