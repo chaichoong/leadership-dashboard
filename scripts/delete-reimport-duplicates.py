@@ -5,7 +5,15 @@ Re-derives the duplicate set live every run — never trusts a saved id list, wh
 would go stale the moment anything else touched the table.
 
 Safety rules, all of which must hold for a record to be deleted:
-  1. It shares its bank transactionId with an older record (that older one is kept).
+  1. It shares its bank transactionId AND its signed amount with an older record (that
+     older one is kept). The amount is part of the key because a bank issues ONE
+     transactionId for BOTH legs of a transfer between two accounts it holds, so a key
+     on the id alone would have deleted the +5 leg of every Monese pot move and thrown
+     away real data (finding 20261117-agent-dispatch-1339, read live 23 Dec 2026: 16 of
+     the 17 groups it reported were those legs). A row whose amount is zero is never a
+     copy of anything, so the 0.00 foreign-currency memo lines a bank sends beside a
+     real charge are left alone. Same key as check_reimport_duplicates in
+     scripts/check-data-invariants.py; the two must not drift.
   2. It is the NEWER copy.
   3. It is NOT reconciled.
   4. It carries NO Chart of Accounts category, sub-category, cost, property or tenancy.
@@ -53,15 +61,39 @@ def bank_id(r):
     return m.group(1) if m else None
 
 
+def amount_key(r):
+    """(key, is_zero) for the bank's own SIGNED amount. See safety rule 1."""
+    m = re.search(r'"transactionAmount"\s*:\s*\{[^}]*?"amount"\s*:\s*"?(-?[0-9.]+)"?',
+                  r["fields"].get("**Raw") or "")
+    text = m.group(1) if m else r["fields"].get("**GBP")
+    if text is None or text == "":
+        return None, False
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None, False
+    return str(int(round(value * 100))), round(value, 2) == 0
+
+
+def duplicate_groups(records):
+    """Groups of two or more records that are copies of ONE payment."""
+    groups = {}
+    for r in records:
+        b = bank_id(r)
+        if not b:
+            continue
+        key, is_zero = amount_key(r)
+        if is_zero:
+            continue
+        groups.setdefault((b, key), []).append(r)
+    return groups
+
+
 records = scan()
-groups = {}
-for r in records:
-    b = bank_id(r)
-    if b:
-        groups.setdefault(b, []).append(r)
+groups = duplicate_groups(records)
 
 doomed, refusals = [], []
-for b, copies in groups.items():
+for (b, _amount_key), copies in groups.items():
     if len(copies) < 2:
         continue
     copies.sort(key=lambda x: x["fields"].get("Created", ""))
