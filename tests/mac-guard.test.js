@@ -187,6 +187,9 @@ describe('mac-guard: dry run changes nothing', () => {
 // looked at memory. These cases are the real readings from that week.
 describe('mac-guard: memory alarm', () => {
   const pick = (re) => src.match(re)[0];
+  // Tolerant, so the rest of this block still runs against a copy of the script that
+  // predates a helper it picks up (the back-test runs these tests both ways).
+  const pickOpt = (re) => (src.match(re) || [''])[0];
   const harness = (free, rows) => `
     say () { echo "$@"; }
     ${pick(/^FREE_FLOOR_PCT=\d+/m)}
@@ -194,6 +197,7 @@ describe('mac-guard: memory alarm', () => {
     ${pick(/^VM_LIMIT_MB=\d+/m)}
     ${pick(/gb_text \(\) \{[^\n]*\}/)}
     ${pick(/to_mb \(\) \{[\s\S]*?\n\}/)}
+    ${pickOpt(/mem_advice \(\) \{[\s\S]*?\n\}/)}
     ${pick(/memory_verdict \(\) \{[\s\S]*?\n\}/)}
     MEM_ALARM_TEXT=""
     memory_verdict "$1" "$2"; echo "RC=$?"; echo "ALARM=$MEM_ALARM_TEXT"
@@ -220,6 +224,30 @@ describe('mac-guard: memory alarm', () => {
     expect(out).toContain('RC=1');
     expect(out).toMatch(/ALARM=MEMORY ALARM: fseventsd is using 14\.0 GB, over its 4\.0 GB limit/);
     expect(out).toContain('Restart the Mac today');
+  });
+
+  // Finding 20261221-agent-dispatch-1767: mac-guard sat red for two days telling Kevin to
+  // restart the Mac because one Chrome renderer had grown past its limit. Quitting and
+  // reopening Chrome frees a leaking tab in seconds; the advice was one line for every
+  // program, so the cheap fix was never named and the week's restart carried the blame.
+  it('tells Kevin to reopen Chrome for a leaking tab, not to restart the Mac', () => {
+    const out = verdict('30', '9G Google Chrome He\n420M WindowServer');
+    expect(out).toContain('RC=1');
+    expect(out).toMatch(/ALARM=MEMORY ALARM: Google Chrome He is using 9\.0 GB, over its 4\.0 GB limit/);
+    expect(out).toContain('quit and reopen Chrome');
+    expect(out).not.toContain('Restart the Mac today');
+  });
+
+  it('still says restart the Mac for anything that is not Chrome', () => {
+    const out = verdict('30', '9G fseventsd\n420M Google Chrome He');
+    expect(out).toContain('Restart the Mac today');
+    expect(out).not.toContain('reopen Chrome');
+  });
+
+  it('says restart the Mac when the whole machine is low, whatever is biggest', () => {
+    const out = verdict('9', '2G Google Chrome He\n1G node');
+    expect(out).toContain('Restart the Mac today');
+    expect(out).not.toContain('reopen Chrome');
   });
 
   it('names the Messages leak seen on 19 Nov', () => {
