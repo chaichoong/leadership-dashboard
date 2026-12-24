@@ -33,7 +33,8 @@ const RUNNER = readFileSync(resolve(ROOT, 'scripts/agent-slot-run.sh'), 'utf8');
 function runnerPatterns() {
   const call = RUNNER.split('"$REPO/scripts/slot-postrun.sh"')[1];
   expect(call, 'agent-slot-run.sh no longer calls slot-postrun.sh').toBeTruthy();
-  const quoted = [...call.matchAll(/'([^']*)'/g)].map((m) => m[1]);
+  // A single quote inside a bash single-quoted argument is written '\''.
+  const quoted = [...call.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1].replaceAll("'\\''", "'"));
   // leak_ere, bad_ere, tolerated_ere — in that order.
   expect(quoted.length, 'the runner passes no tolerated pattern, so a negated '
     + 'LANE UNAVAILABLE line still fails a clean run').toBeGreaterThanOrEqual(3);
@@ -75,6 +76,7 @@ describe('agent-slot-run.sh lane marker', () => {
     'All four heads read their own data: no **LANE UNAVAILABLE** lines.',
     'There were no "LANE UNAVAILABLE" lines.',
     "There were no 'LANE UNAVAILABLE' lines.",
+    'There were no _LANE UNAVAILABLE_ lines.',
   ];
   const real = [
     'LANE UNAVAILABLE: dept-strategy - Airtable base refused',
@@ -85,6 +87,8 @@ describe('agent-slot-run.sh lane marker', () => {
     'Finance read its own data: no - LANE UNAVAILABLE: Head of Finance, bank feeds',
     'Finance read its own data: no (LANE UNAVAILABLE: Head of Finance, bank feeds)',
     '| Finance | no | LANE UNAVAILABLE: bank feeds |',
+    // Only quoting marks are allowed between the two; every other mark is a real loss.
+    ...[...'[]<>{}()!?=+~#@%&^$/\\|.,:;-'].map((c) => `Finance read its own data: no ${c}LANE UNAVAILABLE: bank feeds`),
   ];
 
   it.each(clean)('a run that reports no lane loss is OK: %s', (line) => {
