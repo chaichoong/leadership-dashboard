@@ -69,10 +69,22 @@ describe('agent-slot-run.sh lane marker', () => {
     'All four heads read their own data, so there are no LANE UNAVAILABLE lines.',
     '15. No LANE UNAVAILABLE conditions.',
     'LANE UNAVAILABLE: none',
+    // 23 Nov 2026: the phrase was in backticks, so "No" and LANE no longer sat
+    // side by side and a healthy huddle was failed (finding 20261126-build-lane-1453).
+    'The huddle record landed at 06:51 London. No `LANE UNAVAILABLE` line was needed.',
+    'All four heads read their own data: no **LANE UNAVAILABLE** lines.',
+    'There were no "LANE UNAVAILABLE" lines.',
+    "There were no 'LANE UNAVAILABLE' lines.",
   ];
   const real = [
     'LANE UNAVAILABLE: dept-strategy - Airtable base refused',
     '- LANE UNAVAILABLE: dept-operations - Bash denied, could not curl Airtable',
+    // 25 Nov 2026, a genuine lane loss.
+    'LANE UNAVAILABLE: Head of Finance - its Costs read returned 0 rows with no cause, so its numbers are NOT CHECKED.',
+    // "no" as the answer to something else, then the marker: still a real loss.
+    'Finance read its own data: no - LANE UNAVAILABLE: Head of Finance, bank feeds',
+    'Finance read its own data: no (LANE UNAVAILABLE: Head of Finance, bank feeds)',
+    '| Finance | no | LANE UNAVAILABLE: bank feeds |',
   ];
 
   it.each(clean)('a run that reports no lane loss is OK: %s', (line) => {
