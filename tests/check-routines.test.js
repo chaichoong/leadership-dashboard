@@ -419,6 +419,37 @@ describe('approved role-agent slots run beside daily-ops', () => {
     expect(sched['build-slot']).toMatchObject({ cron: '50 10 * * *', mode: 'cooperative', queued: false });
   });
 
+  it('BOTH build slots are allowlisted, and each label\'s clock matches its real cron', () => {
+    // Kevin added a second approved build at 15:30 on 4 Dec 2026 (throughput fix 3). It reached
+    // job-schedule.json and the daily-ops slot table but not APPROVED_ROUTINES, so the guard exited 1
+    // with ROUTINE STACKING naming build-slot-afternoon on seventeen consecutive mornings
+    // (20261208-phase-1-1624). Back-test: drop the entry from check-routines.py and the first
+    // expectation below fails with extras === ['build-slot-afternoon'].
+    writeRoutines(['daily-ops', 'build-slot', 'build-slot-afternoon']);
+    writeEvents([
+      { job: 'daily-ops', state: 'mark' },
+      { job: 'build-slot', state: 'mark' },
+      { job: 'build-slot-afternoon', state: 'mark' },
+    ]);
+    const clean = guard();
+    expect(clean.res.extras).toEqual([]);
+    expect(clean.code).toBe(0);
+    expect(clean.res.approved_slots_that_ran).toContain('build-slot-afternoon');
+
+    // The clock in each label is the only place a human reads the time, so guard it against the cron
+    // that actually fires, the way prod-sweep-weekly's 11:00 is guarded above.
+    const src = readFileSync(resolve(__dirname, '../scripts/check-routines.py'), 'utf8');
+    const sched = JSON.parse(readFileSync(resolve(__dirname, '../scripts/job-schedule.json'), 'utf8'));
+    for (const [job, hhmm] of [['build-slot', '10:50'], ['build-slot-afternoon', '15:30']]) {
+      const [min, hour] = String(sched[job].cron).split(' ');
+      const fromCron = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      expect(fromCron).toBe(hhmm);
+      const label = new RegExp(`"${job}":\\s*"([^"]+)"`).exec(src);
+      expect(label, `${job} missing from APPROVED_ROUTINES`).toBeTruthy();
+      expect(label[1]).toContain(hhmm);
+    }
+  });
+
   it('the build slot\'s start and end marks are ONE run, so a missed morning is not hidden', () => {
     // The attack on PR 1068: a routine that leaves a start mark and an end mark counted twice, so one
     // run a day read as two and one missed morning in two read as none missed.

@@ -142,8 +142,14 @@ APPROVED_SLOTS = {
 # is a safety change of its own. Like daily-ops it never holds the queue lock and leaves start and
 # end marks. Sanctioned here by name, so it is not ROUTINE STACKING; anything else still is. Not in
 # APPROVED_SLOTS, which means "installed by install-slot-jobs.sh".
+# 4 Dec 2026 (Kevin, throughput fix 3): a SECOND approved build at 15:30, so two land a day. It was
+# added to scripts/job-schedule.json and to the daily-ops slot table but never here, so from 8 Dec
+# the morning guard exited 1 with ROUTINE STACKING naming build-slot-afternoon every single day
+# (findings 20261208-phase-1-1624 and its sixteen recurrences). An alarm that is wrong every morning
+# is an alarm nobody reads, which is the same failure payment-run caused every weekend in Sep 2026.
 APPROVED_ROUTINES = {
     "build-slot": "One approved build, 10:50 (Kevin, 20 Nov 2026; its own routine 2 Dec 2026)",
+    "build-slot-afternoon": "Second approved build, 15:30 (Kevin, 4 Dec 2026, throughput fix 3)",
 }
 
 # Where the slots must also be registered. An allowlist entry for a job nobody
