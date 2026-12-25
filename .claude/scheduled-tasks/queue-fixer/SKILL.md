@@ -311,10 +311,12 @@ branch is found too. Read `workspace` in the merge JSON and put it in your repor
 or the reason it was kept.
 
 **Until that script is there (PR #1144 not merged yet)**, run it yourself after a successful merge,
-from the MAIN checkout, never from inside the workspace:
+from the MAIN checkout, never from inside the workspace. Never guess the folder from the date or the
+branch name: they often differ. Read it from git, on the line that ends in the merged branch:
 
 ```
-./scripts/worktree.sh done queue-fixes-{date}
+git worktree list
+./scripts/worktree.sh done <that folder's own name>
 ```
 
 Both ways use `worktree.sh done`, which already REFUSES while anything would be lost (uncommitted
