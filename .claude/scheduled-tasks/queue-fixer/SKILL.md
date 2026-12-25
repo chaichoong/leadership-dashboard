@@ -24,6 +24,23 @@ Read the exit code and obey it:
 
 Never continue past a non-zero exit. Running anyway is the exact behaviour this routine replaces.
 
+## STEP 1b — Clear the workspaces that already merged
+
+At the very start of the run, before the worklist (daily-ops phase 4 runs this too), from the MAIN
+checkout:
+
+```
+cd /Users/kevinbrittain/Projects/leadership-dashboard
+if [ -f scripts/worktree-sweep.py ]; then python3 scripts/worktree-sweep.py sweep; else echo "SWEEP: not merged yet, skipped"; fi
+```
+
+`SWEEP: not merged yet, skipped` means Kevin has not approved the script's MERGE card (PR #1144).
+That is normal: carry on, and never fetch the script from its branch.
+
+The sweep clears leftovers from a run that hit its time limit. It removes only a workspace whose
+work is proven merged, and only when `worktree.sh done` agrees. Every kept folder is printed with
+its reason. Put any NOT CHECKED line in your report, and never force a refusal.
+
 ## STEP 2 — Read the worklist
 
 ```
@@ -287,18 +304,24 @@ branches that are already on origin, and every one of them is a checkout somethi
 could be run from by mistake — which is exactly finding 20260909-queue-fixer-504,
 where content-engine ran from a worktree five commits behind main.
 
-From the MAIN checkout, never from inside the workspace:
+**When `scripts/worktree-sweep.py` is in the main checkout, the merge scripts do this for you.**
+`fixer-merge.py merge` and `merge-approved.py` run `worktree-sweep.py branch <branch>` right after a
+confirmed merge. It finds the folder by the branch it holds, so a folder named differently from its
+branch is found too. Read `workspace` in the merge JSON and put it in your report: `removed: true`,
+or the reason it was kept.
+
+**Until that script is there (PR #1144 not merged yet)**, run it yourself after a successful merge,
+from the MAIN checkout, never from inside the workspace:
 
 ```
 ./scripts/worktree.sh done queue-fixes-{date}
 ```
 
-Run it unconditionally after a successful merge. It already REFUSES while anything
-would be lost — uncommitted files, commits that exist nowhere else, or a branch not
-yet merged into origin/main — so a refusal is information, not a problem to force
-past. If the merge did NOT happen (red gate, a protected-path refusal, or a round-1
-send-back from the second reviewer), leave the
-workspace exactly where it is: the PR is still open and the branch is still needed.
+Both ways use `worktree.sh done`, which already REFUSES while anything would be lost (uncommitted
+files, commits that exist nowhere else, or a branch not yet merged into origin/main), so a refusal
+is information, not a problem to force past. If the merge did NOT happen (red gate, a protected-path
+refusal, or a round-1 send-back from the second reviewer), leave the workspace exactly where it is:
+the PR is still open and the branch is still needed.
 
 ## STEP 6 — Release, always
 
