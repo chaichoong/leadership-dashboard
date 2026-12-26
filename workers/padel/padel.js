@@ -32,18 +32,19 @@
 //   GET  /api/robot/paid  (X-Robot-Key)     -> { ok, bookings }   paid bookings with a step still to do
 //   POST /api/robot/paid  (X-Robot-Key)     -> { ok, changed }    { slot, step, state, note, paidAt }: claimed,
 //        then done or failed; a step is claimed once and never again unless Kevin taps Retry, or the
-//        robot resumes one that failed only because it was signed out of Splitwise (SIGNED_OUT_MARK).
+//        robot resumes one that failed only because it was signed out of Splitwise (SIGNED_OUT_MARK) or
+//        was waiting for a player to join the Splitwise group (WAITING_MARK).
 //   POST /api/robot/booking (X-Robot-Key) -> { ok, booked, paid, venue, alreadyPaid }   { slot, venue, start,
 //        minutes, person_id, price_pence? }: a venue's booking email (8 Nov 2026). Marks an unmarked hour
 //        booked; with a price and no price yet, pays it, players from the votes at that moment.
 //   POST /api/level  -> 403   players no longer pick their own level (28 Nov 2026): everyone starts at
 //        START_LEVEL (2.5); Kevin's phone sets anyone's ({ action: 'level' }).
-//   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score
-//        from one of the four (or Kevin's phone), in the last 7 days; a rated one moves all four levels
-//        by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
+//   POST /api/score  { key, entered_by, played_on, team_a, team_b, sets, rated } -> state   a 2-v-2 score, or a 1-v-1 singles match
+//        from one of the players (or Kevin's phone), in the last 7 days; a rated one moves every player's
+//        level by Nettla's published rules (levelChanges). Kevin's phone deletes one ({ action: 'score-delete' }),
 //        which reverses its changes exactly.
 //   POST /api/feedback { match_id, from_id, votes: { <id>: higher|expected|lower } } -> state   within 24 h
-//        of a rated score, each of the four marks the other three; 2 matching votes move a player 0.05.
+//        of a rated doubles score, each of the four marks the other three; 2 matching votes move a player 0.05.
 //   POST /api/matchday { slot, person_id, action, ... } -> state   match day on today's booked hour (Stage 3):
 //        start { mode: fair|shuffle } splits the players by Kevin's formats and picks the pairs (again, until
 //        the first Kings and challengers game); swap { a, b } (b may be anyone on the list: they come in for a,
@@ -102,7 +103,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-16.1';
+export const VERSION = '2026-12-20.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -136,6 +137,9 @@ export const PAID_STEPS = ['splitwise', 'texts'];  // what the Mac robot does fo
 // The words the robot's note carries when a step failed only because it was signed out of Splitwise
 // (scripts/padel-paid.mjs SIGNED_OUT_NOTE, 27 Nov 2026). Only such a step may the robot take up again itself.
 export const SIGNED_OUT_MARK = 'signed out of Splitwise';
+// The start of the robot's note on a Splitwise entry held only because a player is not in the Splitwise
+// group yet (19 Dec 2026): the robot resumes it by itself once that player is added.
+export const WAITING_MARK = 'Waiting for Splitwise';
 export const PAID_KEEP_DAYS = 7;                   // a paid booking the robot has not finished is kept this long
 // Latin letters only (A-Z, a-z and the Latin-1 letters), spaces, hyphens and straight apostrophes.
 const NAME_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ' -]+$/;
@@ -826,9 +830,10 @@ export function pointsChanges({ a, b, kind, sets }) {
   const margin = Math.max(0.25, 0.5 + (pw - pl) / (pw + pl));
   return { ...res, changes: pairChanges({ win, lose, margin, weight: (pw + pl) / POINTS_PER_MATCH }) };
 }
-// The change for each player when one pair beat the other: the less likely the win, the bigger it is.
+// The change for each player when one pair beat the other: the less likely the win, the bigger it is. A
+// side is a pair, or one player in a singles match (Kevin, 20 Dec 2026), whose own level is the side's.
 export function pairChanges({ win, lose, margin = 1, half = 1, weight = 1 }) {
-  const avg = (t) => (t[0].level + t[1].level) / 2;
+  const avg = (t) => t.reduce((sum, p) => sum + p.level, 0) / t.length;
   const base = 1 - expectedWin(avg(win), avg(lose));
   const changes = {};
   for (const [team, sign] of [[win, 1], [lose, -1]]) {
@@ -861,15 +866,19 @@ export function cleanScore(body, people, levels, dates, admin = false) {
   const playedOn = String(body.played_on || '');
   const realDay = /^\d{4}-\d{2}-\d{2}$/.test(playedOn) && !Number.isNaN(Date.parse(`${playedOn}T12:00:00Z`)) && new Date(`${playedOn}T12:00:00Z`).toISOString().slice(0, 10) === playedOn;
   if (!realDay || playedOn > today || playedOn < addDays(today, -(SCORE_DAYS - 1))) return { error: `A score is for today or the ${SCORE_DAYS - 1} days before` };
-  const team = (t) => (Array.isArray(t) && t.length === 2 ? t.map(intId) : null);
+  const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
+  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
+  // Two pairs, or one player a side in a singles match (Kevin, 20 Dec 2026: "keep the levels changing
+  // every time we play"). Singles is a match in sets; the points games stay two a side.
+  const singles = isMatchKind(kind) && Array.isArray(body.team_a) && body.team_a.length === 1;
+  const size = singles ? 1 : 2;
+  const team = (t) => (Array.isArray(t) && t.length === size ? t.map(intId) : null);
   const a = team(body.team_a), b = team(body.team_b);
-  if (!a || !b || [...a, ...b].some((x) => !x) || new Set([...a, ...b]).size !== 4) return { error: 'Pick two pairs: four different players' };
+  if (!a || !b || [...a, ...b].some((x) => !x) || new Set([...a, ...b]).size !== size * 2) return { error: singles ? 'Pick two different players' : 'Pick two pairs: four different players' };
   const known = new Map(people.map((p) => [p.id, p]));
   if ([...a, ...b].some((x) => !known.has(x))) return { error: 'One of those players is not on the list' };
   const enteredBy = admin ? (intId(body.entered_by) || 0) : intId(body.entered_by);
   if (!admin && (!enteredBy || ![...a, ...b].includes(enteredBy))) return { error: 'Only someone who played can put the score in' };
-  const kind = body.kind == null || body.kind === '' ? 'match' : String(body.kind);
-  if (!isMatchKind(kind) && !isPointsGame(kind)) return { error: 'Pick a match, an 8-point game, first to 3 or an Americano game' };
   const rated = body.rated !== false;
   const unlevelled = () => [...a, ...b].filter((x) => levels.get(x) == null).map((x) => known.get(x).realName || known.get(x).name);
   // A points game (Kevin, 8 Dec 2026): the points each pair won and the time it started (an Americano
@@ -976,7 +985,7 @@ export function scoreView(m, voted, nowMs) {
   const at = stamp ? stamp.replace(/^R/, 'Round ') : null;
   return {
     id: m.id, on: m.playedOn, a: m.a, b: m.b, sets: m.sets, rated: m.rated, kind: m.kind, winner: r.winner, finished: r.finished, at,
-    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.rated && !!r.winner && nowMs < until, voted,
+    changes: m.changes, feedback: m.feedback, enteredBy: m.enteredBy, feedbackOpen: isMatchKind(m.kind) && m.a.length === 2 && m.rated && !!r.winner && nowMs < until, voted,
   };
 }
 // The first day of the month after this one.
@@ -1358,17 +1367,18 @@ export function makeRepo(db) {
     },
     // The robot's steps: claimed from nothing, then done or failed from claimed; Retry clears a failed one.
     // Resume is the robot's own Retry, and only of a step that failed because it was signed out of
-    // Splitwise (its own note says so): nothing was tried, and Kevin's sign-in is all it waited on.
+    // Splitwise, or was waiting for a player to join the Splitwise group (its own note says so): nothing
+    // was tried, and Kevin's sign-in or his adding the player is all it waited on.
     async markStep(slot, step, state, note, nowIso, paidAt = null) {
       if (!PAID_STEPS.includes(step) || !['claimed', 'done', 'failed', 'retry', 'resume'].includes(state)) return false;
       let from = state === 'claimed' ? `${step}_state IS NULL` : state === 'retry' || state === 'resume' ? `${step}_state = 'failed'` : `${step}_state = 'claimed'`;
       if (state === 'claimed' && step === 'texts') from += " AND splitwise_state = 'done'";
       if (state === 'claimed') from += ' AND paid_at = ?5';
-      if (state === 'resume') from += ` AND ${step}_note LIKE ?5`;
+      if (state === 'resume') from += ` AND (${step}_note LIKE ?5 OR ${step}_note LIKE ?6)`;
       const to = state === 'retry' || state === 'resume' ? null : state;
       const args = [slot, to, to ? nowIso : null, to ? note : null];
       if (state === 'claimed') args.push(paidAt);            // ?5 is the version read in a claim,
-      if (state === 'resume') args.push(`%${SIGNED_OUT_MARK}%`);   // and the robot's own sign-out note in a resume
+      if (state === 'resume') args.push(`%${SIGNED_OUT_MARK}%`, `${WAITING_MARK}%`);   // and the robot's own sign-out or waiting note in a resume
       const r = await db.prepare(`UPDATE booked SET ${step}_state = ?2, ${step}_at = ?3, ${step}_note = ?4 WHERE slot = ?1 AND paid_at IS NOT NULL AND ${from}`)
         .bind(...args).run();
       return (r.meta?.changes || 0) === 1;
@@ -2023,6 +2033,8 @@ async function addFeedback(repo, body, nowMs, nowIso) {
   const m = intId(body.match_id) ? await repo.getMatch(intId(body.match_id)) : null;
   if (!m || m.deletedAt) return fail('No such score', 404);
   if (!isMatchKind(m.kind)) return fail('Feedback is for matches, not single games', 400);
+  // Feedback moves a level on two matching votes, and a singles player has one opponent to vote on them.
+  if (m.a.length !== 2) return fail('Feedback is for doubles matches', 400);
   if (!m.rated || !matchResult(m.sets).winner) return fail('This score changed no level, so it takes no feedback', 400);
   if (nowMs >= Date.parse(m.enteredAt) + FEEDBACK_MS) return fail('Feedback closes 24 hours after the score goes in', 409);
   const four = [...m.a, ...m.b];
@@ -2341,7 +2353,11 @@ export function cleanSetup(body, people) {
 async function handleRobotSetup(request, env, repo, nowMs) {
   if (!keyOk(request.headers.get('X-Robot-Key'), env.ROBOT_KEY)) return fail('Robot key needed', 401);
   const people = await repo.listPeople();
-  if (request.method === 'GET') return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })) });
+  // everyone: removed players too, so the robot never links a new name one slip out to their member (19 Dec 2026).
+  if (request.method === 'GET') {
+    return json({ ok: true, people: people.map((p) => ({ id: p.id, name: p.realName || p.name, nick: p.name })),
+      everyone: (await repo.listAllPeople()).map((p) => ({ id: p.id, name: p.realName || p.name })) });
+  }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request, MAX_COURTS_BODY);
   if (parsed.error) return fail(parsed.error, parsed.status);
@@ -2375,7 +2391,9 @@ async function handleRobotPaid(request, env, repo, nowMs) {
         players: paid.players.map((id) => { const p = people.get(id); return p ? { id, name: p.realName || p.name, nick: p.name } : { id, name: null }; }),
       };
     });
-    return json({ ok: true, bookings });
+    // Every name on the list, removed players too (19 Dec 2026): the robot links a Splitwise member one
+    // slip of the keyboard out only when no other player fits that member as well.
+    return json({ ok: true, bookings, people: [...people.values()].map((p) => ({ id: p.id, name: p.realName || p.name })) });
   }
   if (request.method !== 'POST') return fail('Not found', 404);
   const parsed = await readBody(request);
