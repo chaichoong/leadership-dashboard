@@ -152,10 +152,13 @@ RC=$?
 # It preserves the real rc, treats a quarantine as informational (still loud
 # on stderr), and never quarantines the drift scanner's schema snapshots
 # (schema-YYYY-MM-DD.json), which false-positived on 25 and 26 Aug 2026.
+# In the last pattern, up to three quoting marks (backtick, single or double quote,
+# asterisk, underscore) may sit between "No" and LANE UNAVAILABLE. It is a list of what
+# is allowed, so anything else, "no [LANE UNAVAILABLE: Finance]" included, still fails.
 "$REPO/scripts/slot-postrun.sh" "$JOB slot" "$RC" "$LOG" "$__START_LINE" "$__MARKER" "$SCRATCH" \
   '"description" *:|"Inbound Message Content" *:|CREDITOR MATTER' \
   'HTTP Error 401|401 Unauthorized|Unauthorized|OAuth access token has expired|BROKEN|VERIFY FAIL|LANE UNAVAILABLE|tools are not loaded' \
-  'LANE UNAVAILABLE:?\*{0,2}:? *[Nn]o(ne|thing)([^A-Za-z]|$)|[Nn]o +LANE UNAVAILABLE|LANE UNAVAILABLE *:? *$'
+  'LANE UNAVAILABLE:?\*{0,2}:? *[Nn]o(ne|thing)([^A-Za-z]|$)|[Nn]o +["*_`'\'']{0,3}LANE UNAVAILABLE|LANE UNAVAILABLE *:? *$'
 __FINAL=$?
 __POSTRUN_DONE=1
 exit "$__FINAL"
