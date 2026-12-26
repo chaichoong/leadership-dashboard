@@ -235,23 +235,33 @@ print(json.dumps({"out": out, "notes": notes(TARGET)}))`);
     expect(r.notes).toBe('');
   });
 
-  it('accepts his words when they quote the task by NAME rather than by id (a FUTURE date only since fix 4)', () => {
-    // Fix 4 (attack on PR 1070, 2 Dec 2026): a PAST date also needs the card to carry this task's record id,
-    // so a name-only ruling moves a date forward but never backwards.
+  it('refuses a ruling that names the task only by NAME, future date or past; the id on the card moves it', () => {
+    // Fix 4 (attack on PR 1070, 2 Dec 2026) refused a name-only ruling for a PAST date. Approved build
+    // recmWkW7gAbJVQuQu (PR #1109 round 2): the approved text must name the moved task by its id for ANY date,
+    // so four title words in the quote never move a due date, forward or back.
     const r = py(`
 later = (TODAY + timedelta(days=5)).isoformat()
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat())
+start = (TODAY + timedelta(days=1)).isoformat()
+rec(TARGET, dueDate=start)
 ruling(f"Yes — BPO COLLECTIONS: chase the arrears file goes to {later}.")
 err, out = due(later, f"BPO COLLECTIONS: chase the arrears file goes to {later}", approved_on=RULING)
 fwd = fields(TARGET).get(AF["dueDate"])
-rec(TARGET, dueDate=(TODAY + timedelta(days=1)).isoformat())
+rec(TARGET, dueDate=start)
 ruling(f"Yes — BPO COLLECTIONS: chase the arrears file goes back to {PAST}.")
 err2, out2 = due(PAST, f"BPO COLLECTIONS: chase the arrears file goes back to {PAST}", approved_on=RULING)
-print(json.dumps({"err": err, "fwd": fwd, "later": later, "out2": out2, "due2": fields(TARGET).get(AF["dueDate"]), "past": PAST}))`);
-    expect(r.err).toBe(null);
-    expect(r.fwd).toBe(r.later);
+due2 = fields(TARGET).get(AF["dueDate"])
+rec(TARGET, dueDate=start)
+ruling(f"Yes — BPO COLLECTIONS: chase the arrears file goes to {later}. That is task {TARGET}.")
+err3, out3 = due(later, f"BPO COLLECTIONS: chase the arrears file goes to {later}", approved_on=RULING)
+print(json.dumps({"out": out, "fwd": fwd, "start": start, "later": later, "out2": out2, "due2": due2,
+                  "past": PAST, "err3": err3, "out3": out3, "due3": fields(TARGET).get(AF["dueDate"])}))`);
+    expect(r.out.why).toMatch(/does not name this task's record id/);
+    expect(r.fwd).toBe(r.start);
     expect(r.out2.why).toMatch(/does not name this task's record id/);
     expect(r.due2).not.toBe(r.past);
+    expect(r.err3, JSON.stringify(r)).toBe(null);
+    expect(r.out3 && r.out3.refused, JSON.stringify(r.out3)).toBeFalsy();
+    expect(r.due3).toBe(r.later);
   });
 
   it('refuses --approved-on pointing at the task itself, and a quote too short to be a sentence', () => {

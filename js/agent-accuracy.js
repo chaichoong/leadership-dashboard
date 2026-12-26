@@ -456,7 +456,73 @@
         return "NOT(FIND('" + m.note + "', {Notes}&''))";
     }).join(', ');
 
+    // ─── THE GRADUAL WITHDRAWAL PHASE FOLLOWS KEVIN'S RULINGS ─────────
+    //
+    // The protocol (Chen Book 4 ch 8; started 7 Sep 2026) plans four phases by
+    // week. Until 10 Dec 2026 the AI Agents page worked the phase out from the
+    // start date alone, so from 5 Oct it read "Every other day" while Kevin had
+    // ruled to stay in Route away (approved build recmWkW7gAbJVQuQu, finding
+    // 20261014-agent-dispatch-872). From the first ruling on, the phase is the
+    // newest ruling on or before today. The calendar never moves him on again.
+    // Past a ruling's next check with no newer ruling, the ruled phase stands
+    // and the box says the check is overdue; it never guesses the next phase.
+    //
+    // ONE LINE PER CHECKPOINT RULING, added at the checkpoint carry-out. The
+    // daily estate-drift check (scripts/agent-estate-drift.py) goes red when the
+    // newest brain Decisions file about the Gradual Withdrawal has no line here.
+    var WITHDRAWAL_START = '2026-09-07';
+    var WITHDRAWAL_PHASES = [
+        { from: 1, to: 2,  name: 'Measure',         cards: 10, seconds: 90, cadence: 'daily',           note: 'Nothing changes. Measure which cards needed you specifically.' },
+        { from: 3, to: 4,  name: 'Route away',      cards: 8,  seconds: 90, cadence: 'daily',           note: 'Promote the first candidates. Attention-only items stop reaching you.' },
+        { from: 5, to: 8,  name: 'Every other day', cards: 5,  seconds: 90, cadence: 'every other day', note: 'Open the queue every other day. Non-critical items are delegated.' },
+        { from: 9, to: 99, name: 'Weekly review',   cards: 5,  seconds: 90, cadence: 'weekly',          note: 'Strategic focus. One weekly review of the dashboard.' },
+    ];
+    var WITHDRAWAL_RULINGS = [
+        { date: '2026-10-01', phase: 'Route away', said: 'move from Measure to Route away', task: 'recDLeX5qiP6CmYGs', nextCheck: '2026-10-05', nextTask: 'recZEXbukmTQI22y6' },
+        { date: '2026-10-05', phase: 'Route away', said: 'stay in Route away', task: 'recZEXbukmTQI22y6', nextCheck: '2026-10-15', nextTask: 'rec9K8RvMWmKQWuSw' },
+        { date: '2026-10-15', phase: 'Route away', said: 'stay in Route away', task: 'rec9K8RvMWmKQWuSw', nextCheck: '2026-10-29', nextTask: 'rec8YaxPG7d202bkW' },
+        { date: '2026-10-29', phase: 'Route away', said: 'stay in Route away', task: 'rec8YaxPG7d202bkW', nextCheck: '2026-11-16', nextTask: 'recWaLzLuxyqWUmCk' },
+        { date: '2026-11-17', phase: 'Route away', said: 'stay in Route away', task: 'recWaLzLuxyqWUmCk', nextCheck: '2026-11-30', nextTask: 'recPxnv1JDFH7hn3P' },
+        { date: '2026-11-30', phase: 'Every other day', said: 'step back to every other day', task: 'recPxnv1JDFH7hn3P', nextCheck: '2026-12-28', nextTask: 'rec7t7dRZBToHBsBQ' },
+    ];
+    var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+    function isoDay(d) {
+        if (typeof d === 'string') return d.slice(0, 10);
+        // London calendar day, so a check at 00:30 BST is already the new day.
+        try {
+            return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+        } catch (e) {
+            return new Date(d).toISOString().slice(0, 10);
+        }
+    }
+    function withdrawalPhase(today, rulings) {
+        var day = isoDay(today === undefined ? new Date() : today);
+        var days = Math.floor((Date.parse(day + 'T00:00:00Z') - Date.parse(WITHDRAWAL_START + 'T00:00:00Z')) / 86400000);
+        var week = Math.max(1, Math.floor(days / 7) + 1);
+        var byName = {};
+        WITHDRAWAL_PHASES.forEach(function (p) { byName[p.name] = p; });
+        var list = Array.isArray(rulings) ? rulings : [];
+        // A ruling counts only when it is whole: a real day, a phase the plan knows.
+        var valid = list.filter(function (r) {
+            return r && ISO_DAY.test(String(r.date || '')) && byName[r.phase];
+        }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+        var calendar = WITHDRAWAL_PHASES.filter(function (p) { return week >= p.from && week <= p.to; })[0]
+            || WITHDRAWAL_PHASES[WITHDRAWAL_PHASES.length - 1];
+        var ruling = valid.filter(function (r) { return r.date <= day; }).pop() || null;
+        if (!ruling) {
+            return { week: week, phase: calendar, source: 'calendar', ruling: null, overdue: false,
+                     noRuling: valid.length === 0, today: day };
+        }
+        var next = ISO_DAY.test(String(ruling.nextCheck || '')) ? ruling.nextCheck : null;
+        return { week: week, phase: byName[ruling.phase], source: 'ruling', ruling: ruling,
+                 overdue: !!(next && day > next), noRuling: false, today: day };
+    }
+
     var api = {
+        WITHDRAWAL_START: WITHDRAWAL_START,
+        WITHDRAWAL_PHASES: WITHDRAWAL_PHASES,
+        WITHDRAWAL_RULINGS: WITHDRAWAL_RULINGS,
+        withdrawalPhase: withdrawalPhase,
         FORM_CARD_MARKS: FORM_CARD_MARKS,
         KEVIN_CARD_MARKS: KEVIN_CARD_MARKS,
         FORM_CARD_CLAUSE: FORM_CARD_CLAUSE,
