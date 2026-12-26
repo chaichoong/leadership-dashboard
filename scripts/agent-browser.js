@@ -1916,17 +1916,21 @@ async function comboboxKind(page, selector) {
 //
 // `monacoSetValue` is the page-side half and takes only plain data, so it survives
 // being serialised into the browser and can be driven directly by a test.
-function monacoSetValue(arg) {
-  // A plan's selector may be a PLAYWRIGHT selector (`label:has-text("Day")`, `text=`,
-  // `>> nth=`), which Playwright resolves itself and `document.querySelector` cannot
-  // parse at all: it throws SyntaxError. The page cannot judge such a selector, so
-  // this says "not a code editor" and the ordinary fill, which does understand them,
-  // runs. KNOWN LIMIT: a Monaco box named by a Playwright selector is filled the
-  // ordinary way, so a code editor is given a plain CSS selector.
-  let el = null;
-  try { el = document.querySelector(arg.sel); }
-  catch (e) { return { kind: null, why: 'not a plain CSS selector, so the page cannot resolve it' }; }
-  if (!el) return { kind: null, why: 'no element matches the selector' };
+function monacoSetValue(a, b) {
+  // TWO WAYS IN, one body. Called with the step's selector (`page.evaluate`) it looks
+  // the element up itself. Called on an element handle (`handle.evaluate`) the page
+  // hands it the element first, which is how a PLAYWRIGHT selector gets here:
+  // `label:has-text("Day")`, `text=` and `>> nth=` are Playwright's own engines and
+  // `document.querySelector` cannot parse them at all, it throws SyntaxError. Those
+  // are resolved by Playwright and judged here, so a Monaco box reached by one is
+  // still set in ONE edit and never typed into.
+  const arg = b === undefined ? a : b;
+  let el = b === undefined ? null : a;
+  if (el === null) {
+    try { el = document.querySelector(arg.sel); }
+    catch (e) { return { kind: null, notCss: true, why: 'not a plain CSS selector: Playwright resolves it' }; }
+    if (!el) return { kind: null, why: 'no element matches the selector' };
+  }
   // WHICH box is the script box, and why nothing else is (the round-2 review of
   // PR #1099). The first version read `closest('.monaco-editor')`, so ANY input
   // inside the editor counted: filling its find box would have sent that word
@@ -1985,7 +1989,18 @@ async function monacoFill(page, selector, value) {
   // fill in the estate. Playwright's Page and Frame both have `evaluate`, so the real
   // route is untouched and a real Monaco box is never typed into by this door.
   if (!page || typeof page.evaluate !== 'function') return false;
-  const r = await page.evaluate(monacoSetValue, { sel: selector, text: String(value) });
+  let r = await page.evaluate(monacoSetValue, { sel: selector, text: String(value) });
+  if (r && r.notCss) {
+    // Playwright's own selector. Let IT find the element, then judge that element in
+    // the page. A handle we cannot get means the step's own fill will fail on the same
+    // selector and say so, so this returns false rather than inventing a reason.
+    let handle = null;
+    try {
+      if (typeof page.locator === 'function') handle = await page.locator(selector).first().elementHandle({ timeout: 5000 });
+    } catch (e) { handle = null; }
+    if (!handle) return false;
+    r = await handle.evaluate(monacoSetValue, { text: String(value) });
+  }
   if (!r || r.kind !== 'monaco') return false;
   if (r.why) throw new Error(`fill ${selector}: ${r.why}`);
   const got = String(r.got === undefined ? '' : r.got);

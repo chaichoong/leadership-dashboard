@@ -151,18 +151,41 @@ describe('a Monaco editor is filled in ONE edit and read straight back', () => {
     expect(b.model.getValue()).toBe(SCRIPT);
   });
 
-  // A plan may name a box with a PLAYWRIGHT selector, which document.querySelector
-  // cannot parse. Before this, every such fill in the estate died with
-  // "SyntaxError: 'label:has-text(\"Day\")' is not a valid selector" — it broke the
-  // UC47 rent form and the browser lane's own prepare/commit tests.
-  it('a Playwright selector the page cannot parse falls through to the ordinary fill', async () => {
-    const { page, model } = stubPage();
+  // A plan may name a box with a PLAYWRIGHT selector (`label:has-text("Day")`,
+  // `text=`, `>> nth=`), which document.querySelector cannot parse: it throws
+  // SyntaxError, which killed every such fill in the estate (the UC47 rent form and
+  // the browser lane's own prepare/commit tests). Playwright resolves its own
+  // selectors, so the element it finds is judged in the page and a Monaco box named
+  // that way is STILL set in one edit — never typed into, which was the whole point.
+  function playwrightSelectors(page, el) {
     const real = globalThis.document.querySelector;
     globalThis.document.querySelector = (sel) => {
-      if (sel.includes(':has-text')) throw new SyntaxError(`'${sel}' is not a valid selector`);
+      if (/:has-text|^text=|>> /.test(sel)) throw new SyntaxError(`'${sel}' is not a valid selector`);
       return real(sel);
     };
-    expect(await monacoFill(page, 'label:has-text("Day")', '12')).toBe(false);
+    page.locator = () => ({ first: () => ({ elementHandle: async () => (el === null ? null : {
+      evaluate: async (fn, arg) => fn(el, arg),
+    }) }) });
+  }
+
+  it('a Playwright selector is resolved by Playwright and the box is STILL set in one edit', async () => {
+    const { page, model } = stubPage();
+    playwrightSelectors(page, globalThis.document.querySelector('#host'));
+    expect(await monacoFill(page, 'label:has-text("Day")', SCRIPT)).toBe(true);
+    expect(model.getValue()).toBe(SCRIPT);
+  });
+
+  it('a Playwright selector naming an ordinary box still goes to the ordinary fill', async () => {
+    const { page, model } = stubPage();
+    playwrightSelectors(page, globalThis.document.querySelector('#find'));
+    expect(await monacoFill(page, 'text=Find', 'fetch(')).toBe(false);
+    expect(model.getValue()).toBe('old text');
+  });
+
+  it('a Playwright selector nothing can resolve falls through, it does not invent a reason', async () => {
+    const { page, model } = stubPage();
+    playwrightSelectors(page, null);
+    expect(await monacoFill(page, 'label:has-text("Day")', SCRIPT)).toBe(false);
     expect(model.getValue()).toBe('old text');
   });
 
