@@ -37,6 +37,45 @@ describe('retry-deferred decision table', () => {
   });
 });
 
+// 22 Nov 2026. The Mac was shut down while prod-sweep-weekly waited in the queue.
+// The queue wrote `waiter-stopped`, this sweep did not read that as a run that
+// never started, and the week's sweep was lost inside its own 300-minute window.
+describe('a job killed while waiting in the queue is owed its run', () => {
+  const event = {
+    job: 'prod-sweep-weekly', state: 'waiter-stopped', signal: 'SIGTERM',
+    waited_seconds: 4435.4, ts: '2026-11-22T12:16:04Z',
+  };
+  const sweepAt = (events) => {
+    const py = `
+import importlib.util, json, sys
+from datetime import datetime, timedelta
+spec = importlib.util.spec_from_file_location('rd', ${JSON.stringify(SWEEP)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+job, ref = "prod-sweep-weekly", datetime(2026, 11, 22, 13, 0)
+due = ref - timedelta(hours=2)
+cfg = {"cron": "0 11 * * 0", "maxLateMinutes": 300, "retryWhenDeferred": True}
+print(json.dumps(m.decide(job, cfg, ref, due=due, late=120.0, is_stale=False,
+    opted_in=True, has_label=True, succeeded=False,
+    defer_reason=m.deferred_since(job, m._aware(due), json.loads(sys.argv[1])),
+    ready=True, ready_why="ready", lock_holder=None, attempts=0, days_silent=7)))
+`;
+    const env = { ...process.env, TZ: 'Europe/London' };
+    return JSON.parse(execFileSync('python3', ['-c', py, JSON.stringify(events)], { encoding: 'utf8', env }));
+  };
+
+  it('is re-fired, and the reason names what happened', () => {
+    const [action, reason] = sweepAt([event]);
+    expect(action).toBe('retry');
+    expect(reason).toMatch(/waiter-stopped/);
+    // CONTROLS: a queue-timeout, another job, and a stop before the due time.
+    for (const other of [
+      { ...event, state: 'queue-timeout' },
+      { ...event, job: 'payment-run' },
+      { ...event, ts: '2026-11-22T10:55:00Z' },
+    ]) expect(sweepAt([other])[0]).toBe('skip-not-deferred');
+  });
+});
+
 describe('BACK-TEST: the two bugs this sweep\'s own dry run caught', () => {
   it('reads events into a LIST, not the generator jq.read_events() returns', () => {
     // Consumed once, the generator is empty for every later caller: the first
