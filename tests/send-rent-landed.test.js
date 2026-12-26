@@ -268,6 +268,44 @@ print(json.dumps({"r": {k: [v["refused"], v["sent"], v["reads"]] for k, v in out
     expect(r.submit).toMatch(/a RENT ARREARS card with no RENT CHECK KEY line.*annotate <this task> --note "RENT CHECK KEY: <tenancy id>:<that rent's due date, YYYY-MM-DD>:4"/);
   });
 
+  // Build 1424 (22 Dec 2026): a hand-typed key naming another tenancy had the bank read for the wrong house.
+  it('a key naming a tenancy the card is not linked to is refused at submit and at both sends, and no bank is read', () => {
+    const r = py(`
+OTHER = "recTenancyElseBbb"
+AD.note_not_checked = lambda *a, **k: None
+AD.query_records, AD.fetch_bank_lines_real = (lambda *a, **k: SE._rent_rows(*a, **k)), AD.fetch_bank_lines
+AD.fetch_bank_lines = lambda since, records=None: AD.fetch_bank_lines_real(since, records=records or SE._rent_rows)
+BANK[:] = []
+out = {}
+def go(tag, nm, notes, linked):
+    global CARD
+    CARD = dict(fields(nm), **{AF["notes"]: notes, aef.TASK_TENANCIES: linked})
+    e, t = run("email"), run("text")
+    out[tag] = {"email": [e["refused"], e["sent"], e["reads"]], "text": [t["refused"], t["sent"], t["reads"]],
+                "submit": AD.rent_paid_problem(nm, notes, "", linked)}
+key = lambda t, n: "RENT CHECK KEY: %s:%s:%d" % (t, OWED, n)
+ARREARS = "RENT ARREARS: Unit 9 - 1 Example Road"
+go("arrears", ARREARS, key(TENANCY, 4), [OTHER])
+go("late", NAME, key(TENANCY, 1), [OTHER])
+go("match", ARREARS, key(TENANCY, 4), [TENANCY])
+go("nolink", ARREARS, key(TENANCY, 4), [])
+go("two", ARREARS, key(TENANCY, 4), [OTHER, TENANCY])
+# The way out the refusal gives: the right key annotated under the wrong one.
+go("mended", ARREARS, key(OTHER, 4) + "\\n\\n[22 Dec 2026 — agent] " + key(TENANCY, 4), [TENANCY])
+print(json.dumps(out))`);
+    for (const k of ['arrears', 'late']) {
+      for (const door of ['email', 'text']) {
+        expect([k, door, r[k][door][0]]).toEqual([k, door, expect.stringMatching(/its RENT CHECK KEY names recTenancyLandAaa but the card is linked to recTenancyElseBbb: NOT CHECKED\. Nothing was sent\./)]);
+        expect([k, door, r[k][door][1], r[k][door][2]]).toEqual([k, door, [], []]);
+      }
+      expect(r[k].submit).toMatch(/its RENT CHECK KEY names recTenancyLandAaa but the card is linked to recTenancyElseBbb: NOT CHECKED\. Fix the key .*annotate.* or the Tenancies link, then submit again/);
+    }
+    for (const k of ['match', 'nolink', 'two', 'mended']) {
+      expect([k, r[k].submit]).toEqual([k, '']);
+      for (const door of ['email', 'text']) expect([k, door, r[k][door][0], r[k][door][1].length, r[k][door][2]]).toEqual([k, door, null, 1, ['rent', 'bank']]);
+    }
+  });
+
   it('only a rent chase card is read again: another rent lane card and an ordinary email touch no bank', () => {
     const r = py(`
 BANK[:] = [{"id": "recRentLineAaaaaa", "date": (date.today() - timedelta(days=1)).isoformat(), "amount": 500.0}]

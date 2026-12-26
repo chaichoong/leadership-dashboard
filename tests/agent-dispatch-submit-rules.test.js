@@ -286,6 +286,22 @@ print(json.dumps({"paid": paid, "part": part, "bounced": bounced, "nextCycle": n
   });
 });
 
+describe('a rent key is checked against the card\'s own tenancy at submit (build 1424, 22 Dec 2026)', () => {
+  it('a key naming another tenancy is refused before the bank is read; the same card linked to the key\'s tenancy lands', () => {
+    const r = py(`
+draft = email("Hello, your rent has not reached us. Could you let us know when it will be paid?", to="tenant@example.test", subject="Rent") + "\\n\\nTRACK RECORD: none found (searched tasks and Gmail)"
+def go(linked):
+    task("RENT ARREARS: Unit 1 - 7 Example Road", notes="RENT CHECK KEY: recTenancyAaaaaaa:" + day(-6) + ":4")
+    TASK["fields"]["fldmne4RYJU22ICub"] = linked
+    return submit(draft, type_="Correspondence")
+print(json.dumps({"wrong": go(["recTenancyBbbbbbb"]), "right": go(["recTenancyAaaaaaa"])}))`);
+    expect(r.wrong.err).toMatch(/its RENT CHECK KEY names recTenancyAaaaaaa but the card is linked to recTenancyBbbbbbb: NOT CHECKED/);
+    expect(r.wrong.bankCalls).toBe(0);
+    expect(r.right.err).toBeNull();
+    expect([r.right.status, r.right.bankCalls]).toEqual(['Approval', 1]);
+  });
+});
+
 describe('a cost that changes is written on the same card', () => {
   it('a fixed-cost card that changes the cost record with no RECORD line is refused; with the line, or the reason none is owed, it lands', () => {
     const r = py(`
