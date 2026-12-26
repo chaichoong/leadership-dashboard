@@ -151,6 +151,28 @@ describe('a Monaco editor is filled in ONE edit and read straight back', () => {
     expect(b.model.getValue()).toBe(SCRIPT);
   });
 
+  // A plan may name a box with a PLAYWRIGHT selector, which document.querySelector
+  // cannot parse. Before this, every such fill in the estate died with
+  // "SyntaxError: 'label:has-text(\"Day\")' is not a valid selector" — it broke the
+  // UC47 rent form and the browser lane's own prepare/commit tests.
+  it('a Playwright selector the page cannot parse falls through to the ordinary fill', async () => {
+    const { page, model } = stubPage();
+    const real = globalThis.document.querySelector;
+    globalThis.document.querySelector = (sel) => {
+      if (sel.includes(':has-text')) throw new SyntaxError(`'${sel}' is not a valid selector`);
+      return real(sel);
+    };
+    expect(await monacoFill(page, 'label:has-text("Day")', '12')).toBe(false);
+    expect(model.getValue()).toBe('old text');
+  });
+
+  // A page object with no evaluate is a stub or a locator-only wrapper, not a browser
+  // page: before this it threw "page.evaluate is not a function" on every fill.
+  it('a page with no evaluate falls through instead of throwing', async () => {
+    expect(await monacoFill({}, '#ed', 'hello')).toBe(false);
+    expect(await monacoFill(null, '#ed', 'hello')).toBe(false);
+  });
+
   it('the fill step reaches it before the typed and date routes, which are keystrokes', () => {
     const src = require('fs').readFileSync(resolve(ROOT, 'scripts/agent-browser.js'), 'utf8');
     const step = src.slice(src.indexOf("case 'fill':"), src.indexOf("case 'select':"));

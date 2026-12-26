@@ -1917,7 +1917,15 @@ async function comboboxKind(page, selector) {
 // `monacoSetValue` is the page-side half and takes only plain data, so it survives
 // being serialised into the browser and can be driven directly by a test.
 function monacoSetValue(arg) {
-  const el = document.querySelector(arg.sel);
+  // A plan's selector may be a PLAYWRIGHT selector (`label:has-text("Day")`, `text=`,
+  // `>> nth=`), which Playwright resolves itself and `document.querySelector` cannot
+  // parse at all: it throws SyntaxError. The page cannot judge such a selector, so
+  // this says "not a code editor" and the ordinary fill, which does understand them,
+  // runs. KNOWN LIMIT: a Monaco box named by a Playwright selector is filled the
+  // ordinary way, so a code editor is given a plain CSS selector.
+  let el = null;
+  try { el = document.querySelector(arg.sel); }
+  catch (e) { return { kind: null, why: 'not a plain CSS selector, so the page cannot resolve it' }; }
   if (!el) return { kind: null, why: 'no element matches the selector' };
   // WHICH box is the script box, and why nothing else is (the round-2 review of
   // PR #1099). The first version read `closest('.monaco-editor')`, so ANY input
@@ -1971,6 +1979,12 @@ const eol = (s) => String(s).replace(/\r\n/g, '\n');
 /** Set a Monaco editor's text in one edit and prove it landed.
  *  Returns false when `selector` is not a Monaco editor, so the ordinary fill runs. */
 async function monacoFill(page, selector, value) {
+  // A page with no `evaluate` is not a browser page at all: a stub, or a wrapper that
+  // carries only locators. There is no model to set and nothing to read back, so this
+  // says "not a code editor" and the ordinary fill runs, rather than throwing on every
+  // fill in the estate. Playwright's Page and Frame both have `evaluate`, so the real
+  // route is untouched and a real Monaco box is never typed into by this door.
+  if (!page || typeof page.evaluate !== 'function') return false;
   const r = await page.evaluate(monacoSetValue, { sel: selector, text: String(value) });
   if (!r || r.kind !== 'monaco') return false;
   if (r.why) throw new Error(`fill ${selector}: ${r.why}`);
