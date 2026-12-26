@@ -88,6 +88,8 @@ report. It should take minutes.
                                   its own routine since 2 Dec 2026, never holds the lock)
 11:00  prod-sweep-weekly slot     SUNDAYS ONLY — full browser walk
 13:00  inbound-triage + task-manager
+15:30  build-slot-afternoon routine  A SECOND approved Build card (Kevin, 4 Dec 2026, throughput
+                                  fix 3; late wake past 17:30 skips the day)
 17:00  inbound-triage + task-manager
 21:00  payment-run       slot     FRIDAYS ONLY — the week's payment list
        (uc-check 08:00 off since 27 Aug 2026; prospecting 09:15 parked 27 Sep 2026)
