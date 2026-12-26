@@ -1919,7 +1919,23 @@ async function comboboxKind(page, selector) {
 function monacoSetValue(arg) {
   const el = document.querySelector(arg.sel);
   if (!el) return { kind: null, why: 'no element matches the selector' };
-  const host = el.closest('.monaco-editor') || el.querySelector('.monaco-editor');
+  // WHICH box is the script box, and why nothing else is (the round-2 review of
+  // PR #1099). The first version read `closest('.monaco-editor')`, so ANY input
+  // inside the editor counted: filling its find box would have sent that word
+  // through setValue and replaced the whole script, and the read-back would still
+  // have matched. The target is the editor itself, the editor's OWN hidden text
+  // input (textarea.inputarea, Monaco's keyboard target), or a plain wrapper that
+  // holds one. Any other input inside the editor is NOT a code editor here, so the
+  // ordinary fill runs and types into that box, which is what the step asked for.
+  const isInput = (n) => {
+    const tag = String(n.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || n.isContentEditable === true;
+  };
+  const hasClass = (n, cls) => !!(n && n.classList && n.classList.contains(cls));
+  let host = null;
+  if (hasClass(el, 'monaco-editor')) host = el;
+  else if (isInput(el)) host = hasClass(el, 'inputarea') && el.closest ? el.closest('.monaco-editor') : null;
+  else if (el.querySelector) host = el.querySelector('.monaco-editor');
   if (!host) return { kind: null };
   const mon = window.monaco;
   if (!mon || !mon.editor) {
@@ -1930,22 +1946,24 @@ function monacoSetValue(arg) {
   const eds = (mon.editor.getEditors ? mon.editor.getEditors() : []) || [];
   for (const e of eds) {
     const n = e && e.getDomNode && e.getDomNode();
-    if (n && (n === host || n.contains(host) || host.contains(n))) { ed = e; break; }
+    if (n && (n === host || (n.contains && n.contains(host)) || (host.contains && host.contains(n)))) { ed = e; break; }
   }
-  if (!ed && eds.length === 1) ed = eds[0];
-  let model = ed && ed.getModel ? ed.getModel() : null;
+  // NEVER a fall-back. The earlier version took the only editor on the page, and
+  // the only model, when the target matched neither: that writes a script into
+  // whichever editor happens to be there, which is the same wrong write by another
+  // route. A page whose editor cannot be named writes nothing and says so.
+  if (!ed) {
+    return { kind: 'monaco', why: `this editor cannot be identified among the ${eds.length} on the page, `
+      + 'so nothing was written; it is never guessed from a lone editor' };
+  }
+  const model = ed.getModel ? ed.getModel() : null;
   if (!model) {
-    const ms = (mon.editor.getModels ? mon.editor.getModels() : []) || [];
-    // Exactly one, never a guess: picking one of several would write a script into
-    // whichever editor happened to be first.
-    if (ms.length === 1) model = ms[0];
-    else return { kind: 'monaco', why: `the editor's model cannot be identified (${eds.length} editor(s) `
-      + `and ${ms.length} model(s) on the page), so nothing was written` };
+    return { kind: 'monaco', why: 'the model of this editor cannot be identified, so nothing was written; '
+      + 'it is never guessed from a lone model on the page' };
   }
   model.setValue(arg.text);
   return { kind: 'monaco', got: model.getValue() };
 }
-
 // Line endings are the model's to choose: Monaco normalises them, so a file with
 // CRLF reads back with LF and that is not a difference in the script.
 const eol = (s) => String(s).replace(/\r\n/g, '\n');

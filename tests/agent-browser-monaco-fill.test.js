@@ -28,24 +28,42 @@ const SCRIPT = [
 ].join('\n');
 
 /** A page with one Monaco editor. `model` is a real little object, so setValue and
- *  getValue are the same pair of calls the browser makes. */
-function stubPage({ monaco = true, editors = 1, models = 1, mangle = null, host = true } = {}) {
+ *  getValue are the same pair of calls the browser makes.
+ *
+ *  Four selectors, because WHICH box the step names is the whole question (the
+ *  round-2 review of PR #1099):
+ *    #ed    a plain wrapper holding the editor  — the script box
+ *    #host  the .monaco-editor element itself   — the script box
+ *    #area  the editor's own textarea.inputarea — the script box
+ *    #find  the editor's find box               — an ordinary input, NOT the script box
+ */
+function stubPage({ monaco = true, editors = 1, models = 1, mangle = null, host = true, hostMatches = true } = {}) {
   const model = {
     text: 'old text',
     setValue(v) { this.text = mangle ? mangle(v) : v; },
     getValue() { return this.text; },
   };
-  const hostNode = { contains: (n) => n === hostNode };
-  const el = {
-    closest: (sel) => (host && sel === '.monaco-editor' ? hostNode : null),
+  const cls = (...names) => ({ contains: (c) => names.includes(c) });
+  const hostNode = { classList: cls('monaco-editor'), contains: (n) => n === hostNode };
+  const inside = (classes, tag) => ({
+    tagName: tag, classList: cls(...classes),
+    closest: (sel) => (sel === '.monaco-editor' ? hostNode : null),
     querySelector: () => null,
+  });
+  const wrapper = { tagName: 'DIV', classList: cls('wrap'), closest: () => null,
+    querySelector: (sel) => (host && sel === '.monaco-editor' ? hostNode : null) };
+  const nodes = {
+    '#ed': wrapper,
+    '#host': hostNode,
+    '#area': inside(['inputarea'], 'TEXTAREA'),
+    '#find': inside(['input'], 'INPUT'),
   };
-  hostNode.contains = (n) => n === hostNode;
   const edList = Array.from({ length: editors }, () => ({
-    getDomNode: () => hostNode, getModel: () => model,
+    getDomNode: () => (hostMatches ? hostNode : { contains: () => false }),
+    getModel: () => model,
   }));
   const modelList = Array.from({ length: models }, (_, i) => (i === 0 ? model : { getValue: () => '' }));
-  globalThis.document = { querySelector: (s) => (s === '#ed' ? el : null) };
+  globalThis.document = { querySelector: (s) => nodes[s] || null };
   globalThis.window = monaco
     ? { monaco: { editor: { getEditors: () => edList, getModels: () => modelList } } }
     : {};
@@ -78,9 +96,27 @@ describe('a Monaco editor is filled in ONE edit and read straight back', () => {
     expect(await monacoFill(page, '#ed', SCRIPT.replace(/\n/g, '\r\n'))).toBe(true);
   });
 
-  it('refuses rather than guessing when the model cannot be identified', async () => {
+  it('refuses rather than guessing when the editor cannot be identified', async () => {
     const { page } = stubPage({ editors: 0, models: 3 });
-    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/model cannot be identified/);
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/cannot be identified/);
+  });
+
+  // The two fall-backs the round-2 review of PR #1099 refused. Each one writes a
+  // script into whichever editor happens to be on the page, and the read-back of
+  // THAT editor passes, so the wrong write looks right.
+  it('never takes the only editor on the page when the target matches none of them', async () => {
+    const { page, model } = stubPage({ hostMatches: false });
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/never guessed from a lone editor/);
+    expect(model.getValue()).toBe('old text');
+  });
+
+  it('never takes the only model on the page when the editor has none', async () => {
+    const { page, model } = stubPage();
+    globalThis.window.monaco.editor.getEditors = () => [{ getDomNode: () => null, getModel: () => null }];
+    globalThis.window.monaco.editor.getModels = () => [model];
+    // That editor's DOM node is null, so it is not this editor either.
+    await expect(monacoFill(page, '#ed', SCRIPT)).rejects.toThrow(/cannot be identified/);
+    expect(model.getValue()).toBe('old text');
   });
 
   it('refuses when it is Monaco but window.monaco is out of reach, instead of typing it', async () => {
@@ -94,6 +130,25 @@ describe('a Monaco editor is filled in ONE edit and read straight back', () => {
     expect(await monacoFill(page, '#ed', 'hello')).toBe(false);
     const gone = stubPage();
     expect(await monacoFill(gone.page, '#missing', 'hello')).toBe(false);
+  });
+
+  // THE BUG THE ROUND-2 REVIEW OF PR #1099 FOUND. The editor's find box is an
+  // input that sits inside .monaco-editor, so `closest` called it the script box:
+  // searching for a word would have replaced the whole script with that word, and
+  // the read-back would have matched it. Only the editor's own text input counts.
+  it('the editor’s find box is an ordinary input, so the script is left alone', async () => {
+    const { page, model } = stubPage();
+    expect(await monacoFill(page, '#find', 'fetch(')).toBe(false);
+    expect(model.getValue()).toBe('old text');
+  });
+
+  it('the editor itself and its own textarea.inputarea are both the script box', async () => {
+    const a = stubPage();
+    expect(await monacoFill(a.page, '#host', SCRIPT)).toBe(true);
+    expect(a.model.getValue()).toBe(SCRIPT);
+    const b = stubPage();
+    expect(await monacoFill(b.page, '#area', SCRIPT)).toBe(true);
+    expect(b.model.getValue()).toBe(SCRIPT);
   });
 
   it('the fill step reaches it before the typed and date routes, which are keystrokes', () => {
