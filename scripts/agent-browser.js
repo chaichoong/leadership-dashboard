@@ -1901,6 +1901,123 @@ async function comboboxKind(page, selector) {
 // names, else #<name>TypeAheadId, else the one [role=listbox] inside its own .rbt wrapper. None: the step fails.
 // No list, no option, two, a refusal or a read-back that fails: a typed box is cleared, Escape is pressed only
 // when its own list is open, and the step fails, so a half-typed answer is never left behind.
+// ─── A CODE EDITOR TAKES ITS TEXT WHOLE, OR NOT AT ALL ───────────────
+//
+// Finding 20261118-agent-dispatch-1361. Filling Airtable's script editor typed the
+// text key by key, so Monaco's auto-indent cascaded down every line and Airtable
+// autosaved that version. The read-back was done by eye through the editor's find
+// box: 178 of 179 non-blank lines matched the repo file "modulo indentation", and
+// line 48 did not match at all with no way to say why. "Near-identical" is not a
+// script you can run, and the task sat on a tool wall for 23 days.
+//
+// A Monaco editor holds its text in a MODEL. Setting the model is ONE edit: no
+// keystrokes, so no auto-indent, no autocomplete and no bracket pairing. And the
+// model can be read straight back, so the insert is PROVED rather than eyeballed.
+//
+// `monacoSetValue` is the page-side half and takes only plain data, so it survives
+// being serialised into the browser and can be driven directly by a test.
+function monacoSetValue(a, b) {
+  // TWO WAYS IN, one body. Called with the step's selector (`page.evaluate`) it looks
+  // the element up itself. Called on an element handle (`handle.evaluate`) the page
+  // hands it the element first, which is how a PLAYWRIGHT selector gets here:
+  // `label:has-text("Day")`, `text=` and `>> nth=` are Playwright's own engines and
+  // `document.querySelector` cannot parse them at all, it throws SyntaxError. Those
+  // are resolved by Playwright and judged here, so a Monaco box reached by one is
+  // still set in ONE edit and never typed into.
+  const arg = b === undefined ? a : b;
+  let el = b === undefined ? null : a;
+  if (el === null) {
+    try { el = document.querySelector(arg.sel); }
+    catch (e) { return { kind: null, notCss: true, why: 'not a plain CSS selector: Playwright resolves it' }; }
+    if (!el) return { kind: null, why: 'no element matches the selector' };
+  }
+  // WHICH box is the script box, and why nothing else is (the round-2 review of
+  // PR #1099). The first version read `closest('.monaco-editor')`, so ANY input
+  // inside the editor counted: filling its find box would have sent that word
+  // through setValue and replaced the whole script, and the read-back would still
+  // have matched. The target is the editor itself, the editor's OWN hidden text
+  // input (textarea.inputarea, Monaco's keyboard target), or a plain wrapper that
+  // holds one. Any other input inside the editor is NOT a code editor here, so the
+  // ordinary fill runs and types into that box, which is what the step asked for.
+  const isInput = (n) => {
+    const tag = String(n.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || n.isContentEditable === true;
+  };
+  const hasClass = (n, cls) => !!(n && n.classList && n.classList.contains(cls));
+  let host = null;
+  if (hasClass(el, 'monaco-editor')) host = el;
+  else if (isInput(el)) host = hasClass(el, 'inputarea') && el.closest ? el.closest('.monaco-editor') : null;
+  else if (el.querySelector) host = el.querySelector('.monaco-editor');
+  if (!host) return { kind: null };
+  const mon = window.monaco;
+  if (!mon || !mon.editor) {
+    return { kind: 'monaco', why: 'this is a Monaco editor but window.monaco is not reachable from the '
+      + 'page, so its text can be neither set in one edit nor read back' };
+  }
+  let ed = null;
+  const eds = (mon.editor.getEditors ? mon.editor.getEditors() : []) || [];
+  for (const e of eds) {
+    const n = e && e.getDomNode && e.getDomNode();
+    if (n && (n === host || (n.contains && n.contains(host)) || (host.contains && host.contains(n)))) { ed = e; break; }
+  }
+  // NEVER a fall-back. The earlier version took the only editor on the page, and
+  // the only model, when the target matched neither: that writes a script into
+  // whichever editor happens to be there, which is the same wrong write by another
+  // route. A page whose editor cannot be named writes nothing and says so.
+  if (!ed) {
+    return { kind: 'monaco', why: `this editor cannot be identified among the ${eds.length} on the page, `
+      + 'so nothing was written; it is never guessed from a lone editor' };
+  }
+  const model = ed.getModel ? ed.getModel() : null;
+  if (!model) {
+    return { kind: 'monaco', why: 'the model of this editor cannot be identified, so nothing was written; '
+      + 'it is never guessed from a lone model on the page' };
+  }
+  model.setValue(arg.text);
+  return { kind: 'monaco', got: model.getValue() };
+}
+// Line endings are the model's to choose: Monaco normalises them, so a file with
+// CRLF reads back with LF and that is not a difference in the script.
+const eol = (s) => String(s).replace(/\r\n/g, '\n');
+
+/** Set a Monaco editor's text in one edit and prove it landed.
+ *  Returns false when `selector` is not a Monaco editor, so the ordinary fill runs. */
+async function monacoFill(page, selector, value) {
+  // A page with no `evaluate` is not a browser page at all: a stub, or a wrapper that
+  // carries only locators. There is no model to set and nothing to read back, so this
+  // says "not a code editor" and the ordinary fill runs, rather than throwing on every
+  // fill in the estate. Playwright's Page and Frame both have `evaluate`, so the real
+  // route is untouched and a real Monaco box is never typed into by this door.
+  if (!page || typeof page.evaluate !== 'function') return false;
+  let r = await page.evaluate(monacoSetValue, { sel: selector, text: String(value) });
+  if (r && r.notCss) {
+    // Playwright's own selector. Let IT find the element, then judge that element in
+    // the page. A handle we cannot get means the step's own fill will fail on the same
+    // selector and say so, so this returns false rather than inventing a reason.
+    let handle = null;
+    try {
+      if (typeof page.locator === 'function') handle = await page.locator(selector).first().elementHandle({ timeout: 5000 });
+    } catch (e) { handle = null; }
+    if (!handle) return false;
+    r = await handle.evaluate(monacoSetValue, { text: String(value) });
+  }
+  if (!r || r.kind !== 'monaco') return false;
+  if (r.why) throw new Error(`fill ${selector}: ${r.why}`);
+  const got = String(r.got === undefined ? '' : r.got);
+  if (eol(got) !== eol(value)) {
+    // Say WHERE, because "it does not match" is what cost 23 days.
+    // Both sides normalised, or the line numbers would be counted differently.
+    const a = eol(value).split('\n'), b = eol(got).split('\n');
+    let i = 0;
+    while (i < Math.max(a.length, b.length) && a[i] === b[i]) i += 1;
+    throw new Error(`fill ${selector}: the code editor did not take the text verbatim. `
+      + `${a.length} line(s) sent, ${b.length} read back; first difference at line ${i + 1}: `
+      + `sent ${JSON.stringify((a[i] || '').slice(0, 80))}, holds ${JSON.stringify((b[i] || '').slice(0, 80))}`);
+  }
+  return true;
+}
+
+
 async function fillCombobox(page, selector, value, kind) {
   const typed = kind === 'typed';
   const input = page.locator(selector).first();
@@ -2092,6 +2209,13 @@ async function runFrameStep(page, s, opts = {}) {
       if (await comboboxKind(scope, s.selector)) throw new Error(`refused: ${s.selector} is a dropdown typed into, which the robot does not fill inside a frame`);
       const iso = await isoForDateBox(scope, s.selector, v);
       assertFrameAllowed(s, frame, strayed);
+      // The same code editor, one frame down (finding 20261118-agent-dispatch-1361):
+      // a Frame has its own evaluate, so the one-edit insert and its read-back work
+      // here unchanged. The FRAME, not `scope`, which carries no evaluate of its own.
+      // Before the typed route, because typing is what cascaded the indentation.
+      if (await monacoFill(frame, s.selector, v)) {
+        return { do: s.do, executed: true, selector: s.selector, frame: s.frame };
+      }
       if (s.typed && !iso) { await handle.fill('', { timeout }); await handle.type(v, { delay: 40, timeout }); } else await handle.fill(iso || v, { timeout });
       if (iso) {
         const got = await handle.inputValue();
@@ -2186,6 +2310,11 @@ async function runSteps(page, steps, allowSubmit, confirm) {
           const v = String(fillTokens(s.value));
           // A combobox with a list (forms round 2) takes its value by the one option of that text in its own list.
           { const kind = await comboboxKind(page, s.selector); if (kind) { await fillCombobox(page, s.selector, v, kind); break; } }
+          // A code editor takes its text WHOLE, in one edit, and is read straight
+          // back (finding 20261118-agent-dispatch-1361). Before the date and typed
+          // routes, because both of those are keystrokes and keystrokes are what
+          // cascaded the indentation.
+          if (await monacoFill(page, s.selector, v)) break;
           const iso = await isoForDateBox(page, s.selector, v);
           if (iso) {
             await page.fill(s.selector, iso, { timeout: 20000 });
@@ -5626,7 +5755,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
+module.exports = { monacoSetValue, monacoFill, sendsToReplaceKey, frameTexts, runFrameStep, namedAnswer, hostAllowed, pickLinks, runSteps, assertNotCredential, secretValueReason, assertApproved, padelApproval, padelMembersProblem, SECRET_NAME_RE, loadSites, sessionVerdict, signedInProof, PROOF_TEXT_WINDOW,
                    recordLoginSite, signinTargets, signinOwner, signinDomain, readSitesFile, retiredSite, retiredRefusal, retiredSites, withRetiredRules, retiredResolverRules,
                    assertUploadable, assertConfirmable, UPLOAD_DIR, UPLOAD_EXTENSIONS, DOWNLOAD_DIR, persistSessionCookies,
                    signinHoldActive, takeSigninHold, releaseSigninHold, waitForSigninHold, HOLD_MAX_MS, isBotCheck,
