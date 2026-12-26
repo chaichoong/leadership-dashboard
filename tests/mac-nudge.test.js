@@ -55,6 +55,28 @@ describe('mac-nudge: one reminder per problem', () => {
   const raise = (openRef = '', now = NOW) => py(`(lambda f: (m.cmd_raise("memory", "fseventsd is using 14 GB", f), f.calls))(Fake("${openRef}"))`, env(now)).result[1];
   const clear = (openRef = '') => py(`(lambda f: (m.cmd_clear("memory", f), f.calls))(Fake("${openRef}"))`, env()).result[1];
 
+  // Finding 20261221-agent-dispatch-1767: the title is the only part Kevin reads on his
+  // phone, and it said "Restart the Mac mini today" for a leaking Chrome tab, which a
+  // restart is not needed for. mac-guard.sh's mem_advice writes the Chrome words.
+  const raiseText = (text) => py(
+    `(lambda f: (m.cmd_raise("memory", ${JSON.stringify(text)}, f), f.calls))(Fake(""))`, env(),
+  ).result[1].find((c) => c[0] === 'CREATE');
+
+  it('says reopen Chrome in the title when that is the fix, under the same key', () => {
+    const create = raiseText('MEMORY ALARM: Google Chrome He is using 9.0 GB, over its 4.0 GB limit. '
+      + 'A Chrome tab is leaking: quit and reopen Chrome, which frees it without a restart.');
+    expect(create[1]).toBe('Quit and reopen Chrome on the Mac mini: a tab is leaking memory');
+    expect(create[1]).not.toContain('Restart');
+    // Same key, so a later clear or again still finds it.
+    expect(create[2]).toContain('[mac-nudge memory]');
+  });
+
+  it('still says restart the Mac mini for a memory alarm that needs one', () => {
+    const create = raiseText('MEMORY ALARM: fseventsd is using 14.0 GB, over its 4.0 GB limit. '
+      + 'Restart the Mac today, or it will slow to a crawl.');
+    expect(create[1]).toBe('Restart the Mac mini today: memory is running out');
+  });
+
   it('makes one reminder carrying the reason and its marker', () => {
     const create = raise().find((c) => c[0] === 'CREATE');
     expect(create[1]).toBe('Restart the Mac mini today: memory is running out');

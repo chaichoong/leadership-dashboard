@@ -227,8 +227,21 @@ to_mb () {
 
 # $1 = percent of memory free, $2 = top rows, biggest first, as "MEM COMMAND".
 # Prints one MEMORY line. On a breach, sets MEM_ALARM_TEXT and returns 1.
+# The ADVICE for a breach, which is not the same for every program (finding
+# 20261221-agent-dispatch-1767). A Chrome renderer that has grown past its limit is a
+# leaking TAB: quitting and reopening Chrome frees it in seconds, and the Mac does not
+# need restarting at all. mac-guard sat red for two days telling Kevin to restart the
+# Mac for one, and the Monday restart then gave up on its own. top truncates the
+# command to 15 characters, so a renderer reads as "Google Chrome He".
+mem_advice () {
+  case "$1" in
+    "Google Chrome"*) echo "A Chrome tab is leaking: quit and reopen Chrome, which frees it without a restart." ;;
+    *) echo "Restart the Mac today, or it will slow to a crawl." ;;
+  esac
+}
+
 memory_verdict () {
-  local free="$1" rows="$2" alarm="" biggest="" mem name mb limit
+  local free="$1" rows="$2" alarm="" alarm_name="" biggest="" mem name mb limit
   while read -r mem name; do
     [ -z "$mem" ] && continue
     mb=$(to_mb "$mem") || continue
@@ -237,6 +250,7 @@ memory_verdict () {
     case "$name" in VBoxHeadless*) limit=$VM_LIMIT_MB ;; esac
     if [ -z "$alarm" ] && [ "$mb" -gt "$limit" ]; then
       alarm="$name is using $(gb_text "$mb"), over its $(gb_text "$limit") limit. One program that size is a leak (fseventsd reached 14.4 GB and froze the Mac on 22 Nov 2026)"
+      alarm_name="$name"
     fi
   done <<< "$rows"
   if ! [[ "$free" =~ ^[0-9]+$ ]]; then
@@ -252,7 +266,7 @@ memory_verdict () {
     alarm="only ${free}% of memory is free (the alarm is below ${FREE_FLOOR_PCT}%). Biggest: ${biggest:-unknown}"
   fi
   [ -z "$alarm" ] && return 0
-  MEM_ALARM_TEXT="MEMORY ALARM: $alarm. Restart the Mac today, or it will slow to a crawl."
+  MEM_ALARM_TEXT="MEMORY ALARM: $alarm. $(mem_advice "$alarm_name")"
   return 1
 }
 
