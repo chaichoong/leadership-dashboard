@@ -33,6 +33,10 @@ THE CHAIN (one daily run, in this order)
  10. bonus       a converted lead referred by a tenant, whose first rent has landed, puts £50
                  for that tenant on the Friday Payment Run list
  11. archive     a qualified lead we have not heard from for 180 days is archived
+ 13. roy list    every morning, one email to Roy (send-email.py roy-list, info@ to his own address) listing
+                 everyone who asked for a room and is still waiting, new since yesterday's list first,
+                 with the seven details he asked for (Kevin, 20 Nov 2026). It runs last, after screen and
+                 convert, and needs no opening. Emailed enquiries reach it through `record`.
  12. monitor     one Estate Status row (key tenant-chain): each step, when it last happened,
                  and what did NOT happen that should have. Kevin's condition for letting Roy
                  take tasks unasked: he can see it working.
@@ -47,6 +51,11 @@ Usage:
   tenant-leads.py openings                        what counts as an opening today
   tenant-leads.py status                          the chain monitor, computed, not written
   tenant-leads.py adverts                         the advert copy to post for today's openings
+  tenant-leads.py record --name N [--phone] [--email] [--dob YYYY-MM-DD] [--uc Yes|Applying|No|Unknown]
+                  [--uc-day 1-31] [--heard OPTION] [--referred-by TEXT] [--note TEXT] [--task REC]
+                  [--lead REC | --new] [--stage STAGE] [--dry-run]
+                                                  Customer Service puts an emailed room enquiry on the
+                                                  leads table (never emails anyone)
 Auth: ~/.config/od/airtable_pat (never printed).
 """
 
@@ -98,7 +107,7 @@ L = {  # Tenant Leads
     "stage": "fldRpqg93nUnBZLZy", "screening": "fld3djcL3Pf60GWyS", "lastContacted": "fldEma41pcggmWigd",
     "tenant": "fldH5J4SEXEIh0SYm", "royTask": "fldgRbFt08VdrymVH", "bonus": "fldm8vbIfeF8NveIf",
     "legacyRef": "fldKg8Y9IKV7xfuQI", "notes": "fld4jJYvUceieZfi3", "heardFrom": "fldeQgocKOksteeoR",
-    "cap": "fldNpufMz6nTzPDhY",
+    "cap": "fldNpufMz6nTzPDhY", "ucDay": "fldNrcTc2a6VoiK9J",
 }
 R = {  # Tenant Referrers
     "org": "fldO709oy06qsarDq", "type": "fldJHElViKNWjynR0", "area": "fldBNwAQHaZRwqYhV",
@@ -343,6 +352,13 @@ ROY_UNCLEAR_SHOW_DAYS = 7      # an unreadable line of Roy's stays on the monito
 OPEN_TASK_STATES = ("Completed", "Cancelled")
 QUALIFIED_STAGES = ("Qualified", "With Roy")
 BOOKED = "Viewing booked"
+# Roy's daily list of room enquiries (Kevin, 20 Nov 2026, approved build recCigVR9IC5dh1Sh): everyone who
+# asked for a room and is still waiting, new since yesterday's list first, emailed to Roy every morning.
+EMAIL_ENQUIRY = "Email enquiry"   # a person Customer Service recorded from an email (tenant-leads.py record)
+ROY_LIST_STAGES = ("New", "Qualified", "With Roy", BOOKED, SECURING, EMAIL_ENQUIRY)
+ROY_LIST_SEEN = os.path.expanduser("~/knowledge-os/logs/tenant-leads/roy-list-seen.json")
+RECORD_STAGES = ("Not looking", "Not suitable", "With Roy", BOOKED, SECURING)
+UC_WORDS = {"Yes": "yes", "Applying": "applying", "No": "no"}
 APPROVED = ("Approved as-is", "Approved with minor edits")
 SENT_RE = re.compile(r"^\[(\d{1,2} \w{3} \d{4})[^\]]*— send-email\] SENT: mail-out", re.M)
 PARTIAL_RE = re.compile(r"— send-email\] PARTIAL: mail-out")
@@ -519,7 +535,10 @@ def fetch_all(table, params=None):
         if offset:
             p["offset"] = offset
         d = api("GET", table, params=p)
-        out += d.get("records", [])
+        recs = d.get("records") if isinstance(d, dict) else None
+        if not isinstance(recs, list):      # an error reply is not an empty table (CLAUDE.md, 4 Nov 2026)
+            raise RuntimeError(f"Airtable read of {table} returned no records list: {str(d)[:200]}")
+        out += recs
         offset = d.get("offset")
         if not offset:
             return out
@@ -2002,6 +2021,90 @@ def approved_as_email(task):
     return not kinds or kinds[-1] == "Correspondence"
 
 
+# ─── Roy's daily enquiry list (Kevin, 20 Nov 2026) ───────────────────
+def ordinal(n):
+    n = int(n)
+    return f"{n}{'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def roy_list_people(leads):
+    """Everyone still waiting: a list stage and never a past applicant. Newest record first."""
+    on = [l for l in leads if sel(l["fields"].get(L["stage"])) in ROY_LIST_STAGES and not is_legacy(l)]
+    return sorted(on, key=lambda l: l.get("createdTime") or "", reverse=True)
+
+
+def roy_list_entry(i, lead, day):
+    f = lead["fields"]
+    ng = "not given"
+    dob = parse_day(f.get(L["dob"]))
+    age = f"yes ({age_on(dob, day)})" if dob and age_on(dob, day) >= 35 else f"no ({age_on(dob, day)})" if dob else ng
+    uc = UC_WORDS.get(sel(f.get(L["uc"])), ng)
+    ucday = f.get(L["ucDay"])
+    try:
+        ucday = f"the {ordinal(ucday)}" if ucday not in (None, "") and 1 <= int(ucday) <= 31 else ng
+    except (TypeError, ValueError):
+        ucday = ng
+    came = ", ".join(x for x in (sel(f.get(L["heard"])), str(f.get(L["referredName"]) or "").strip()) if x) or ng
+    rec = parse_day(lead.get("createdTime"))
+    return "\n".join([
+        f"{i}. {str(f.get(L['name']) or '').strip() or ng}",
+        f"- 35 or over: {age}",
+        f"- Universal Credit claim: {uc}",
+        f"- Mobile: {str(f.get(L['phone']) or '').strip() or ng}",
+        f"- Date of birth: {dob.strftime('%-d %B %Y') if dob else ng}",
+        f"- Email: {str(f.get(L['email']) or '').strip() or ng}",
+        f"- UC payment day: {ucday}",
+        f"- Came from: {came}" + (f", recorded {fmt_day(rec)}" if rec else ""),
+    ])
+
+
+def roy_list(leads, seen, day):
+    """(subject, body, new_ids, waiting_ids). `seen` is the seen file, or None on the first run, when
+    nobody is called new. Never carries Notes or Screening Notes."""
+    people = roy_list_people(leads)
+    listed = set((seen or {}).get("listed") or [])
+    first = seen is None
+    new = [l for l in people if not first and l["id"] not in listed]
+    waiting = [l for l in people if first or l["id"] in listed]
+    subject = f"Room enquiries: {fmt_day(day)} ({len(new)} new, {len(waiting)} waiting)"
+    parts = ["Hi Roy,", "Your daily list of room enquiries. Anything we were not told says not given."]
+    if first:
+        parts.append("This is the first daily list.")
+    parts.append("NEW SINCE YESTERDAY'S LIST")
+    parts.append("\n\n".join(roy_list_entry(i + 1, l, day) for i, l in enumerate(new))
+                 if new else "Nobody new since yesterday's list.")
+    parts.append("STILL WAITING")
+    parts.append("\n\n".join(roy_list_entry(i + 1, l, day) for i, l in enumerate(waiting))
+                 if waiting else "Nobody else is waiting.")
+    parts.append("If someone has found somewhere, is not interested or has a viewing booked, reply to this "
+                 "email and we will update the list.")
+    parts.append("Agile Lets (sent automatically every morning)")
+    return subject, "\n\n".join(parts) + "\n", [l["id"] for l in new], [l["id"] for l in waiting]
+
+
+def roy_list_seen():
+    """The seen file, or None when there is none yet (the first list). Unreadable RAISES: the step fails
+    and nothing is sent, rather than calling every old name new."""
+    try:
+        with open(ROY_LIST_SEEN) as fh:
+            d = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        raise RuntimeError(f"Roy's list seen-file is unreadable ({exc}); fix or remove {ROY_LIST_SEEN}")
+    if not isinstance(d, dict):
+        raise RuntimeError(f"Roy's list seen-file is not an object; fix or remove {ROY_LIST_SEEN}")
+    return d
+
+
+def save_roy_list_seen(state):
+    os.makedirs(os.path.dirname(ROY_LIST_SEEN), exist_ok=True)
+    tmp = ROY_LIST_SEEN + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh, indent=1, sort_keys=True)
+    os.replace(tmp, ROY_LIST_SEEN)
+
+
 # ─── the monitor ─────────────────────────────────────────────────────
 def monitor(data, day, opens, run_notes):
     """Each step, the last time it happened, and what did NOT happen that should have.
@@ -2258,6 +2361,16 @@ def monitor(data, day, opens, run_notes):
           + "; ".join(f'{email_of(f.get(O["email"]))} said "{str(f.get(O["how"]) or "")[:80]}"' for f in flagged)
           + ". In the Email Opt-outs table, set Decision to Opted out or Not an opt-out.") if flagged else "None waiting.")
 
+    try:
+        rl = roy_list_seen()
+        last = parse_day((rl or {}).get("lastSent"))
+        rl_note = (f"{rl.get('lastNew', 0)} new, {rl.get('lastWaiting', 0)} waiting" if last else
+                   "Not sent yet.")
+        step("roy-list", "Roy's daily enquiry list", last,
+             "ok" if last == day else "warn" if last else "idle", rl_note)
+    except RuntimeError as exc:
+        step("roy-list", "Roy's daily enquiry list", None, "fail", str(exc)[:300])
+
     owed = [l for l in data["leads"] if bonus_due(data, l)]
     step("bonus", "£50 referral bonuses", None, "warn" if owed else "ok",
          f"{len(owed)} bonus(es) earned but not on the Payment Run" if owed else "None earned and unlisted.")
@@ -2501,6 +2614,53 @@ class Writer:
     def roy_state(self):
         return roy_state_file()
 
+    def roy_list_seen(self):
+        return roy_list_seen()
+
+    def create_lead(self, fields):
+        self.note(f"create lead ({EMAIL_ENQUIRY})")
+        if self.dry:
+            return "recDRYRUN"
+        out = api("POST", T_LEADS, {"records": [{"fields": fields}], "typecast": True,
+                                    "returnFieldsByFieldId": True})
+        rid = ((out.get("records") or [{}])[0]).get("id")
+        if not rid:
+            raise RuntimeError(f"the lead was not created: {str(out)[:200]}")
+        return rid
+
+    def update_lead(self, rid, fields, notes_seen):
+        """Fill-blanks update, keyed by field id on both sides. A Notes value that reads blank by id
+        while the listing showed text is a STOP (28 Sep 2026: a PATCH wiped three Descriptions)."""
+        self.note(f"update lead {rid}")
+        if self.dry:
+            return
+        cur = api("GET", f"{T_LEADS}/{rid}", params={"returnFieldsByFieldId": "true"})
+        if not isinstance(cur, dict) or not isinstance(cur.get("fields"), dict):
+            # An error reply is not a lead with blank Notes (CLAUDE.md, 4 Nov 2026): never PATCH on it.
+            raise RuntimeError(f"STOP: {rid} read-back returned no fields: {str(cur)[:200]}; nothing written")
+        now_notes = str(cur["fields"].get(L["notes"]) or "")
+        if notes_seen.strip() and not now_notes.strip():
+            raise RuntimeError(f"STOP: {rid} Notes read blank by id but the listing showed text; nothing written")
+        if now_notes.strip() != notes_seen.strip():
+            raise RuntimeError(f"STOP: {rid} Notes changed since the read; rerun")
+        api("PATCH", T_LEADS, {"records": [{"id": rid, "fields": fields}], "typecast": True})
+
+    def save_roy_list_seen(self, state):
+        if not self.dry:
+            save_roy_list_seen(state)
+
+    def roy_list(self, key, subject, body):
+        """Roy's daily enquiry list, through send-email.py roy-list (it can only mail Roy)."""
+        self.note(f"email Roy: {subject}")
+        if self.dry:
+            self.plan.append(body)
+            return
+        import subprocess
+        p = subprocess.run([sys.executable, os.path.join(HERE, "send-email.py"), "roy-list", "--key", key,
+                            "--subject", subject], input=body, capture_output=True, text=True, timeout=180)
+        if p.returncode != 0:
+            raise RuntimeError("Roy's list not sent: " + (p.stderr.strip() or p.stdout.strip())[:300])
+
     def save_roy_state(self, state):
         if not self.dry:
             save_roy_state(state)
@@ -2544,7 +2704,7 @@ class Writer:
 
 # ─── the daily run ───────────────────────────────────────────────────
 STEPS = ("replies", "roy", "screen", "mail-out", "past-mail", "referral", "viewings", "move-in", "docs-in", "rooms",
-         "keep-warm", "settle", "convert", "bonus", "archive")
+         "keep-warm", "settle", "convert", "bonus", "archive", "roy-list")
 
 
 def run(data, day, w, only=None, replies=None, roy_inbox=None):
@@ -3026,7 +3186,8 @@ def run(data, day, w, only=None, replies=None, roy_inbox=None):
         rows = []
         for l in data["leads"]:
             f = l["fields"]
-            if sel(f.get(L["stage"])) not in ("Qualified", "With Roy", BOOKED, SECURING, "Past applicant", "New"):
+            if sel(f.get(L["stage"])) not in ("Qualified", "With Roy", BOOKED, SECURING, "Past applicant", "New",
+                                               EMAIL_ENQUIRY):
                 continue
             keys = {digits(f.get(L["phone"])), email_of(f.get(L["email"]))} - {""}
             for t in tenants:
@@ -3070,12 +3231,128 @@ def run(data, day, w, only=None, replies=None, roy_inbox=None):
         w.patch_leads(rows)
         return f"{len(rows)} archived" if rows else ""
 
+    def do_roy_list():
+        # Runs after screen and convert, so it lists today's state; it needs no openings and no scope.
+        seen = w.roy_list_seen()                 # unreadable raises: the step fails, nothing is sent
+        subject, body, new_ids, waiting_ids = roy_list(data["leads"], seen, day)
+        w.roy_list(f"roy-list:{day.isoformat()}", subject, body)
+        listed = set((seen or {}).get("listed") or []) | set(new_ids) | set(waiting_ids)
+        w.save_roy_list_seen({"listed": sorted(listed), "lastSent": day.isoformat(),
+                              "lastNew": len(new_ids), "lastWaiting": len(waiting_ids)})
+        return f"list {'drafted (dry run)' if w.dry else 'sent'} to Roy: {len(new_ids)} new, {len(waiting_ids)} waiting"
+
     fns = dict(zip(STEPS, (do_replies, do_roy, do_screen, do_mailouts, do_pastmail, do_referrals, do_viewings,
-                           do_movein, do_docs_in, do_rooms, do_keepwarm, do_settle, do_convert, do_bonus, do_archive)))
+                           do_movein, do_docs_in, do_rooms, do_keepwarm, do_settle, do_convert, do_bonus, do_archive,
+                           do_roy_list)))
     for label in STEPS:
         if only in (None, label):
             guard(label, fns[label])
     return opens, notes, failures
+
+
+# ─── record: an emailed room enquiry onto the leads table (Customer Service) ───
+def read_leads():
+    leads = fetch_all(T_LEADS)
+    if len(leads) < 100:
+        raise RuntimeError(f"control failed: leads read returned {len(leads)} rows (expected 100+); "
+                           "the read is broken, not the table empty")
+    return leads
+
+
+def record_match(leads, a):
+    """(lead, refusal). A phone or email match is the same person; a name-only match is a question."""
+    phone, mail, name = digits(a.phone), email_of(a.email), norm_name(a.name)
+    if a.lead:
+        hit = [l for l in leads if l["id"] == a.lead]
+        return (hit[0], None) if hit else (None, f"no lead {a.lead} on the leads table")
+    hits = [l for l in leads if (phone and digits(l["fields"].get(L["phone"])) == phone)
+            or (mail and email_of(l["fields"].get(L["email"])) == mail)]
+    if len({l["id"] for l in hits}) > 1:
+        return None, "two different leads match: " + " and ".join(sorted({l["id"] for l in hits}))
+    if hits:
+        return hits[0], None
+    if a.new:
+        return None, None
+    named = [l for l in leads if name and norm_name(l["fields"].get(L["name"])) == name]
+    if named:
+        rid = named[0]["id"]
+        return None, f"possible same person as {rid}: rerun with --lead {rid} or --new"
+    return None, None
+
+
+def record_fields(a):
+    """The fields the arguments give, keyed by field id (blank arguments give nothing)."""
+    f = {}
+    if a.name:
+        f[L["name"]] = a.name.strip()
+    if a.phone:
+        f[L["phone"]] = a.phone.strip()
+    if a.email:
+        f[L["email"]] = a.email.strip()
+    if a.dob:
+        dob = date.fromisoformat(a.dob)
+        f[L["dob"]] = dob.isoformat()
+        f[L["turns35"]] = add_years(dob, 35).isoformat()
+    if a.uc:
+        f[L["uc"]] = a.uc
+    if a.uc_day:
+        f[L["ucDay"]] = int(a.uc_day)
+    if a.referred_by:
+        f[L["referredName"]] = a.referred_by.strip()
+    return f
+
+
+def record(a, leads, w, day):
+    """Returns (result dict, exit code). Writes through the Writer, so --dry-run writes nothing."""
+    if a.uc_day is not None and not 1 <= int(a.uc_day) <= 31:
+        return {"action": "refused", "lead": None, "kept": [], "why": "--uc-day must be 1 to 31"}, 2
+    if a.dob:
+        try:
+            date.fromisoformat(a.dob)
+        except ValueError:
+            return {"action": "refused", "lead": None, "kept": [], "why": "--dob must be YYYY-MM-DD"}, 2
+    lead, why = record_match(leads, a)
+    if why:
+        return {"action": "refused", "lead": None, "kept": [], "why": why}, 2
+    stamp = f"[{fmt_day(day)} — record]"
+    task = f" (task {a.task})" if a.task else ""
+    given = record_fields(a)
+    if lead is None:
+        if a.stage:
+            return {"action": "refused", "lead": None, "kept": [],
+                    "why": "--stage sets the stage of an existing lead only (give --lead)"}, 2
+        given[L["stage"]] = EMAIL_ENQUIRY
+        given[L["heard"]] = a.heard or "Referrer"
+        given[L["consent"]] = False
+        given[L["notes"]] = f"{stamp} {a.note or 'room enquiry by email'}{task}"
+        rid = w.create_lead(given)
+        return {"action": "created", "lead": rid, "kept": [], "why": ""}, 0
+    if a.stage and a.stage not in RECORD_STAGES:
+        return {"action": "refused", "lead": lead["id"], "kept": [],
+                "why": f"--stage may only be one of: {', '.join(RECORD_STAGES)}"}, 2
+    f = lead["fields"]
+    if a.heard:
+        given[L["heard"]] = a.heard
+    write, kept = {}, []
+    for fid, val in given.items():
+        have = f.get(fid)
+        have_s = sel(have) if isinstance(have, dict) else have
+        if have_s in (None, "", []):
+            write[fid] = val
+        elif str(have_s).strip().lower() != str(val).strip().lower():
+            name = next((k for k, v in L.items() if v == fid), fid)
+            kept.append(f"{name}: kept {have_s!r}, given {val!r}")
+    if a.stage:
+        write[L["stage"]] = a.stage
+    notes_old = str(f.get(L["notes"]) or "")
+    line = f"{stamp} {a.note or 'room enquiry by email'}{task}"
+    if kept:
+        line += " Kept as set: " + "; ".join(kept) + "."
+    if a.stage:
+        line += f" Stage set to {a.stage}."
+    write[L["notes"]] = (notes_old.rstrip() + "\n" + line).strip()
+    w.update_lead(lead["id"], write, notes_old)
+    return {"action": "updated", "lead": lead["id"], "kept": kept, "why": ""}, 0
 
 
 def summary(mon, failures):
@@ -3089,11 +3366,27 @@ def summary(mon, failures):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["run", "openings", "status", "adverts"])
+    ap.add_argument("cmd", choices=["run", "openings", "status", "adverts", "record"])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", choices=STEPS, help="run one step (a manual re-run or a test); no status row")
+    for opt in ("--name", "--phone", "--email", "--dob", "--referred-by", "--note", "--task", "--lead"):
+        ap.add_argument(opt)
+    ap.add_argument("--uc", choices=["Yes", "Applying", "No", "Unknown"])
+    ap.add_argument("--uc-day", type=int)
+    ap.add_argument("--heard", choices=["SpareRoom", "OpenRent", "Gumtree", "Facebook", "Referrer", "Tenant referral",
+                                        "Past applicant", "Council", "Other"])
+    ap.add_argument("--new", action="store_true")
+    ap.add_argument("--stage")
     a = ap.parse_args(argv)
     day = today_london()
+    if a.cmd == "record":
+        if not a.name and not a.lead:
+            ap.error("record needs --name (or --lead to update one)")
+        if a.lead and a.new:
+            ap.error("give --lead or --new, not both")
+        result, code = record(a, read_leads(), Writer(a.dry_run), day)
+        print(json.dumps(result))
+        return code
     data = load(day)
     if a.cmd == "openings":
         print(json.dumps(openings(data, day), indent=2))
