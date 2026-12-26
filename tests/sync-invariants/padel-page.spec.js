@@ -131,7 +131,7 @@ async function mockPadel(page, { voteDelayMs = 0, voteStatuses = [], siClosedFro
       const body = req.postDataJSON();
       store.scoreBodies.push(body);
       const game = !!body.points;                                       // a single game (8 Dec 2026): its points, no feedback
-      store.levels.scores.unshift({ id: 900 + store.scoreBodies.length, on: body.played_on, a: body.team_a, b: body.team_b, sets: game ? [body.points] : body.sets, rated: body.rated, kind: body.kind || 'match', winner: 'a', finished: true, changes: {}, feedback: {}, enteredBy: body.entered_by, feedbackOpen: !game && body.rated, voted: [] });
+      store.levels.scores.unshift({ id: 900 + store.scoreBodies.length, on: body.played_on, a: body.team_a, b: body.team_b, sets: game ? [body.points] : body.sets, rated: body.rated, kind: body.kind || 'match', winner: 'a', finished: true, changes: {}, feedback: {}, enteredBy: body.entered_by, feedbackOpen: !game && body.rated && body.team_a.length === 2, voted: [] });   // singles: no feedback
       return reply(route, 200, { ...state(), admin });
     }
     if (path === '/api/matchday') {                                      // Stage 3: each POST shows the next state the test lined up
@@ -1096,6 +1096,43 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await nights.nth(0).locator('summary').click();
       await redrawWith(page, store, nights, 4, { ...night[3], id: 31, on: '2025-01-15' });
       expect(await isOpen(nights.nth(0))).toBe(false);
+    });
+
+    // Singles (Kevin, 20 Dec 2026): one player a side, sent as a match, shown as Singles, with no feedback form.
+    test('a singles match: one player a side, sent as a match of two, shown as "Singles" with no feedback form', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: [] } });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      await page.locator('[data-sf="a1"]').selectOption('2');            // a doubles pick first: never sent once it is singles
+      await page.locator('[data-sf="b1"]').selectOption('4');
+      await page.locator('#score-kind').selectOption('singles');
+      await expect(page.locator('#score-form .pair strong')).toHaveText(['Player 1', 'Player 2']);
+      await expect(page.locator('[data-sf="a1"]')).toHaveCount(0);
+      await expect(page.locator('[data-sf="b1"]')).toHaveCount(0);
+      await expect(page.locator('#score-form .note')).toContainText('same rules as doubles');
+      // The same player on both sides is refused on the phone, before anything is sent.
+      await page.locator('[data-sf="b0"]').selectOption('1');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('2');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect(page.locator('#toast')).toHaveText('Pick two different players.');
+      expect(store.scoreBodies).toHaveLength(0);
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="s1a"]').fill('6');
+      await page.locator('[data-sf="s1b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      expect(store.scoreBodies[0]).toEqual({ key: expect.any(String), entered_by: 1, played_on: today(), team_a: [1], team_b: [3], sets: [[6, 2], [6, 3]], rated: true });
+      const line = page.locator('#scores details.night').first().locator('li');
+      await expect(line).toContainText('Test Ann Singles 6-2 6-3 Test Cat');
+      await expect(page.locator('#scores [data-fb]')).toHaveCount(0);
+      // Back to doubles: the second pickers return, the players already picked kept.
+      await page.locator('[data-score-open]').click();
+      await page.locator('#score-kind').selectOption('singles');
+      await page.locator('#score-kind').selectOption('match');
+      await expect(page.locator('#score-form .pair strong')).toHaveText(['Pair 1', 'Pair 2']);
+      await expect(page.locator('[data-sf="a1"]')).toHaveCount(1);
+      await expect(page.locator('[data-sf="a0"]')).toHaveValue('1');
     });
 
     // Review of PR #1107: a page left open past midnight is offered the month that slid out of the last 30 days.
