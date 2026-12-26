@@ -28,7 +28,8 @@ Hourly, for each job that OPTED IN with `"retryWhenDeferred": true`:
   1. it was due, and is still inside its own maxLateMinutes window
   2. it has not already succeeded since that due time
   3. it actually DEFERRED since that due time (not merely "has not run yet" —
-     a job whose time simply has not come is not a missed job)
+     a job whose time simply has not come is not a missed job), or its wait in
+     the queue was killed by a signal before it ever started
   4. its preconditions are met RIGHT NOW (retrying into the same wall wastes
      the attempt and produces an alarm about a machine that is merely asleep)
   5. the queue lock is free, and it has not already been retried MAX_PER_DAY times
@@ -85,7 +86,9 @@ MISSED_DAYS_ESCALATE = 2
 # States that mean "the queue turned this job away because the machine was not
 # ready". Kept as a named set so a rename in job-queue.py is a loud test failure
 # rather than a sweep that quietly stops finding anything.
-DEFER_STATES = ("deferred-not-ready", "deferred-stale-precondition")
+# "waiter-stopped" is a job killed by a signal while still in the queue (the
+# shutdown of 22 Nov 2026): a run that never started, so it is owed one too.
+DEFER_STATES = ("deferred-not-ready", "deferred-stale-precondition", "waiter-stopped")
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +310,7 @@ def deferred_since(job, since, events):
             continue
         t = _ts(e.get("ts"))
         if t and t >= since:
-            return e.get("reason") or "deferred"
+            return e.get("reason") or e.get("state") or "deferred"
     return None
 
 
@@ -603,6 +606,24 @@ def selftest():
         # just because it is not opted in, or every job on the Mac becomes noise.
         ("no defer + not opted in -> silent",   d(defer_reason=None, opted_in=False),
          "skip-not-deferred"),
+    ]
+    # 22 Nov 2026: the Mac was shut down while prod-sweep-weekly waited in the
+    # queue. The event was not read as a defer, so the week's sweep was lost.
+    since = datetime(2026, 11, 22, 11, 0).astimezone()
+
+    def stopped(job="prod-sweep-weekly", minutes=76):
+        ts = (since + timedelta(minutes=minutes)).isoformat()
+        return deferred_since("prod-sweep-weekly", since, [
+            {"job": job, "state": "waiter-stopped", "signal": "SIGTERM",
+             "waited_seconds": 4435.4, "ts": ts}])
+
+    cases = cases + [
+        ("waiter stopped by a signal since due -> owed a run, named as such",
+         stopped(), "waiter-stopped"),
+        ("another job's stopped waiter -> not this job's",
+         stopped(job="payment-run"), None),
+        ("waiter stopped before this due time -> already history",
+         stopped(minutes=-5), None),
     ]
     # The wiring check, with its own control: removing the flag from a job that
     # HAS it must fail, or the check is decoration.

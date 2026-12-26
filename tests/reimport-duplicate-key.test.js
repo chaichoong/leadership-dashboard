@@ -210,3 +210,138 @@ describe('no-reimport-duplicates names an account a human can open', () => {
     expect(r.violations[0].account).toBe('(unknown account)');
   });
 });
+
+// The bank id alone is not the whole key: a bank issues ONE transactionId for BOTH
+// legs of a transfer between two accounts it holds.
+//
+// Regression origin: finding 20261117-agent-dispatch-1339, raised 17 Nov 2026 and
+// re-raised on six mornings (high by 22 Dec). Read live on 23 Dec 2026, the check
+// reported 17 violations and 16 of them were Monese moves between Kevin's current
+// account and his Presents pot: one transactionId, +5 on one account and -5 on the
+// other, net zero, nothing double counted. The 17th was a 0.00 foreign-currency memo
+// line Lloyds sends beside a real charge. The invariant had failed on exit 1 every
+// morning since at least 1 Dec on a clean population, which buries the next real
+// re-import inside a count nobody reads.
+//
+// Back-tested: grouping on the bank id alone makes both of the first two tests below
+// report 1 violation, and the fixed check reports 0 against the live table where the
+// old one reported 17.
+const TRANSFER_LEGS = [
+  {
+    // The real 20 Dec 2026 pair, bank id 710185737.
+    id: 'rec293PuotcHwyjkk',
+    fields: {
+      '**Raw': raw('710185737', 5.0, '2026-12-20'),
+      '**Plaid TX ID': 'monese_pot--710185737',
+      'Account Alias (from **Account)': ['Monese Presents Pot'],
+      '**Account': ['recdQqXbLYkKIRbST'],
+      '**GBP': 5,
+      '**Date': '2026-12-20',
+    },
+  },
+  {
+    id: 'reccP9VRBngf71GlX',
+    fields: {
+      '**Raw': raw('710185737', -5.0, '2026-12-20'),
+      '**Plaid TX ID': 'monese_current--710185737',
+      'Account Alias (from **Account)': ['Monese Current'],
+      '**Account': ['rec5EllLDQ2QXGB5q'],
+      '**GBP': -5,
+      '**Date': '2026-12-20',
+    },
+  },
+];
+
+// The real 27 Oct 2026 Lloyds pair: a -37.43 charge and the 0.00 memo line carrying
+// its "44.60 EUR" conversion note. The memo carries no money, so it copies nothing.
+const ZERO_MEMO_LINE = [
+  {
+    id: 'rec7EUtyquuQLztAe',
+    fields: {
+      '**Raw': raw('VT263000354000390000195', -37.43, '2026-10-27'),
+      '**Plaid TX ID': 'lloyds--VT263000354000390000195-1',
+      'Account Alias (from **Account)': ['Lloyds Credit Card'],
+      '**Account': ['recPdnCnL0QvUQOiX'],
+      '**GBP': -37.43,
+      '**Date': '2026-10-27',
+    },
+  },
+  {
+    id: 'recAsVz9l8StGbpTY',
+    fields: {
+      '**Raw': raw('VT263000354000390000195', '-0.00', '2026-10-27'),
+      '**Plaid TX ID': 'lloyds--VT263000354000390000195-990',
+      'Account Alias (from **Account)': ['Lloyds Credit Card'],
+      '**Account': ['recPdnCnL0QvUQOiX'],
+      '**GBP': 0,
+      '**Date': '2026-10-27',
+    },
+  },
+];
+
+describe('no-reimport-duplicates is not red every morning on a clean population', () => {
+  it('never pairs the two legs of one transfer, which share a bank id and oppose in sign', async () => {
+    const r = await checkAgainst(TRANSFER_LEGS);
+    expect(r.violations).toHaveLength(0);
+    // Both rows still count as control, so a blind check cannot read as a pass.
+    expect(r.control).toBe(2);
+  });
+
+  it('never counts a 0.00 memo line as a copy of the charge it sits beside', async () => {
+    const r = await checkAgainst(ZERO_MEMO_LINE);
+    expect(r.violations).toHaveLength(0);
+    expect(r.control).toBe(2);
+  });
+
+  it('still catches a real re-import sitting among both of those shapes', async () => {
+    const r = await checkAgainst([...TRANSFER_LEGS, ...ZERO_MEMO_LINE, ...REIMPORT_PAIR]);
+    expect(r.violations).toHaveLength(1);
+    expect(r.violations[0].ids.sort()).toEqual(['recORIGINAL0001', 'recREIMPORT0001']);
+    expect(r.control).toBe(6);
+  });
+
+  it('names the account RECORD ids, so a pair cannot read as a transfer or a copy by its alias alone', async () => {
+    const r = await checkAgainst(SPLIT_ACCOUNT_PAIR);
+    expect(r.violations).toHaveLength(1);
+    // The Jul 2026 shape: one real bank account re-linked under a NEW account id, so
+    // the key must NOT be split by account.
+    expect(r.violations[0].account_ids.sort()).toEqual(['recACCOUNTNOALIAS', 'recACCOUNTWITHALIAS']);
+  });
+});
+
+// The DELETE script shares the invariant's key, and a wrong key there deletes money.
+//
+// scripts/delete-reimport-duplicates.py removes the newer copy of each group. Keyed on
+// the bank id alone it would have deleted the +5 leg of every Monese pot move, which is
+// real data, not a copy. The two keys must not drift, so this drives the real
+// duplicate_groups() out of that script's own source.
+describe('the delete script groups copies the same way the invariant does', () => {
+  const groupsOf = async (records) => {
+    const py = `
+import ast, json, re, sys
+src = open(${JSON.stringify(resolve(__dirname, '../scripts/delete-reimport-duplicates.py'))}).read()
+# Only the function definitions: the script's top level reads the PAT and the live table.
+tree = ast.parse(src)
+defs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+        and n.name in ("bank_id", "amount_key", "duplicate_groups")]
+assert len(defs) == 3, [d.name for d in defs]
+ns = {"re": re}
+exec(compile(ast.Module(body=defs, type_ignores=[]), "<defs>", "exec"), ns)
+records = json.loads(sys.argv[1])
+print(json.dumps([[r["id"] for r in g] for g in ns["duplicate_groups"](records).values() if len(g) > 1]))
+`;
+    const { stdout } = await run('python3', ['-c', py, JSON.stringify(records)],
+      { encoding: 'utf8', timeout: 30000 });
+    return JSON.parse(stdout.trim().split('\n').pop());
+  };
+
+  it('never groups the two legs of one transfer, and never a 0.00 memo line', async () => {
+    expect(await groupsOf([...TRANSFER_LEGS, ...ZERO_MEMO_LINE])).toEqual([]);
+  });
+
+  it('still groups a real re-import whose feed id changed on both sides', async () => {
+    const got = await groupsOf([...TRANSFER_LEGS, ...REIMPORT_PAIR]);
+    expect(got).toHaveLength(1);
+    expect(got[0].sort()).toEqual(['recORIGINAL0001', 'recREIMPORT0001']);
+  });
+});
