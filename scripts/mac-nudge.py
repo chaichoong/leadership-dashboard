@@ -20,9 +20,15 @@ THE RULES
   reminder says to get that repaired first.
 
 Usage:
-  mac-nudge.py raise <memory|restart> "what is wrong"
-  mac-nudge.py clear <memory|restart>
-  mac-nudge.py again <memory|restart>   # raise the last reason again, if one is on file
+  mac-nudge.py raise <memory|restart|claude-login|claude-login-down> "what is wrong"
+  mac-nudge.py clear <memory|restart|claude-login|claude-login-down>
+  mac-nudge.py again <memory|restart|claude-login|claude-login-down>   # raise the last reason again, if one is on file
+
+claude-login and claude-login-down (22 Dec 2026) are raised by claude-login-watch.py,
+from mac-guard.sh: the Mac's own Claude sign-in, which every phone door runs on, is
+near its end date (claude-login) or gone (claude-login-down, a key of its own so the
+break pings even while the earlier reminder is still open). Neither is a restart problem, so the broken-launchd-file wording that
+turns a reminder into "repair, then restart" never applies to it.
 """
 import datetime as dt
 import fcntl
@@ -42,7 +48,14 @@ QUIET_UNTIL = 8
 TITLES = {
     "memory": "Restart the Mac mini today: memory is running out",
     "restart": "Restart the Mac mini: its weekly restart did not happen",
+    "claude-login": "Renew the Mac mini's Claude sign-in: 1 minute at the Mac",
+    "claude-login-down": "Your phone's agent chats are down: renew the Mac mini's Claude sign-in",
 }
+# Problems whose fix is a restart. Only these get the "repair the launchd file
+# first" wording, because a restart is what would switch a broken job off.
+RESTART_FIXES = ("memory", "restart")
+# The words mac-guard.sh's mem_advice writes when the fix is Chrome, not a restart.
+CHROME_FIX = "quit and reopen Chrome"
 
 
 def reminders():
@@ -132,7 +145,7 @@ def cmd_raise(key, text, mb=None):
     now = now_local()
     state = load_state()
     entry = state.get(key) or {}
-    broken = broken_launchd_files()
+    broken = broken_launchd_files() if key in RESTART_FIXES else []
     open_ref = find_open(mb, key)
     # An open "restart" reminder is wrong the moment a launchd file breaks: obeying
     # it would switch that job off. Replace it with the "repair first" wording.
@@ -152,6 +165,13 @@ def cmd_raise(key, text, mb=None):
         return 0
     at = alert_time(now)
     title = TITLES[key]
+    # The TITLE is the only part Kevin reads on his phone, and a memory alarm is not
+    # always a restart (finding 20261221-agent-dispatch-1767). mac-guard says which fix
+    # it is in the alarm text; a leaking Chrome tab is fixed by reopening Chrome, so the
+    # title must not tell him to restart. Same key as any other memory alarm, so a
+    # clear or an again still finds the reminder it raised.
+    if key == "memory" and CHROME_FIX in text:
+        title = "Quit and reopen Chrome on the Mac mini: a tab is leaking memory"
     shown = text
     if broken:
         title = "Mac mini: ask Claude to repair %s, then restart" % broken[0]

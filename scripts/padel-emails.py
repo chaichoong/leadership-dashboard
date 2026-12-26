@@ -18,8 +18,10 @@ What each venue's email carries (read 8 Nov 2026):
     16:00-17:00". NO PRICE: Kevin's phone asks him for it (the price box opens by itself).
   * Nettla (Pulse Padel): "Court booking confirmed", "Tue 10 Nov, 19:30 - 20:30", "Total £34.60".
     "Public match confirmed" or "cancelled" is Kevin's own place in someone else's game: skipped.
-  * Playtomic (PDL from 1 Dec): no email seen yet. One is listed under "unread" with its subject, so
-    the first one shows in the log and its format gets added; it is never guessed.
+  * Playtomic (PDL from 1 Dec): "Booking Confirmation / Receipt", "Date 08/12/2026 Time 19:00-20:00",
+    "Paid £24.72". The game date is read only where "Date" is followed by "Time", never from "Payment
+    date". Other Playtomic mail (account emails such as "Confirm your email!") is skipped. Read 9 Dec
+    2026 from the first real one, booked 5 Dec.
 No name, address or message text is copied: only the fields above and the email's id.
 
 Usage: python3 scripts/padel-emails.py      writes ~/knowledge-os/logs/padel-paid/emails.json
@@ -85,8 +87,8 @@ def length(start, end):
     return b - a if b > a else None
 
 
-def pounds(text):
-    m = re.search(r"\bTotal\s*£\s*(\d{1,4}(?:\.\d{1,2})?)\b", text)
+def pounds(text, word="Total"):
+    m = re.search(r"\b" + word + r"\s*£\s*(\d{1,4}(?:\.\d{1,2})?)\b", text)
     return (round(float(m.group(1)) * 100) or None) if m else None     # £0.00 (paid with credit): no price, Kevin types it
 
 
@@ -141,7 +143,20 @@ def parse(msg):
             return {**out, "skip": "Nettla email not read (date or time missing, or the weekday disagrees)"}
         return {**out, "venue": "pp", "date": d.isoformat(), "start": m.group(4), "minutes": mins, "price_pence": pounds(text)}
     if "playtomic" in sender:
-        return {**out, "skip": "unread: Playtomic's format is not known yet", "subject": subject[:80]}
+        if not re.search(r"booking confirmation", subject, re.I):
+            return {**out, "skip": "not a Playtomic booking"}
+        if not re.search(r"\bPDL\b|Padel United", text, re.I):
+            return {**out, "skip": "a Playtomic club that is not ours"}
+        # Case-sensitive "Date ... Time", so "Payment date 05/12/2026, 14:12" is never the game day.
+        m = re.search(r"\bDate\s+(\d{2})/(\d{2})/(\d{4})\s+Time\s+(\d\d:\d\d)\s*-\s*(\d\d:\d\d)\b", text)
+        try:
+            d = date(int(m.group(3)), int(m.group(2)), int(m.group(1))) if m else None
+        except ValueError:
+            d = None
+        mins = length(m.group(4), m.group(5)) if m else None
+        if not (d and mins):
+            return {**out, "skip": "Playtomic email not read (date or time missing)"}
+        return {**out, "venue": "pdl", "date": d.isoformat(), "start": m.group(4), "minutes": mins, "price_pence": pounds(text, "Paid")}
     return {**out, "skip": "not a venue"}
 
 

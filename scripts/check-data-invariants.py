@@ -965,6 +965,31 @@ def _bank_tx_id(record):
     return match.group(1) if match else None
 
 
+def _signed_amount_key(record):
+    """The bank's own SIGNED amount for this row, as a comparable string.
+
+    A copy of one payment carries the same signed amount. The two legs of a
+    transfer between two of the bank's own accounts do not: they carry one
+    transactionId and opposite signs (finding 20261117-agent-dispatch-1339).
+
+    Read from the raw payload's transactionAmount.amount, which is the bank's own
+    figure, and fall back to **GBP. Returns (key, is_zero); key is None when
+    neither can be read, which groups such rows on the bank id alone rather than
+    losing the detection.
+    """
+    raw = record["fields"].get("**Raw") or ""
+    match = re.search(r'"transactionAmount"\s*:\s*\{[^}]*?"amount"\s*:\s*"?(-?[0-9.]+)"?', raw)
+    text = match.group(1) if match else record["fields"].get("**GBP")
+    if text is None or text == "":
+        return None, False
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None, False
+    # Normalised to pence so "-5.00", "-5" and -5.0 are one key.
+    return str(int(round(value * 100))), round(value, 2) == 0
+
+
 def check_reimport_duplicates(pat):
     """Same bank transaction imported twice — one real payment, two records.
 
@@ -986,27 +1011,58 @@ def check_reimport_duplicates(pat):
     pairs (two £56.99 Amazon charges on 20 Mar 2026 were real, not duplicates) — the
     bank id does not have that problem.
 
+    The bank id alone is not the whole key, though (finding 20261117-agent-dispatch-1339,
+    raised 17 Nov 2026 and re-raised on six mornings, high by 22 Dec). A bank issues ONE
+    transactionId for BOTH legs of a transfer between two accounts it holds, so every
+    Monese move between the current account and the Presents pot read as a duplicate
+    pair. Read live on 23 Dec 2026: 16 of 17 violations were those legs (+5 on one
+    account, -5 on the other, net zero), and the 17th was a 0.00 foreign-currency memo
+    line the bank sends beside a real charge. The invariant had failed on exit 1 every
+    morning since at least 1 Dec on a clean population, and a daily red that is always
+    wrong is a daily red nobody reads.
+
+    So the key is the bank id AND the SIGNED amount, and a row whose amount is zero is
+    never a copy of anything. A re-import copies one payment, so both copies carry the
+    same signed amount and still pair; transfer legs carry opposite signs and no longer
+    do. The key is deliberately NOT split by account: the Jul 2026 incident was a
+    re-link that landed the copies under a NEW account id, and tests/reimport-duplicate-key.js
+    pins that shape.
+
     Returns (violations, control_population).
     """
     records = scan_all(pat, TX, ["**Raw", "**Plaid TX ID",
                                  "Account Alias (from **Account)", "**Account",
                                  "**GBP", "**Date"])
-    by_bank_id = {}
+    by_key = {}
     control = 0
     for r in records:
         bank_id = _bank_tx_id(r)
         if not bank_id:
             continue
         control += 1
-        by_bank_id.setdefault(bank_id, []).append(r)
+        amount_key, is_zero = _signed_amount_key(r)
+        if is_zero:
+            continue
+        by_key.setdefault((bank_id, amount_key), []).append(r)
 
     violations = []
-    for bank_id, copies in by_bank_id.items():
+    for (bank_id, _amount_key), copies in by_key.items():
         if len(copies) < 2:
             continue
         alias = _first_alias(copies)
+        account_ids = []
+        for copy in copies:
+            linked = copy["fields"].get("**Account") or []
+            if isinstance(linked, str):
+                linked = [linked]
+            for rec in linked:
+                if rec and rec not in account_ids:
+                    account_ids.append(rec)
         violations.append({
             "account": alias,
+            # The account RECORD ids, not only the display alias: the false pairs this
+            # check used to report read identically to a real one without them.
+            "account_ids": account_ids,
             "date": copies[0]["fields"].get("**Date"),
             "amount": copies[0]["fields"].get("**GBP"),
             "copies": len(copies),
