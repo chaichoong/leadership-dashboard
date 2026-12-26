@@ -33,6 +33,36 @@ test.describe('Parked screens are hidden, not deleted', () => {
     expect(await hidden(page, '.view-tab[data-view="agents"]')).toBe(false);
   });
 
+  // Approved build rectLeK7A7ezANQje (Kevin, 1 Oct 2026): the Meetings Intake Apps Script is retired.
+  // The tab is hidden, not deleted, and a stuck meeting no longer draws a Fix button that calls it.
+  test('Tasks: the Meetings view is hidden, still opens by switchView, and cannot call the retired script', async ({ page }) => {
+    const scriptCalls = [];
+    // The Meetings Intake web app's id, or any repair call. The page's calendar feed is a different
+    // Apps Script and is not part of this retirement.
+    page.on('request', r => { if (/AKfycbz370Y29A3Wcak9|[?&]action=repair/.test(r.url())) scriptCalls.push(r.url()); });
+    await openOsPage(page, '/os/tasks/index.html');
+    // One meeting stuck at Summarised with no linked tasks: the state that used to draw the Fix
+    // button. Registered after the shared mock, so it wins for the Meetings table only.
+    await page.route('**/api.airtable.com/v0/*/tblNodbh9B3WLzCIK**', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ records: [{ id: 'recMeetStuck00001', fields: {
+        fldWSPqwJMMAA1mxm: 'Stuck test meeting', fldUKM6X8PFxbF1HU: 'Summarised',
+      } }] }),
+    }));
+    expect(await hidden(page, '.view-tab[data-view="meetings"]')).toBe(true);
+    expect(await page.evaluate(() => MEETINGS_SCRIPT_URL)).toBe('');
+    await page.evaluate(() => switchView('meetings'));
+    await page.waitForTimeout(1500);
+    expect(await hidden(page, '#view-meetings')).toBe(false);
+    // Control: the seeded meeting rendered, so an absent button is not an empty view.
+    await expect(page.locator('#view-meetings')).toContainText('Stuck test meeting');
+    expect(await page.locator('#view-meetings [onclick="repairStuckMeetings()"]').count()).toBe(0);
+    await page.evaluate(() => repairStuckMeetings());
+    await page.waitForTimeout(300);
+    expect(scriptCalls).toEqual([]);
+  });
+
   test('Operations Customers demo and the Systemisation pointer are hidden', async ({ page }) => {
     await openOsPage(page, '/os/operations/index.html');
     expect(await hidden(page, '.view-tab[data-tab="customers"]')).toBe(true);
