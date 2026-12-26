@@ -260,6 +260,13 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .apv-state.saving{background:var(--bg-subtle);color:var(--text-secondary)}
 .apv-state.saved{background:var(--success-bg);color:var(--success)}
 .apv-state.failed{background:var(--danger-bg);color:var(--danger)}
+/* The same words beside the buttons he tapped (finding 20261029-agent-dispatch-1129): on a long card the
+   strip at the top is off the screen, so a save that failed looked like a tap that did nothing. */
+.apv-state-near{display:flex;align-items:center;gap:10px;border-radius:var(--radius-md);padding:8px 12px;margin:0 0 8px;font-size:var(--fs-sm);font-weight:var(--fw-semibold)}
+.apv-state-near > span{min-width:0;overflow-wrap:anywhere}
+.apv-state-near.saving{background:var(--bg-subtle);color:var(--text-secondary)}
+.apv-state-near.failed{background:var(--danger-bg);color:var(--danger)}
+.apv-state-near .apv-undo{margin-left:auto;font-size:var(--fs-xs);background:var(--bg-surface);border:1px solid var(--border-default);border-radius:var(--radius-full);padding:4px 12px;cursor:pointer;color:var(--text-primary)}
 .apv-state .apv-state-name{font-weight:var(--fw-regular);color:var(--text-secondary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .apv-state .apv-undo{margin-left:auto;font-size:var(--fs-xs);background:var(--bg-surface);border:1px solid var(--border-default);border-radius:var(--radius-full);padding:4px 12px;cursor:pointer;color:var(--text-primary)}
 .apv-state .apv-undo:disabled{cursor:default;color:var(--text-muted)}   /* the Undo window has closed */
@@ -652,7 +659,7 @@ html.home-embed .main{max-width:none;margin:0;padding:0}
 <script src="../../js/mcp-tools-data.js?v=1"></script>
 <script src="../../js/sync-bar.js?v=6"></script>
 <!-- A tab older than the live page reloads instead of saving a decision (7 Oct 2026). -->
-<script src="../../js/page-freshness.js?v=1"></script>
+<script src="../../js/page-freshness.js?v=2"></script>
 <script>
 // ═══════════════════════════════════════════════════════════════════════
 // Constants
@@ -1054,9 +1061,11 @@ async function atFetch(tableId, fields, extraParams){
         // continue jumps to the while(offset) test, which on the FIRST page
         // (offset='') exited and returned [] as if the table were empty.
         for(let attempt=0;;attempt++){
-            res = await fetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}?${params}`,{
+            // Time-limited too: loadApprovals runs this inside a card's save lock (re-reads after a
+            // decision), and a page read that never answered held that card on "Saving..." for ever.
+            res = await atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}?${params}`,{
                 headers:{'Authorization':`Bearer ${PAT}`}
-            });
+            }, 'read');
             if(res.status===429 && attempt<4){ await new Promise(r=>setTimeout(r,1100)); continue; }
             break;
         }
@@ -1091,10 +1100,56 @@ async function atRetry429(doFetch){
         return res;
     }
 }
+// A request that never answers held the card on "Saving..." for ever, with its lock on, so every
+// later tap on it did nothing (finding 20261029-agent-dispatch-1129, path 2). Both single calls now
+// give up after APV_AT_TIMEOUT_MS. A write that timed out MAY still have landed, so its words never
+// say "nothing was saved": Try again re-reads the card first and refuses a card decided since.
+// Every Airtable call a save waits on goes through here (the list read, the comment, the attachment
+// upload too), so no single call can hold the save lock for ever. An upload carries a file, so it gets
+// APV_UPLOAD_TIMEOUT_MS instead.
+let APV_AT_TIMEOUT_MS = 20000;
+let APV_UPLOAD_TIMEOUT_MS = 90000;
+async function atTimedFetch(url, init, what, limitMs){
+    const ms = limitMs || APV_AT_TIMEOUT_MS;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    try {
+        // The body is read INSIDE the time limit (second review of PR 1121): the limit used to end when
+        // the headers arrived, so a body that stalled on res.json()/res.text() held the save lock for
+        // ever. The caller gets a Response already in memory, so its json()/text() cannot stall.
+        const res = await fetch(url, Object.assign({}, init, { signal: ctl.signal }));
+        const buf = await res.arrayBuffer();
+        return new Response([101, 204, 205, 304].includes(res.status) ? null : buf,
+            { status: res.status, statusText: res.statusText, headers: res.headers });
+    }
+    catch(e){
+        if(ctl.signal.aborted){
+            const secs = Math.round(ms / 1000);
+            const err = new Error(what === 'write'
+                ? `Airtable did not answer in ${secs} seconds, so the save is not confirmed: it may have saved. Try again checks the card first and never saves twice.`
+                : `Airtable did not answer in ${secs} seconds, so nothing was saved.`);
+            // A write that timed out MAY have landed: its card never says "Not saved" (apvSaveFailText).
+            if(what === 'write') err.unconfirmed = true;
+            throw err;
+        }
+        throw e;
+    } finally { clearTimeout(timer); }
+}
+// The words a failed save shows. A write that timed out may have landed, so it reads "Not confirmed",
+// never "Not saved" or "File not attached".
+function apvSaveFailText(phase, e){
+    const msg = (e && e.message) || String(e);
+    if(e && e.unconfirmed){
+        return phase === 'upload'
+            ? 'File upload not confirmed, so nothing was decided. ' + msg
+            : 'Not confirmed. ' + msg;
+    }
+    return phase === 'upload' ? 'File not attached, so nothing was decided. ' + msg : 'Not saved. ' + msg;
+}
 async function atFetchOne(tableId, recId){
-    const res = await atRetry429(() => fetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}/${recId}?returnFieldsByFieldId=true`,{
+    const res = await atRetry429(() => atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}/${recId}?returnFieldsByFieldId=true`,{
         headers:{'Authorization':`Bearer ${PAT}`}
-    }));
+    }, 'read'));
     if(res.status===401||res.status===403){ showAuthBar(); throw new Error('auth'); }
     if(!res.ok) throw new Error(await res.text());
     return res.json();
@@ -1112,11 +1167,14 @@ async function atCreate(tableId, fields){
 }
 
 async function atUpdate(tableId, recId, fields){
-    const res = await atRetry429(() => fetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}/${recId}`,{
+    const res = await atRetry429(() => atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${tableId}/${recId}`,{
         method:'PATCH',
         headers:{'Authorization':`Bearer ${PAT}`,'Content-Type':'application/json'},
         body: JSON.stringify({ fields, typecast:true, returnFieldsByFieldId:true })
-    }));
+    }, 'write'));
+    // A refused sign-in on a write is the sign-in bar and 'auth', as on a read (send-back round 2 on
+    // PR 1126: it was Airtable's raw JSON as "Not saved." with no bar).
+    if(res.status===401||res.status===403){ showAuthBar(); throw new Error('auth'); }
     if(!res.ok) throw new Error(await res.text());
     // A queue read that started before this write carries the task as it was: drop it (loadApprovals
     // checks the epoch), then tell the other copies.
@@ -1201,11 +1259,12 @@ if(APV_CHANNEL) APV_CHANNEL.onmessage = (e) => {
 // Best-effort Airtable record comment — same trail the Tasks drawer leaves.
 async function postTaskComment(taskId, text){
     try {
-        await fetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TBL}/${taskId}/comments`,{
+        // Awaited after a save, inside its lock: a comment that never answers gives up, never holds the card.
+        await atTimedFetch(`https://api.airtable.com/v0/${BASE_ID}/${TASKS_TBL}/${taskId}/comments`,{
             method:'POST',
             headers:{'Authorization':`Bearer ${PAT}`,'Content-Type':'application/json'},
             body: JSON.stringify({ text: String(text||'').slice(0,4000) })
-        });
+        }, 'comment');
     } catch(e){ console.warn('approval comment failed', e); }
 }
 
@@ -1734,7 +1793,7 @@ function apvFileToBase64(file){
 
 async function uploadOneApprovalAttachment(taskId, file){
     const b64 = await apvFileToBase64(file);
-    const res = await fetch(`https://content.airtable.com/v0/${BASE_ID}/${taskId}/${TF.attachments}/uploadAttachment`, {
+    const res = await atTimedFetch(`https://content.airtable.com/v0/${BASE_ID}/${taskId}/${TF.attachments}/uploadAttachment`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${PAT}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1742,7 +1801,7 @@ async function uploadOneApprovalAttachment(taskId, file){
             filename: file.name,
             file: b64,
         }),
-    });
+    }, 'write', APV_UPLOAD_TIMEOUT_MS);
     if(res.status===401||res.status===403){ showAuthBar(); throw new Error('auth'); }
     if(!res.ok) throw new Error(`${file.name}: Airtable refused the upload (${res.status})`);
 }
@@ -3153,8 +3212,9 @@ async function apvStepSay(taskId, cant){
     const t = allApprovals.find(x=>x.id===taskId);
     const ys0 = t ? apvYourStep(t) : null;
     // A robot's sign-in is cleared by the sign-in itself, never by a "done" line.
+    if(!t){ apvLeftQueue(taskId); return 'elsewhere'; }
     if(!ys0 || (ys0.robot && !cant)) return 'elsewhere';
-    if(_apvSaving.has(taskId)) return 'elsewhere';
+    if(_apvSaving.has(taskId)){ toast(APV_STILL_SAVING, APV_TELL_MS); return 'elsewhere'; }
     const el = document.getElementById('apvNote-'+taskId);
     const words = String(el && el.value || '').replace(/\s+/g, ' ').trim();
     const files = apvFilesFor(taskId).length + ((_apvDrafts[taskId] && _apvDrafts[taskId].uploaded) || []).length;
@@ -3201,9 +3261,19 @@ async function apvStepSay(taskId, cant){
         return 'saved';
     } catch(e){
         btns.forEach(b=>{ b.disabled = false; });
-        if(e.message==='auth') return 'auth';
+        if(e.message==='auth'){
+            // The sign-in bar alone is at the top of the page, off the screen from these buttons
+            // (send-back on PR 1126): a pop-up and the words beside the buttons, as the verdict cards have.
+            const said = "Not saved: the page's sign-in to Airtable has expired. Sign in at the top, then tap the button again. Your words are still in the box.";
+            apvStateStrip(taskId, 'failed', said);
+            toast(said, APV_TELL_MS);
+            return 'auth';
+        }
         console.error('step write failed', e);
-        toast('Not saved: ' + (e && e.message || e) + '. Your words are still in the box.');
+        // A timed-out write may have landed: it says "Not confirmed", never "Not saved".
+        const said = (e && e.unconfirmed ? 'Not confirmed: ' : 'Not saved: ') + String(e && e.message || e).replace(/[.\s]+$/, '') + '. Your words are still in the box.';
+        apvStateStrip(taskId, 'failed', said);
+        toast(said, APV_TELL_MS);
         return 'failed';
     } finally {
         _apvSaving.delete(taskId);
@@ -3566,7 +3636,7 @@ window.agRejectNow = agRejectNow;
 // mechanism, never a new one. Reject asks for confirmation first.
 function agDecide(taskId, outcome, remember){
     const t = allApprovals.find(x=>x.id===taskId);
-    if(!t) return;
+    if(!t){ apvLeftQueue(taskId); return; }
     if(APPROVAL_OUTCOMES.indexOf(outcome)===-1) return;
     const noteEl = document.getElementById('apvNote-'+taskId);
     const note = (noteEl && noteEl.value || '').trim();
@@ -3770,10 +3840,10 @@ window.apvStaleTab = apvStaleTab;
 }));
 async function applyApprovalDecision(taskId, outcome, remember, opts){
     opts = opts || {};
-    if(_apvSaving.has(taskId)) return 'elsewhere';
+    if(_apvSaving.has(taskId)){ toast(APV_STILL_SAVING, APV_TELL_MS); return 'elsewhere'; }
     _apvActedAt[taskId] = Date.now();   // the move that follows the save is made only if he has not moved since
     const t = allApprovals.find(x=>x.id===taskId);
-    if(!t) return 'elsewhere';
+    if(!t){ apvLeftQueue(taskId); return 'elsewhere'; }
     // Your step (7 Oct 2026): approved already. A verdict here would change nothing he meant
     // (a second approval) or undo his approval, so no route may write one: the card's own box,
     // the bulk bar, a carried note. Only "Done, here is the proof" or a knock-back acts on it.
@@ -3805,19 +3875,26 @@ async function applyApprovalDecision(taskId, outcome, remember, opts){
         const liveLmt = String(gf(live,TF.lmt)||'');
         const liveStatus = selName(gf(live,TF.status));
         if(liveStatus !== 'Approval'){
-            toast('Already decided elsewhere (Slack or the Tasks drawer). Reloading the queue.');
+            const msg = 'Already decided elsewhere (Slack or the Tasks drawer). Reloading the queue.';
+            toast(msg, APV_TELL_MS);
             await loadApprovals(); renderApprovals(); renderRegister();
+            apvStateStrip(taskId, 'failed', msg);   // a card still drawn says it where he tapped
             return 'elsewhere';
         }
         // Approved since it was drawn and put back as Your step: approving again is a no-op.
         if(apvYourStep({ outcome: selName(gf(live,TF.approvalOutcome)), agentOutput: gf(live,TF.agentOutput)||'' })){
-            toast('Already approved. This is your step now. Reloading the queue.');
+            const msg = 'Already approved, so nothing new was saved. This is your step now: use "Done, here is the proof".';
+            toast(msg, APV_TELL_MS);
             await loadApprovals(); renderApprovals(); renderRegister();
+            apvStateStrip(taskId, 'failed', msg);   // on the redrawn card too, where he tapped
             return 'elsewhere';
         }
         if(liveLmt !== String(t.lmt||'')){
-            toast('Not applying that. This task changed after it was shown here, so reload and read it again first.');
+            const msg = 'Not applying that. This task changed after it was shown here, so read it again first.';
+            toast(msg, APV_TELL_MS);
             await loadApprovals(); renderApprovals(); renderRegister();
+            // On the redrawn card too, beside its buttons. No Try again: that would decide a card he has not read.
+            apvStateStrip(taskId, 'failed', msg);
             return 'elsewhere';
         }
 
@@ -3939,13 +4016,16 @@ async function applyApprovalDecision(taskId, outcome, remember, opts){
         if(note && !opts.noCrossCheck && reasonKey !== 'Duplicate') apvCrossCheck(t, note, outcome, reasonKey);
         return 'saved';
     } catch(e){
-        if(e.message==='auth'){ btns.forEach(b=>{ b.disabled = false; }); return 'auth'; }
+        if(e.message==='auth'){
+            // The sign-in bar is at the top of the page; the card used to stay on "Saving..." (path 7).
+            apvShowFailed(taskId, "Not saved: the page's sign-in to Airtable has expired. Sign in at the top, then tap Try again.", outcome, remember, opts);
+            btns.forEach(b=>{ b.disabled = false; });
+            return 'auth';
+        }
         console.error('approval decision failed', e);
         // A failed write STAYS ON THE CARD until it works (finding 10). No
         // vanishing toast, no card that looks untouched.
-        apvShowFailed(taskId, phase === 'upload'
-            ? 'File not attached, so nothing was decided. ' + (e && e.message || e)
-            : 'Not saved. ' + (e && e.message || e), outcome, remember, opts);
+        apvShowFailed(taskId, apvSaveFailText(phase, e), outcome, remember, opts);
         btns.forEach(b=>{ b.disabled = false; });
         return 'failed';
     } finally {
@@ -4286,7 +4366,35 @@ function apvStateStrip(taskId, cls, text, extraHtml){
     strip.className = 'apv-state ' + cls;
     strip.setAttribute('data-apv-state', cls);
     strip.innerHTML = `<span>${esc(text)}</span>${extraHtml||''}`;
+    apvNearStrip(card, cls, text, extraHtml);
     return strip;
+}
+// The same words just above the card's buttons while it is saving or has failed, so he reads them
+// where he tapped. Nothing scrolls (no move he did not ask for): the words come to him instead.
+// It carries no data-apv-state, so the one strip every check reads stays the one at the top.
+function apvNearStrip(card, cls, text, extraHtml){
+    let near = card.querySelector('[data-apv-near]');
+    const actions = card.querySelector('.apv-actions');
+    if((cls !== 'saving' && cls !== 'failed') || !actions){ if(near) near.remove(); return; }
+    if(!near){ near = document.createElement('div'); near.setAttribute('data-apv-near', ''); near.setAttribute('role', 'status'); }
+    if(near.nextElementSibling !== actions) actions.parentNode.insertBefore(near, actions);
+    near.className = 'apv-state-near ' + cls;
+    near.innerHTML = `<span>${esc(text)}</span>${String(extraHtml||'').replace(/data-apv-retry\b/g, 'data-apv-retry-near')}`;
+}
+// Every exit that saves nothing says so for long enough to read (finding 1129: 2.5 seconds was easy to miss).
+const APV_TELL_MS = 6000;
+const APV_STILL_SAVING = 'Still saving your last answer on this card. Wait for Saved or Not saved.';
+// The card on screen is no longer in the page's list (paths 4 and 5): say so, then re-read the queue once.
+let _apvLeftReload = null;
+function apvLeftQueue(taskId){
+    toast('This card has left your queue on this page, so nothing was saved. Reloading the queue.', APV_TELL_MS);
+    if(_apvLeftReload) return _apvLeftReload;
+    _apvLeftReload = (async () => {
+        try { await loadApprovals(); renderApprovals(); renderRegister(); }
+        catch(e){ console.error('queue re-read after a card left it failed', e); toast('Could not reload the queue: ' + (e && e.message || e), APV_TELL_MS); }
+        finally { _apvLeftReload = null; }
+    })();
+    return _apvLeftReload;
 }
 function apvShowSaving(taskId, what){
     const card = document.querySelector(`[data-apv-card="${taskId}"]`);
@@ -4634,6 +4742,7 @@ function apvShowFailed(taskId, text, outcome, remember, opts){
     if(card) card.classList.remove('apv-saving');
     _apvRetry[taskId] = [outcome, remember, opts || {}];
     apvStateStrip(taskId, 'failed', text, `<button class="apv-undo" type="button" data-apv-retry onclick="apvRetry('${taskId}')">Try again</button>`);
+    toast(text, APV_TELL_MS);   // and a pop-up, wherever he is looking (path 1)
 }
 function apvRetry(taskId){
     const r = _apvRetry[taskId];
