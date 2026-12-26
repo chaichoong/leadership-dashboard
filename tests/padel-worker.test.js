@@ -1923,6 +1923,56 @@ describe('a score as a phone sends it (cleanScore)', () => {
   });
 });
 
+// ── Singles (Kevin, 20 Dec 2026: "I still think it's important to keep the levels changing every time we
+// play"): a match in sets with one player a side, moved by the same rules, each on their own level. ──
+describe('singles: one player a side', () => {
+  const p = (id, level, recent) => ({ id, level, recent });
+  it('a singles side is its player: the change is the one two pairs of equal players would get', () => {
+    const one = levelChanges({ a: [p(1, 3.05, 4)], b: [p(2, 2.76, 1)], sets: [[6, 2], [6, 3]] });
+    const pairs = levelChanges({ a: [p(1, 3.05, 4), p(3, 3.05, 4)], b: [p(2, 2.76, 1), p(4, 2.76, 1)], sets: [[6, 2], [6, 3]] }).changes;
+    expect(one.winner).toBe('a');
+    expect(one.changes).toEqual({ 1: pairs[1], 2: pairs[2] });
+    expect(one.changes).toEqual({ 1: 0.133, 2: -0.153 });       // the worked example: 3.05 beat 2.76 6-2 6-3
+  });
+  it('the side\'s level is the average for any size, so doubles is unchanged', () => {
+    const solo = pairChanges({ win: [p(1, 2, 20)], lose: [p(2, 4, 20)], margin: 1 });
+    const pairs = pairChanges({ win: [p(1, 2, 20), p(3, 2, 20)], lose: [p(2, 4, 20), p(4, 4, 20)], margin: 1 });
+    expect(solo).toEqual({ 1: pairs[1], 2: pairs[2] });
+    expect(solo[1]).toBeGreaterThan(0);
+    expect(levelChanges({ a: [p(1, 3.0, 20), p(2, 2.5, 0)], b: [p(3, 3.0, 0), p(4, 3.0, 20)], sets: [[6, 4], [6, 3]] }).changes).toEqual({ 1: 0.059, 2: 0.186, 3: -0.177, 4: -0.059 });
+  });
+  const people = [{ id: 1, name: 'Ann One' }, { id: 2, name: 'Bo Two' }, { id: 3, name: 'Cy Three' }, { id: 4, name: 'Di Four' }, { id: 5, name: 'Ed Five' }];
+  const levels = new Map([[1, 3], [2, 2.5], [3, 3], [4, 3], [5, null]]);
+  const dates = ['2026-11-27', '2026-11-28'];
+  const ok = { key: 'k-0000000001', entered_by: 1, played_on: '2026-11-27', team_a: [1], team_b: [3], sets: [[6, 2], [6, 3]] };
+  const clean = (extra, admin = false) => cleanScore({ ...ok, ...extra }, people, levels, dates, admin);
+  it('a singles score comes back clean; two different players, the same size each side, matches only', () => {
+    expect(clean({})).toEqual({ key: 'k-0000000001', playedOn: '2026-11-27', a: [1], b: [3], sets: [[6, 2], [6, 3]], rated: true, enteredBy: 1 });
+    expect(clean({ kind: 'match' }).a).toEqual([1]);
+    expect(clean({ team_b: [1] }).error).toBe('Pick two different players');
+    expect(clean({ team_b: [3, 4] }).error).toBe('Pick two different players');           // one against two
+    expect(clean({ team_a: [1, 2] }).error).toBe('Pick two pairs: four different players');
+    expect(clean({ team_b: [] }).error).toBe('Pick two different players');
+    expect(clean({ kind: 'p8', points: [5, 3], at: '19:30' }).error).toBe('Pick two pairs: four different players');   // the points games stay doubles
+    expect(clean({ entered_by: 2 }).error).toMatch(/Only someone who played/);
+    expect(clean({ entered_by: 0 }, true).error).toBeUndefined();                           // Kevin's phone
+    expect(clean({ sets: [[6, 2], [6, 3], [6, 2]] }).error).toMatch(/leave the third set empty/);
+    expect(clean({ team_b: [5] })).toEqual({ error: 'Ed Five has no level yet: pick one first, or tick Friendly', status: 409 });
+  });
+  it('match day never counts a singles side as a partnership', () => {
+    const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: {}, feedback: {} };
+    expect([...partnerCounts([m], '2026-12-01').values()]).toEqual([]);
+    expect([...partnerCounts([{ ...m, a: [1, 3], b: [2, 4] }], '2026-12-01').values()]).toEqual([1, 1]);   // the control: doubles counts
+  });
+  it('boards: a singles win is a match win, and never a partnership', () => {
+    const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: { 1: 0.1, 2: -0.1 }, feedback: {}, winChance: 0.4 };
+    const b = monthBoards({ matches: [m], sessions: [], attendance: [], month: '2026-12', today: '2026-12-20' });
+    expect(b.wins).toEqual([{ id: 1, won: 1, lost: 0 }]);
+    expect(b.partners).toEqual([]);
+    expect(b.giants).toEqual([{ on: '2026-12-20', win: [1], lose: [2], sets: [[6, 2], [6, 3]], chance: 0.4 }]);
+  });
+});
+
 describe('levels and scores on the live database shape (makeRepo SQL on SQLite)', () => {
   let t;
   let ids;
@@ -1975,6 +2025,26 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     expect(f.status).toBe(200);
     expect(f.json.levels.scores[0]).toMatchObject({ rated: false, changes: {}, feedbackOpen: false });
     expect(lv(f.json, ids[0])).toMatchObject({ level: 3, matches: 0 });
+  });
+
+  it('singles on the live shape: both levels move once, no feedback, the same match twice is refused, a delete undoes it', async () => {
+    await setAll([3.05, 2.76]);
+    const one = { team_a: [ids[0]], team_b: [ids[1]], sets: [[6, 2], [6, 3]] };
+    const r = await score(one);
+    expect(r.status).toBe(200);
+    expect([lv(r.json, ids[0]).level, lv(r.json, ids[1]).level]).toEqual([3.2, 2.6]);     // +0.153 and -0.158: both new, so both move fastest
+    expect(lv(r.json, ids[0])).toMatchObject({ matches: 1, last: 0.153 });
+    expect(lv(r.json, ids[1])).toMatchObject({ matches: 1, last: -0.158 });
+    expect(lv(r.json, ids[2])).toMatchObject({ matches: 0, last: null });                 // nobody else moved
+    const sc = r.json.levels.scores[0];
+    expect(sc).toMatchObject({ a: [ids[0]], b: [ids[1]], winner: 'a', finished: true, rated: true, feedbackOpen: false, changes: { [ids[0]]: 0.153, [ids[1]]: -0.158 } });
+    const fb = await t.call('/api/feedback', { match_id: sc.id, from_id: ids[1], votes: { [ids[0]]: 'higher' } });
+    expect(fb.status).toBe(400);
+    expect(fb.json.error).toBe('Feedback is for doubles matches');
+    expect((await score({ ...one, entered_by: ids[1], team_a: [ids[1]], team_b: [ids[0]], sets: [[2, 6], [3, 6]] })).status).toBe(409);   // the other player's copy
+    const del = await t.call('/api/admin', { action: 'score-delete', id: sc.id }, { admin: ADMIN });
+    expect(del.status).toBe(200);
+    expect([lv(del.json, ids[0]), lv(del.json, ids[1])].map((x) => [x.level, x.matches])).toEqual([[3.05, 0], [2.76, 0]]);
   });
 
   it('peer feedback: 2 matching votes move a player 0.05 once; a changed vote moves it back; only the four, only for 24 hours', async () => {
