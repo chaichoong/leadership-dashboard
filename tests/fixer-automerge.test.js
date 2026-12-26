@@ -146,18 +146,22 @@ describe('a merged workspace is torn down by the merge itself (finding 20261102-
   // nothing enforced it: on 2 Nov 2026 five merged fixer workspaces were still on disk, two of
   // them three and four weeks old. A run that hits its time ceiling never reaches its own step 5b.
   const drive = (snippet) => JSON.parse(execFileSync('python3', ['-c', `
-import importlib.util, json, os, stat, sys, tempfile
+import importlib.util, json, os, shutil, stat, subprocess, sys, tempfile
 spec = importlib.util.spec_from_file_location('fm', ${JSON.stringify(GATE)})
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-repo = tempfile.mkdtemp()
+repo = os.path.realpath(tempfile.mkdtemp())
 os.makedirs(os.path.join(repo, 'scripts'))
+sweeper = os.path.join(os.path.dirname(${JSON.stringify(GATE)}), 'worktree-sweep.py')
+if os.path.exists(sweeper): shutil.copy(sweeper, os.path.join(repo, 'scripts'))
+def git(*a): subprocess.run(['git', '-c', 'user.email=t@example.com', '-c', 'user.name=T', *a], cwd=repo, check=True, capture_output=True)
+git('init', '-q', '-b', 'trunk'); git('commit', '-q', '--allow-empty', '-m', 'base')
 log = os.path.join(repo, 'called.txt')
 sh = os.path.join(repo, 'scripts', 'worktree.sh')
 open(sh, 'w').write(chr(35) + '!/bin/bash' + chr(10) + 'echo "$@" >> ' + log + chr(10) + 'echo "removed the workspace"' + chr(10))
 os.chmod(sh, 0o755)
 m.REPO = repo
-def ws(topic):
-    os.makedirs(os.path.join(repo, '.claude', 'worktrees', topic), exist_ok=True)
+def ws(topic, branch):
+    git('worktree', 'add', '-q', os.path.join(repo, '.claude', 'worktrees', topic), '-b', branch)
 def called():
     return open(log).read().split() if os.path.exists(log) else []
 ${snippet}
@@ -165,7 +169,7 @@ ${snippet}
 
   it('runs worktree.sh done for the branch it just merged, and reports a refusal', () => {
     const r = drive(`
-ws('queue-fixes-2026-11-03')
+ws('queue-fixes-2026-11-03', 'fix/queue-fixes-2026-11-03')
 out = m.teardown_workspace('fix/queue-fixes-2026-11-03', '')
 print(json.dumps({'out': out, 'called': called()}))`);
     expect(r.out.topic).toBe('queue-fixes-2026-11-03');
@@ -174,10 +178,29 @@ print(json.dumps({'out': out, 'called': called()}))`);
     expect(r.called).toEqual(['done', 'queue-fixes-2026-11-03']);
   });
 
+  it('finds the folder by the branch it holds when the two names differ (rec59mnNSwe91VJtE)', () => {
+    const r = drive(`
+ws('queue-fixes-2026-11-10', 'fix/queue-fixes-2026-11-10-protected')
+out = m.teardown_workspace('fix/queue-fixes-2026-11-10-protected', '')
+print(json.dumps({'out': out, 'called': called()}))`);
+    expect(r.out.topic).toBe('queue-fixes-2026-11-10');
+    expect(r.out.removed).toBe(true);
+    expect(r.called).toEqual(['done', 'queue-fixes-2026-11-10']);
+  });
+
+  it('a sweep that gives no answer is reported as not removed, never raised', () => {
+    const r = drive(`
+if os.path.exists(os.path.join(repo, 'scripts', 'worktree-sweep.py')): os.remove(os.path.join(repo, 'scripts', 'worktree-sweep.py'))
+out = m.teardown_workspace('fix/anything', '')
+print(json.dumps({'out': out}))`);
+    expect(r.out.removed).toBe(false);
+    expect(r.out.say).toMatch(/gave no answer/);
+  });
+
   it('never touches content-engine-runtime or main, whatever the branch says', () => {
     const r = drive(`
-ws('content-engine-runtime')
-ws('main')
+ws('content-engine-runtime', 'content-engine-runtime')
+ws('main', 'main')
 a = m.teardown_workspace('content-engine-runtime', '')
 b = m.teardown_workspace('main', '')
 print(json.dumps({'a': a, 'b': b, 'called': called()}))`);

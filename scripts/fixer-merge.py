@@ -538,6 +538,10 @@ def teardown_workspace(branch, merge_output=""):
     worktree.sh done already REFUSES while anything would be lost - uncommitted files,
     commits that exist nowhere else, a branch not merged into origin/main - so a refusal
     is information and is reported, never forced past.
+
+    The folder is found by the branch it HOLDS (worktree-sweep.py branch), never guessed from
+    the branch name: folder queue-fixes-2026-11-10 held fix/queue-fixes-2026-11-10-protected
+    and was missed every time (approved build rec59mnNSwe91VJtE).
     """
     topic = branch.split("/", 1)[1] if "/" in branch else branch
     out = {"branch": branch, "topic": topic}
@@ -546,13 +550,22 @@ def teardown_workspace(branch, merge_output=""):
     if not topic or topic in ("main", "content-engine-runtime"):
         out["skipped"] = "never torn down: %s" % (topic or "no branch name")
         return out
-    path = os.path.join(REPO, ".claude", "worktrees", topic)
-    if not os.path.isdir(path):
+    r = sh([sys.executable, os.path.join(REPO, "scripts", "worktree-sweep.py"), "branch", branch],
+           timeout=360)
+    try:
+        told = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        told = {"removed": False, "say": "worktree-sweep.py gave no answer: "
+                                         + ((r.stderr or r.stdout or "").strip()[-300:] or "nothing said")}
+    if told.get("folder"):
+        out["topic"] = told["folder"]
+    if told.get("skipped") == "no workspace":
         out["skipped"] = "no workspace on disk"
+    elif told.get("skipped"):
+        out["skipped"] = told["skipped"]
     else:
-        r = sh(["bash", os.path.join(REPO, "scripts", "worktree.sh"), "done", topic], timeout=300)
-        out["removed"] = r.returncode == 0
-        out["say"] = (r.stdout or r.stderr or "").strip()[-400:]
+        out["removed"] = told.get("removed") is True
+        out["say"] = str(told.get("say") or "")[-400:]
     # The other side of the same shape, PR #871 on 2 Nov: gh could not delete the merged
     # branch BECAUSE a worktree still held it, and said so only in git's own words.
     if re.search(r"worktree|already checked out|cannot force update|cannot lock ref",
