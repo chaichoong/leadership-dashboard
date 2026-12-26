@@ -18,7 +18,7 @@ import worker from '../workers/padel/worker.js';
 import {
   parseMatchi, parsePulse, hoursFromStarts, londonParts, londonDates, londonMidnightMs, computeState,
   decideAlerts, handleRequest, makeRepo, cleanName, cleanSlots, alertText, venueConfig, callerKey,
-  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK,
+  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK, WAITING_MARK,
   levelChanges, matchResult, decayedLevel, cleanLevel, cleanScore, kFactor, expectedWin, setDone, FEEDBACK_MS,
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
@@ -430,7 +430,8 @@ function mapRepo() {
         const cur = b[`${step}_state`] ?? null;
         const ok = state === 'claimed' ? cur === null && b.paid_at === paidAt && (step === 'splitwise' || b.splitwise_state === 'done')
           : state === 'retry' ? cur === 'failed'
-          : state === 'resume' ? cur === 'failed' && String(b[`${step}_note`] || '').toLowerCase().includes('signed out of splitwise') : cur === 'claimed';
+          : state === 'resume' ? cur === 'failed' && (String(b[`${step}_note`] || '').toLowerCase().includes('signed out of splitwise')
+            || String(b[`${step}_note`] || '').toLowerCase().startsWith('waiting for splitwise')) : cur === 'claimed';
         if (!ok) return false;
         const to = state === 'retry' || state === 'resume' ? null : state;
         Object.assign(b, { [`${step}_state`]: to, [`${step}_at`]: to ? now : null, [`${step}_note`]: to ? note : null });
@@ -1295,6 +1296,10 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(r.json.booked[SLOT].paid.players).toEqual([k, b, c, d]);                                     // the split is still four ways
       const robot = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings[0];
       expect(robot.players.map((p) => p.name)).toEqual(['Test Kev', 'Test Ben', 'Test Cat', 'Test Dan']); // Splitwise still finds him
+      // The whole list goes with it, the removed player too: the robot's guard on a name one slip out (19 Dec 2026).
+      const roster = (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.people;
+      expect(roster.map((p) => p.id).sort((x, y) => x - y)).toEqual([b, c, d, k, s].sort((x, y) => x - y));
+      expect(roster.find((p) => p.id === b)).toEqual({ id: b, name: 'Test Ben' });
       // His phone can no longer tick or set venues, and no new booking can include him.
       expect((await t.call('/api/vote', { person_id: b, add: ['2026-10-31|18'] })).status).toBe(404);
       expect((await t.call('/api/person', { id: b, venues: ['si'] })).status).toBe(404);
@@ -1478,6 +1483,23 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect((await step('splitwise', 'resume')).json.changed).toBe(false);             // once
       expect((await t.call('/api/robot/paid', { slot: SLOT, step: 'splitwise', state: 'retry' }, { robot: ROBOT })).status).toBe(400);   // Retry stays Kevin's
     });
+
+    // Kevin, 19 Dec 2026: a player is added to Splitwise only once they owe money, so a booking held for
+    // one goes on by itself once they are added, with no Retry. Only the note's start counts.
+    it('the robot also resumes a Splitwise entry held only for a player not in the Splitwise group yet', async () => {
+      const [a, b] = await t.addPeople(['Test Ann', 'Test Bob']);
+      await book(a);
+      await t.call('/api/admin', { action: 'paid', slot: SLOT, price: 36, players: [a, b] }, { admin: ADMIN });
+      const step = (step, state, note) => t.call('/api/robot/paid', { slot: SLOT, step, state, note, paidAt: iso(NOW) }, { robot: ROBOT });
+      expect((await step('splitwise', 'claimed')).json.changed).toBe(true);
+      expect((await step('splitwise', 'failed', `Test Bob: not in the Splitwise group. ${WAITING_MARK}`)).json.changed).toBe(true);
+      expect((await step('splitwise', 'resume')).json.changed).toBe(false);             // the mark must start the note
+      expect((await t.call('/api/admin', { action: 'retry', slot: SLOT, step: 'splitwise' }, { admin: ADMIN })).status).toBe(200);
+      expect((await step('splitwise', 'claimed')).json.changed).toBe(true);
+      expect((await step('splitwise', 'failed', `${WAITING_MARK}. Test Bob: not in the Splitwise group under that name`)).json.changed).toBe(true);
+      expect((await step('splitwise', 'resume')).json.changed).toBe(true);
+      expect((await t.call('/api/state')).json.booked[SLOT].paid.splitwise).toMatchObject({ state: null, note: null });
+    });
     // 27 Nov 2026: the robot's setup check, shown only on Kevin's phone (the People screen).
     it('the robot reads the list and posts each player\'s setup; only Kevin\'s phone gets it back', async () => {
       const [a, b] = await t.addPeople(['Test Ann', 'Test Bob']);
@@ -1485,6 +1507,11 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect((await t.call('/api/robot/setup')).status).toBe(401);
       expect((await t.call('/api/robot/setup', undefined, { robot: ROBOT })).json.people)
         .toEqual([{ id: a, name: 'Test Ann', nick: 'Test Ann' }, { id: b, name: 'Test Robert', nick: 'Test Bob' }]);
+      await t.call('/api/admin', { action: 'remove', id: a }, { admin: ADMIN });
+      const after = (await t.call('/api/robot/setup', undefined, { robot: ROBOT })).json;
+      expect(after.people.map((p) => p.id)).toEqual([b]);                                   // checked: the list as it is
+      expect(after.everyone).toEqual([{ id: a, name: 'Test Ann' }, { id: b, name: 'Test Robert' }]);   // the guard: removed too
+      await t.call('/api/admin', { action: 'restore', id: a }, { admin: ADMIN });
       expect((await t.call('/api/state', undefined, { admin: ADMIN })).json.setup).toBe(null);   // before the first check
       const post = (people) => t.call('/api/robot/setup', { people }, { robot: ROBOT });
       const long = 'x'.repeat(200);
@@ -1896,6 +1923,56 @@ describe('a score as a phone sends it (cleanScore)', () => {
   });
 });
 
+// ── Singles (Kevin, 20 Dec 2026: "I still think it's important to keep the levels changing every time we
+// play"): a match in sets with one player a side, moved by the same rules, each on their own level. ──
+describe('singles: one player a side', () => {
+  const p = (id, level, recent) => ({ id, level, recent });
+  it('a singles side is its player: the change is the one two pairs of equal players would get', () => {
+    const one = levelChanges({ a: [p(1, 3.05, 4)], b: [p(2, 2.76, 1)], sets: [[6, 2], [6, 3]] });
+    const pairs = levelChanges({ a: [p(1, 3.05, 4), p(3, 3.05, 4)], b: [p(2, 2.76, 1), p(4, 2.76, 1)], sets: [[6, 2], [6, 3]] }).changes;
+    expect(one.winner).toBe('a');
+    expect(one.changes).toEqual({ 1: pairs[1], 2: pairs[2] });
+    expect(one.changes).toEqual({ 1: 0.133, 2: -0.153 });       // the worked example: 3.05 beat 2.76 6-2 6-3
+  });
+  it('the side\'s level is the average for any size, so doubles is unchanged', () => {
+    const solo = pairChanges({ win: [p(1, 2, 20)], lose: [p(2, 4, 20)], margin: 1 });
+    const pairs = pairChanges({ win: [p(1, 2, 20), p(3, 2, 20)], lose: [p(2, 4, 20), p(4, 4, 20)], margin: 1 });
+    expect(solo).toEqual({ 1: pairs[1], 2: pairs[2] });
+    expect(solo[1]).toBeGreaterThan(0);
+    expect(levelChanges({ a: [p(1, 3.0, 20), p(2, 2.5, 0)], b: [p(3, 3.0, 0), p(4, 3.0, 20)], sets: [[6, 4], [6, 3]] }).changes).toEqual({ 1: 0.059, 2: 0.186, 3: -0.177, 4: -0.059 });
+  });
+  const people = [{ id: 1, name: 'Ann One' }, { id: 2, name: 'Bo Two' }, { id: 3, name: 'Cy Three' }, { id: 4, name: 'Di Four' }, { id: 5, name: 'Ed Five' }];
+  const levels = new Map([[1, 3], [2, 2.5], [3, 3], [4, 3], [5, null]]);
+  const dates = ['2026-11-27', '2026-11-28'];
+  const ok = { key: 'k-0000000001', entered_by: 1, played_on: '2026-11-27', team_a: [1], team_b: [3], sets: [[6, 2], [6, 3]] };
+  const clean = (extra, admin = false) => cleanScore({ ...ok, ...extra }, people, levels, dates, admin);
+  it('a singles score comes back clean; two different players, the same size each side, matches only', () => {
+    expect(clean({})).toEqual({ key: 'k-0000000001', playedOn: '2026-11-27', a: [1], b: [3], sets: [[6, 2], [6, 3]], rated: true, enteredBy: 1 });
+    expect(clean({ kind: 'match' }).a).toEqual([1]);
+    expect(clean({ team_b: [1] }).error).toBe('Pick two different players');
+    expect(clean({ team_b: [3, 4] }).error).toBe('Pick two different players');           // one against two
+    expect(clean({ team_a: [1, 2] }).error).toBe('Pick two pairs: four different players');
+    expect(clean({ team_b: [] }).error).toBe('Pick two different players');
+    expect(clean({ kind: 'p8', points: [5, 3], at: '19:30' }).error).toBe('Pick two pairs: four different players');   // the points games stay doubles
+    expect(clean({ entered_by: 2 }).error).toMatch(/Only someone who played/);
+    expect(clean({ entered_by: 0 }, true).error).toBeUndefined();                           // Kevin's phone
+    expect(clean({ sets: [[6, 2], [6, 3], [6, 2]] }).error).toMatch(/leave the third set empty/);
+    expect(clean({ team_b: [5] })).toEqual({ error: 'Ed Five has no level yet: pick one first, or tick Friendly', status: 409 });
+  });
+  it('match day never counts a singles side as a partnership', () => {
+    const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: {}, feedback: {} };
+    expect([...partnerCounts([m], '2026-12-01').values()]).toEqual([]);
+    expect([...partnerCounts([{ ...m, a: [1, 3], b: [2, 4] }], '2026-12-01').values()]).toEqual([1, 1]);   // the control: doubles counts
+  });
+  it('boards: a singles win is a match win, and never a partnership', () => {
+    const m = { id: 1, kind: 'match', playedOn: '2026-12-20', a: [1], b: [2], sets: [[6, 2], [6, 3]], rated: true, changes: { 1: 0.1, 2: -0.1 }, feedback: {}, winChance: 0.4 };
+    const b = monthBoards({ matches: [m], sessions: [], attendance: [], month: '2026-12', today: '2026-12-20' });
+    expect(b.wins).toEqual([{ id: 1, won: 1, lost: 0 }]);
+    expect(b.partners).toEqual([]);
+    expect(b.giants).toEqual([{ on: '2026-12-20', win: [1], lose: [2], sets: [[6, 2], [6, 3]], chance: 0.4 }]);
+  });
+});
+
 describe('levels and scores on the live database shape (makeRepo SQL on SQLite)', () => {
   let t;
   let ids;
@@ -1948,6 +2025,26 @@ describe('levels and scores on the live database shape (makeRepo SQL on SQLite)'
     expect(f.status).toBe(200);
     expect(f.json.levels.scores[0]).toMatchObject({ rated: false, changes: {}, feedbackOpen: false });
     expect(lv(f.json, ids[0])).toMatchObject({ level: 3, matches: 0 });
+  });
+
+  it('singles on the live shape: both levels move once, no feedback, the same match twice is refused, a delete undoes it', async () => {
+    await setAll([3.05, 2.76]);
+    const one = { team_a: [ids[0]], team_b: [ids[1]], sets: [[6, 2], [6, 3]] };
+    const r = await score(one);
+    expect(r.status).toBe(200);
+    expect([lv(r.json, ids[0]).level, lv(r.json, ids[1]).level]).toEqual([3.2, 2.6]);     // +0.153 and -0.158: both new, so both move fastest
+    expect(lv(r.json, ids[0])).toMatchObject({ matches: 1, last: 0.153 });
+    expect(lv(r.json, ids[1])).toMatchObject({ matches: 1, last: -0.158 });
+    expect(lv(r.json, ids[2])).toMatchObject({ matches: 0, last: null });                 // nobody else moved
+    const sc = r.json.levels.scores[0];
+    expect(sc).toMatchObject({ a: [ids[0]], b: [ids[1]], winner: 'a', finished: true, rated: true, feedbackOpen: false, changes: { [ids[0]]: 0.153, [ids[1]]: -0.158 } });
+    const fb = await t.call('/api/feedback', { match_id: sc.id, from_id: ids[1], votes: { [ids[0]]: 'higher' } });
+    expect(fb.status).toBe(400);
+    expect(fb.json.error).toBe('Feedback is for doubles matches');
+    expect((await score({ ...one, entered_by: ids[1], team_a: [ids[1]], team_b: [ids[0]], sets: [[2, 6], [3, 6]] })).status).toBe(409);   // the other player's copy
+    const del = await t.call('/api/admin', { action: 'score-delete', id: sc.id }, { admin: ADMIN });
+    expect(del.status).toBe(200);
+    expect([lv(del.json, ids[0]), lv(del.json, ids[1])].map((x) => [x.level, x.matches])).toEqual([[3.05, 0], [2.76, 0]]);
   });
 
   it('peer feedback: 2 matching votes move a player 0.05 once; a changed vote moves it back; only the four, only for 24 hours', async () => {

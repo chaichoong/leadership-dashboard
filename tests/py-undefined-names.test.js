@@ -22,6 +22,8 @@ const CHECK = resolve(ROOT, 'tests/helpers/py_undefined_names.py');
 // Back-tested against the #399 version of render.py, which reports
 // ["INTRO_LOCAL"]; the repaired file reports [].
 const ESTATE_SCRIPTS = [
+  // 23 Dec 2026: deletes re-imported bank transactions (approved build rec3hrP7jaG36Xv5k)
+  'scripts/delete-reimport-duplicates.py',
   'scripts/content-engine/render.py',
   // 2 Dec 2026: the brain page check, run inside the daily estate-drift job
   'scripts/brain-pages-check.py',
@@ -124,6 +126,8 @@ const ESTATE_SCRIPTS = [
   'scripts/host-move.py',
   'scripts/magic-battery.py',
   'scripts/mac-nudge.py',
+  // 22 Dec 2026: the phone doors' Claude sign-in, run hourly by mac-guard.sh
+  'scripts/claude-login-watch.py',
   'scripts/home-battery.py',
   'scripts/uk-gigs.py',
   'scripts/sport-calendar.py',
