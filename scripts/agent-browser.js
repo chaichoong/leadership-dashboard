@@ -1254,6 +1254,18 @@ function returnTicketTo(url, start) {
   }
   return '';
 }
+// MICROSOFT'S SIGN-IN HOSTS (approved build recp3F4KE73FS0nqt). On 19 Nov 2026 a check of
+// outlook.office365.com landed on login.microsoftonline.com and read "signed in": Microsoft moves its mail
+// between outlook.office365.com, outlook.office.com and outlook.cloud.microsoft, and that landing's return
+// address named the last of these, so the rule above could not see it. These hosts only ever show a sign-in
+// or an account chooser, and a live session bounces straight back to the app, so being left on one is a door
+// whatever its return address says. A check that BEGAN on the host is not flagged by this rule.
+const IDP_HOSTS = ['login.microsoftonline.com', 'login.live.com', 'login.microsoft.com'];
+function idpDoor(url, start) {
+  let here = '', home = '';
+  try { here = bareHost(new URL(String(url)).hostname); home = bareHost(new URL(String(start)).hostname); } catch { return ''; }
+  return IDP_HOSTS.includes(here) && here !== home ? here : '';
+}
 function doorLanding(url, site) {
   if (SIGN_OUT_URL_RE.test(String(url || ''))) return 'a sign-out address';
   const here = hostAndPath(url);
@@ -1264,6 +1276,8 @@ function doorLanding(url, site) {
   if (login && site && site.start && hostAndPath(site.start) !== login && here === login) return "the site's own sign-in page";
   const back = site && site.start ? returnTicketTo(url, site.start) : '';
   if (back) return `another site's sign-in page, holding a return address to ${back}`;
+  const idp = site && site.start ? idpDoor(url, site.start) : '';
+  if (idp) return `the Microsoft sign-in page (${idp})`;
   return '';
 }
 // PROOF, NOT THE ABSENCE OF A PASSWORD BOX (finding 20261116-agent-dispatch-1331, 18 Nov 2026).
