@@ -1562,12 +1562,14 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
         expect((await t.call('/api/booked', { slot, person_id: a, venue: 'pdl', booked: true, start: `${slot.slice(-2)}:00`, minutes: 60, price: 20, players: [a, b] }, { admin: ADMIN })).status).toBe(200);
       }
       const step = async (slot, s, state, note) => expect((await t.call('/api/robot/paid', { slot, step: s, state, note, paidAt: iso(NOW) }, { robot: ROBOT })).json.changed).toBe(true);
-      const others = async () => Object.fromEntries((await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings.map((x) => [x.slot, x.otherEntries]));
+      const list = async () => (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings;
+      const others = async () => Object.fromEntries((await list()).map((x) => [x.slot, x.otherEntries.map((o) => o.id)]));
       expect(await others()).toEqual({ [AM]: [], [SLOT]: [], [NEXT]: [] });
       await step(AM, 'splitwise', 'claimed');
       expect((await others())[SLOT]).toEqual([]);                                      // claimed is not an entry yet
       await step(AM, 'splitwise', 'done', 'already in Splitwise (entry 77); new: someone');
       expect(await others()).toEqual({ [AM]: [], [SLOT]: ['77'], [NEXT]: [] });        // never its own, never another day's
+      expect((await list()).find((x) => x.slot === SLOT).otherEntries).toEqual([{ id: '77', slot: AM, start: '18:00', minutes: 60, players: [a, b] }]);
       await step(AM, 'texts', 'claimed');
       await step(AM, 'texts', 'done', '1 of 1 sent');
       expect(await others()).toEqual({ [SLOT]: ['77'], [NEXT]: [] });                  // finished: off the list, still named

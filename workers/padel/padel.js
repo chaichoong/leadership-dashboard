@@ -2406,8 +2406,8 @@ async function handleRobotPaid(request, env, repo, nowMs) {
         start: b.start, minutes: b.minutes, pricePence: paid.price, paidAt: b.paid_at, splitwise: paid.splitwise, texts: paid.texts,
         players: paid.players.map((id) => { const p = people.get(id); return p ? { id, name: p.realName || p.name, nick: p.name } : { id, name: null }; }),
         // Two bookings on one day (Kevin, 30 Dec 2026): the other one's entry is never taken for this one's.
-        otherEntries: all.filter((o) => o.slot !== b.slot && o.slot.startsWith(`${date}|`) && o.splitwise_state === 'done')
-          .map((o) => splitwiseEntryId(o.splitwise_note)).filter(Boolean),
+        otherEntries: all.filter((o) => o.slot !== b.slot && o.slot.startsWith(`${date}|`) && o.splitwise_state === 'done' && splitwiseEntryId(o.splitwise_note))
+          .map((o) => ({ id: splitwiseEntryId(o.splitwise_note), slot: o.slot, start: o.start, minutes: o.minutes, players: parseIds(o.players) })),
       };
     });
     // Every name on the list, removed players too (19 Dec 2026): the robot links a Splitwise member one
