@@ -129,7 +129,7 @@ describe('the pure parts', () => {
   it('knows an entry for the same date, written any usual way, whatever time it says, and nothing else', () => {
     for (const d of ['Tues 3rd Nov @ 19:30 (90mins)', 'Tue 3 Nov 19:30 Testford', 'Tue 3 Nov, Testford, 19:30, 90 min', '3 nov 19.30',
       'Nov 3rd 19:30', 'Tuesday 3 November 7.30pm', '03 Nov', 'Tues 3rd Nov', 'Padel 3 Nov £36.00', 'Tue 3rd of Nov', '3Nov 19:30', 'Nov. 3',
-      'Tue 3 Nov 18:30', 'Tue 3 Nov, Testford, 08:00, 60 min'])           // one booking a day: the time never decides
+      'Tue 3 Nov 18:30', 'Tue 3 Nov, Testford, 08:00, 60 min'])           // the time never decides: two bookings on a day are told apart by otherEntries
       expect([d, sameBooking({ description: d, date: AT }, b)]).toEqual([d, true]);
     for (const d of ['Tue 13 Nov 19:30', 'Sun 1 Nov 19:30', 'Tue 3 Oct 19:30', 'Padel', '13/11', '3/12', 'Nov 30th', '23 Nov'])
       expect([d, sameBooking({ description: d, date: AT }, b)]).toEqual([d, false]);
@@ -288,6 +288,72 @@ describe('a run', () => {
     expect(await go(w, s).run()).toBe(1);
     expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
     expect(w.posts.at(-1).note).toBe('2 entries for this day are already in Splitwise: check them before Retry');
+  });
+
+  // Kevin, 30 Dec 2026: a morning court he played in was in Splitwise, and the evening court he booked for
+  // four others stopped on it ("an entry for this day is already in Splitwise, but the entry says £17.51").
+  describe('two bookings on one day', () => {
+    const morning = () => entry(77, 'Tue 3 Nov, Testford, 11:00, 60 min', { 11: 438, 12: 438, 13: 438, 14: 437 });
+    const evening = (extra = {}) => booking({ players: [{ id: 2, name: 'Test Bob' }, { id: 3, name: 'Test Cat' }, { id: 4, name: 'Test Dan' }], otherEntries: ['77'], ...extra });
+
+    it("the other booking's entry is not this one's: its own is added, Kevin pays and owes nothing, and each player is texted", async () => {
+      const w = worker([evening()]);
+      const s = splitwise({ expenses: [morning()] });
+      const r = go(w, s);
+      expect(await r.run()).toBe(0);
+      expect(w.posts.map((p) => [p.step, p.state, p.note])).toEqual([['splitwise', 'claimed', undefined], ['splitwise', 'done', 'entry 5001']]);
+      expect(s.expenses.map((e) => [e.id, e.description, e.cost])).toEqual([[77, 'Tue 3 Nov, Testford, 11:00, 60 min', '17.51'], [5001, 'Tue 3 Nov, Testford, 19:30, 90 min', '36.00']]);
+      expect(s.expenses[1].users.filter((u) => u.owed_share !== '0.00').map((u) => [u.user_id, u.owed_share])).toEqual([[12, '12.00'], [13, '12.00'], [14, '12.00']]);
+      expect(await r.run()).toBe(0);
+      expect(r.sent.map((x) => [x.number, /£[\d.]+/.exec(x.text)[0], x.text.includes('19:30')])).toEqual([['+447700900002', '£12.00', true], ['+447700900003', '£12.00', true], ['+447700900004', '£12.00', true]]);
+    });
+
+    it('both paid and waiting in one run: each gets its own entry', async () => {
+      const first = booking({ slot: '2026-11-03|11', start: '11:00', minutes: 60, pricePence: 1751 });
+      const w = worker([first, evening({ otherEntries: [] })]);
+      const s = splitwise();
+      const r = go(w, s);
+      expect(await r.run()).toBe(0);
+      expect(w.posts.filter((p) => p.state !== 'claimed').map((p) => [p.slot, p.state, p.note])).toEqual([['2026-11-03|11', 'done', 'entry 5000'], ['2026-11-03|19', 'done', 'entry 5001']]);
+      expect(s.expenses.map((e) => e.cost)).toEqual(['17.51', '36.00']);
+      expect(await r.run()).toBe(0);
+      expect(r.sent).toHaveLength(6);
+    });
+
+    it("the other booking still has its texts to go: its entry is known from the robot's own list", async () => {
+      const first = booking({ slot: '2026-11-03|11', start: '11:00', minutes: 60, pricePence: 1751, splitwise: { state: 'done', at: AT, note: 'already in Splitwise (entry 77)' } });
+      const w = worker([first, evening({ otherEntries: undefined })]);          // an older Worker names none
+      const s = splitwise({ expenses: [morning()] });
+      expect(await go(w, s).run()).toBe(0);
+      expect(w.posts.filter((p) => p.slot === '2026-11-03|19').map((p) => [p.state, p.note])).toEqual([['claimed', undefined], ['done', 'entry 5001']]);
+    });
+
+    it("this booking's own entry is still found beside the other's: it must agree, and no second is made", async () => {
+      for (const [mine, end] of [[{ 12: 1200, 13: 1200, 14: 1200 }, ['done', 'already in Splitwise (entry 78)']],
+        [{ 12: 1000, 13: 1000, 14: 1000 }, ['failed', 'an entry for this day is already in Splitwise, but the entry says £30.00, not £36.00: correct it, then Retry']]]) {
+        const w = worker([evening()]);
+        const s = splitwise({ expenses: [morning(), entry(78, 'Tue 3 Nov, Testford, 19:00, 90 min', mine)] });   // saved before Kevin moved the start
+        await go(w, s).run();
+        expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
+        expect([w.posts.at(-1).state, w.posts.at(-1).note]).toEqual(end);
+      }
+    });
+
+    it("an entry nobody's booking is recorded on still stops the step: a different price is never the reason to add another", async () => {
+      const w = worker([evening({ otherEntries: [] })]);
+      const s = splitwise({ expenses: [morning()] });
+      expect(await go(w, s).run()).toBe(1);
+      expect(s.calls.some((c) => c[0] === 'commit')).toBe(false);
+      expect(w.posts.at(-1).state).toBe('failed');
+    });
+
+    it("the texts never quote the other booking's entry when this one's has gone", async () => {
+      const w = worker([evening({ splitwise: { state: 'done', at: AT, note: 'entry 5000' } })]);
+      const r = go(w, splitwise({ expenses: [morning()] }));
+      expect(await r.run()).toBe(1);
+      expect(r.sent).toEqual([]);
+      expect(w.posts.at(-1)).toMatchObject({ step: 'texts', state: 'failed', note: 'no texts sent: the Splitwise entry no longer matches (the entry is not in the group)' });
+    });
   });
 
   it('a claim that does not win (the booking changed, or another run has it): no save at all', async () => {
@@ -1095,6 +1161,27 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
   it('a mobile needs the name as written: one slip, or a short first name, never gives someone\'s number', () => {
     expect(matchPhone(['Tam Quillfeather'], [{ contact: ['Tam Quilfeather'], pushname: null, phones: ['+447700900061'] }]).why).toBe('not in the Padel WhatsApp group under that name');
     expect(matchPhone(['Niamh Cole'], [{ contact: ['Nia Cole'], pushname: null, phones: ['+447700900063'] }]).why).toBe('not in the Padel WhatsApp group under that name');
+  });
+
+  // Kevin, 30 Dec 2026: a player saved in his contacts under a short first name had no mobile, so no text.
+  it("a mobile saved under a short first name: only when their own WhatsApp name begins with the full name, and no other player goes by the contact's", () => {
+    const m = (contact, pushname) => [{ contact: [contact], pushname, phones: ['+447700900064'] }];
+    const none = 'not in the Padel WhatsApp group under that name';
+    expect(matchPhone(['Richard Quillfeather'], m('Rich Quillfeather', 'Richard Quillfeather Ltd'), new Set(), { rivals: ['Richard Nordmann'] }))
+      .toEqual({ phone: '+447700900064', contact: 'Rich Quillfeather', as: 'mobile from their WhatsApp name' });
+    for (const [contact, push, rivals] of [['Rich Quillfeather', 'Richard Quillfeather Ltd', null],              // no list to check against
+      ['Rich Quillfeather', 'Richard Quillfeather Ltd', ['Rich Quillfeather']],                                   // another player's own name
+      ['Rich Quillfeather', 'Rich', []], ['Rich Quillfeather', 'Richard Quillfeathers', []],                      // one source only, or another surname
+      ['Robert Quillfeather', 'Richard Quillfeather Ltd', []], ['Rich Nordmann', 'Richard Quillfeather Ltd', []]]) {
+      expect([contact, push, matchPhone(['Richard Quillfeather'], m(contact, push), new Set(), { rivals }).why]).toEqual([contact, push, none]);
+    }
+    expect(matchPhone(['Richard Quillfeather'], [...m('Rich Quillfeather', 'Richard Quillfeather Ltd'), { contact: ['Ricky Quillfeather'], pushname: 'Richard Quillfeather Jnr', phones: ['+447700900065'] },
+      { contact: ['Rich Quillfeather'], pushname: 'Richard Quillfeather Snr', phones: ['+447700900066'] }], new Set(), { rivals: [] }).why).toBe('2 mobiles in the Padel WhatsApp group fit that name');
+    // The app's list reaches it through the link itself.
+    const players = { players: { 1: { self: true, splitwise_id: 99 }, 7: { page_name: 'Quill', splitwise_id: 22 } } };
+    const p = { id: 7, name: 'Richard Quillfeather' };
+    expect(linkPlayer(p, players, { whatsapp: m('Rich Quillfeather', 'Richard Quillfeather Ltd'), today: '2026-12-30', roster: [p, { id: 8, name: 'Ola Nordmann' }] }))
+      .toEqual({ add: { phones: ['+447700900064'], mobile_as: 'mobile from their WhatsApp name', contact: 'Rich Quillfeather', linked_at: '2026-12-30' }, problems: [] });
   });
 
   it("Splitwise: a member another player's entry already has is never picked, even when the name fits", () => {
