@@ -159,6 +159,40 @@ describe('another site\'s sign-in page that holds a return address to the site i
   });
 });
 
+// MICROSOFT'S SIGN-IN PAGE (approved build recp3F4KE73FS0nqt). Ledger line 10361, 19 Nov 2026 09:35: a check
+// of outlook.office365.com landed on login.microsoftonline.com with a return address on
+// outlook.cloud.microsoft, another of Microsoft's own mail hosts, and read "signed in".
+// Back-test: take the idpDoor call out of doorLanding and the first case here fails.
+const OUTLOOK = { label: 'Outlook', login: true, loginUrl: 'https://outlook.office365.com/' };
+const msDoor = (back) => 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
+  + '?scope=https%3A%2F%2Foutlook.office.com%2F.default%20openid%20profile%20offline_access'
+  + `&redirect_uri=${encodeURIComponent(back)}&response_mode=fragment&response_type=code`;
+describe('Microsoft\'s sign-in page is a door, whatever return address it carries (recp3F4KE73FS0nqt)', () => {
+  it('the 19 Nov landing, sent back to outlook.cloud.microsoft, reads signed out', () => {
+    const url = msDoor('https://outlook.cloud.microsoft/mail/');
+    const v = b.sessionVerdict(url, 0, '', '', walk(OUTLOOK));
+    expect(v.signedIn).toBe(false);
+    expect(v.atDoor).toBe(true);
+    expect(v.door).toBe('the Microsoft sign-in page (login.microsoftonline.com)');
+    expect(b.onSigninPage(url, 0, '', '', walk(OUTLOOK))).toBe(true);
+    // The other two hosts, for any Microsoft-backed site.
+    expect(signedIn('https://login.live.com/oauth20_authorize.srf?client_id=x', OUTLOOK)).toBe(false);
+    expect(signedIn('https://login.microsoft.com/common/reprocess?ctx=x', OUTLOOK)).toBe(false);
+  });
+  it('the usual landing, sent back to outlook.office365.com, still reads signed out', () => {
+    expect(signedIn(msDoor('https://outlook.office365.com/mail/'), OUTLOOK)).toBe(false);
+  });
+  it('controls: the mailbox itself, a look-alike host, and a check that began on the sign-in host', () => {
+    expect(signedIn('https://outlook.office365.com/mail/', OUTLOOK)).toBe(true);
+    expect(signedIn('https://outlook.cloud.microsoft/mail/', OUTLOOK)).toBe(true);
+    expect(signedIn('https://login.microsoftonline.com.evil.example/home', OUTLOOK)).toBe(true);
+    const own = { label: 'Microsoft', login: true, loginUrl: 'https://login.microsoftonline.com/' };
+    expect(b.doorLanding('https://login.microsoftonline.com/common/home', walk(own))).toBe('');
+    // With no entry (no start address) the verdict is the old one.
+    expect(b.doorLanding(msDoor('https://outlook.cloud.microsoft/mail/'))).toBe('');
+  });
+});
+
 // ── the real `session` command, end to end ──────────────────────────────────
 let server, port, signedInNow = false;
 const made = [];
