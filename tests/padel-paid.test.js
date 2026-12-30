@@ -379,6 +379,10 @@ describe('a run', () => {
 
     it("an entry that is nobody's still stops the step: a different price is never the reason to add another", async () => {
       const onIts = { splitwise: { state: 'done', at: AT, note: 'entry 76' } };                                   // the morning has its own entry already
+      const copied = splitwise({ expenses: [morningEntry(), entry(78, AM_DESC, EVE_OWES)] });                    // Kevin's own, for the evening, under the morning's words
+      const w0 = worker([evening()]);
+      expect(await go(w0, copied).run()).toBe(0);
+      expect([commits(copied), ends(w0)[0][3]]).toEqual([0, 'already in Splitwise (entry 78)']);
       for (const list of [[evening({ otherEntries: [] })], [evening({ otherEntries: [] }), morning(onIts)], [evening({ otherEntries: [] }), morning({ pricePence: 2000, splitwise: { state: 'failed', at: AT, note: 'no group' } })]]) {
         const w = worker(list);
         const s = splitwise({ expenses: [morningEntry(77, 'Padel 3 Nov')] });
@@ -396,8 +400,25 @@ describe('a run', () => {
       expect(await go(w, s).run()).toBe(1);
       expect(commits(s)).toBe(0);
       const note = w.posts.at(-1).note;
-      expect(note).toBe('overlaps your 18:30 booking, already in Splitwise, and shares a player. The same game? Tap Undo here. If not, tap Change to fix the players or time, then Retry');
+      expect(note).toBe('overlaps your 18:30 booking, already in Splitwise, and shares a player. Same game? Tap Undo. Two games? Tap Change to fix the players, or add this entry in Splitwise yourself, then Retry');
       expect(note.length).toBeLessThanOrEqual(200);
+      // Two real games after all: Kevin adds the entry himself, and Retry takes it.
+      const w3 = worker([evening({ otherEntries: [at18] })]);
+      s = splitwise({ expenses: [other, entry(78, 'Tues 3rd Nov, second game', EVE_OWES)] });
+      expect(await go(w3, s).run()).toBe(0);
+      expect(ends(w3)).toEqual([['19', 'splitwise', 'done', 'already in Splitwise (entry 78)']]);
+      // The other hour's entry was saved but its step reads failed: still one game.
+      const failed = booking({ slot: '2026-11-03|18', start: '18:30', splitwise: { state: 'failed', at: AT, note: 'the robot could not save it: check Splitwise before Retry' } });
+      const w4 = worker([failed, booking({ start: '19:00', otherEntries: [] })]);
+      s = splitwise({ expenses: [other] });
+      expect(await go(w4, s).run()).toBe(1);
+      expect(commits(s)).toBe(0);
+      expect(ends(w4)[0][3]).toMatch(/^overlaps your 18:30 booking/);
+      // Cancelled, its entry deleted in Splitwise, and booked again at 19:30: charged as its own.
+      const w5 = worker([evening({ otherEntries: [at18] })]);
+      s = splitwise({ expenses: [entry(77, 'Tue 3 Nov, Testford, 18:30, 90 min', NINES, { deleted: AT })] });
+      expect(await go(w5, s).run()).toBe(0);
+      expect(commits(s)).toBe(1);
       // Nobody on both (two courts at once), or one ending as the next starts: two real games.
       for (const o of [{ ...at18, players: [1] }, { ...at18, minutes: 60 }]) {
         const w2 = worker([evening({ otherEntries: [o] })]);

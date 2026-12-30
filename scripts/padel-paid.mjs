@@ -193,19 +193,23 @@ const robotHour = (e, b) => (new RegExp(`^${b.day}, .+, (\\d\\d):\\d\\d, \\d+ mi
 // The entries in the group for a booking: the robot's own and any Kevin added himself. More than one is a
 // mess for Kevin to sort out, never a reason to add another. One the robot named for this booking's hour is
 // always this booking's (a start moves only within its hour). One is another booking's when it is recorded on
-// that one, or the robot named it for that one's hour, or that one has none yet and it agrees with that one in
-// full (fits) and not with this one. A price or a time that merely differs is never the reason: that may be this booking's own entry
+// that one; or that one has none recorded, and either the robot named it for that one's hour or it agrees with
+// that one in full (fits) and not with this one. A price or a time that merely differs is never the reason: that may be this booking's own entry
 // from before Kevin changed it.
 export const entriesFor = (expenses, b, others = [], fits = () => false) => (expenses || []).filter((e) => {
   if (!sameBooking(e, b)) return false;
   const hour = robotHour(e, b);
   if (hour === hourOf(b.slot)) return true;
-  return !others.some((o) => (o.id && String(o.id) === String(e.id)) || (hour && hour === hourOf(o.slot)) || (o.booking && !o.id && fits(o.booking, e) && !fits(b, e)));
+  return !others.some((o) => (o.id && String(o.id) === String(e.id)) || (!o.id && hour && hour === hourOf(o.slot)) || (!o.id && o.booking && fits(o.booking, e) && !fits(b, e)));
 });
 // A booking already in Splitwise that overlaps this one and shares a player: nobody plays two games at once,
 // so it is one game marked at two hours, and a second entry would charge them twice (review, 30 Dec 2026).
+// In Splitwise means its recorded entry has not been deleted there (a court cancelled and booked again), or a
+// live entry carries the robot's name for its hour (a save that was reported as failed).
 const minuteOf = (t) => Number(String(t).slice(0, 2)) * 60 + Number(String(t).slice(3, 5));
-export const sameGame = (b, others) => others.find((o) => o.id && minuteOf(o.start) < minuteOf(b.start) + b.minutes && minuteOf(b.start) < minuteOf(o.start) + o.minutes
+export const sameGame = (b, others, expenses) => others.find((o) => ((o.id && !(expenses || []).some((e) => String(e.id) === String(o.id) && e.deleted_at))
+    || (expenses || []).some((e) => sameBooking(e, b) && robotHour(e, b) === hourOf(o.slot)))
+  && minuteOf(o.start) < minuteOf(b.start) + b.minutes && minuteOf(b.start) < minuteOf(o.start) + o.minutes
   && b.players.some((p) => o.players.includes(p.id))) || null;
 // An entry checked against the booking: the total, exactly the players owing, and paid by Kevin.
 export function checkEntry(e, b, kevinId, playerIds) {
@@ -979,9 +983,9 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link,
     await mark(b, 'splitwise', 'failed', `an entry for this day is already in Splitwise, but ${c.why}: correct it, then Retry`);
     return `the entry already in Splitwise disagrees: ${c.why}`;
   }
-  const twin = sameGame(b, others);
+  const twin = sameGame(b, others, recent);
   if (twin) {
-    await mark(b, 'splitwise', 'failed', `overlaps your ${twin.start} booking, already in Splitwise, and shares a player. The same game? Tap Undo here. If not, tap Change to fix the players or time, then Retry`);
+    await mark(b, 'splitwise', 'failed', `overlaps your ${twin.start} booking, already in Splitwise, and shares a player. Same game? Tap Undo. Two games? Tap Change to fix the players, or add this entry in Splitwise yourself, then Retry`);
     return 'it overlaps a booking already in Splitwise and shares a player';
   }
   const plan = buildPlan(b, gid, members, ids);
