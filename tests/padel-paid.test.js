@@ -1869,6 +1869,16 @@ print('EXIT', code)`;
     expect(ptChanged.said).toMatch(/FAILED: padel-emails: 1 booking email\(s\) not read \(Playtomic email not read/);
     expect(ptChanged.said).toMatch(/EXIT 1/);
     expect(ptChanged.rec.bookings).toEqual([]);
+    // Trumpington Padel (30 Dec 2026): the same Playtomic receipt with its club named Trumpington is a
+    // Trumpington booking, never Cambridge's; one naming both clubs is never guessed and fails loudly.
+    const TR_RECEIPT = PLAYTOMIC.replaceAll('PDL Padel United - Cambridge', 'Trumpington Padel');
+    const ptTr = run([msg('p4', PT_FROM, PT_SUBJECT, TR_RECEIPT, PT_SENT)]);
+    expect(ptTr.rec.bookings).toEqual([{ id: 'p4', at: PT_SENT, venue: 'tr', date: '2026-12-08', start: '19:00', minutes: 60, price_pence: 2472 }]);
+    expect(ptTr.said).toMatch(/EXIT 0/);
+    const ptBoth = run([msg('p5', PT_FROM, PT_SUBJECT, `${TR_RECEIPT} Also near you: PDL Padel United`, PT_SENT)]);
+    expect(ptBoth.rec.bookings).toEqual([]);
+    expect(ptBoth.said).toMatch(/FAILED: padel-emails: 1 booking email\(s\) not read \(Playtomic email not read \(it names both PDL and Trumpington\)\)/);
+    expect(ptBoth.said).toMatch(/EXIT 1/);
     const ptAccount = run([msg('p2', PT_FROM, 'Confirm your email!', 'Hi Test, please confirm your email address.', PT_SENT)]);
     expect(ptAccount.rec.skipped.map((x) => x.skip)).toEqual(['not a Playtomic booking']);
     expect(ptAccount.said).toMatch(/EXIT 0/);
