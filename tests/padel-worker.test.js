@@ -490,7 +490,10 @@ function mapRepo() {
       async prune(today) {
         const weekAgo = new Date(Date.parse(`${today}T12:00:00Z`) - 7 * 86400000).toISOString().slice(0, 10);
         for (const m of [votes, alerts]) for (const [k, v] of [...m]) if (v.slot < today) m.delete(k);
-        for (const [k, v] of [...booked]) if (v.slot < today && (!v.paid_at || v.slot < weekAgo || (v.splitwise_state === 'done' && v.texts_state === 'done'))) booked.delete(k);
+        const finished = (v) => v.splitwise_state === 'done' && v.texts_state === 'done';
+        const waits = (v) => [...booked.values()].some((o) => o.slot !== v.slot && o.slot.slice(0, 10) === v.slot.slice(0, 10) && o.paid_at && !finished(o));
+        const gone = [...booked].filter(([, v]) => v.slot < today && (!v.paid_at || v.slot < weekAgo || (finished(v) && !waits(v))));
+        for (const [k] of gone) booked.delete(k);
       },
     },
   };
@@ -1443,7 +1446,7 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(list).toEqual([{
         slot: SLOT, date: '2026-10-28', day: 'Wed 28 Oct', venue: { code: 'pdl', short: 'Cambridge', label: 'PDL Padel United Cambridge' }, start: '19:30', minutes: 90, pricePence: 3600, paidAt: iso(NOW),
         splitwise: { state: null, at: null, note: null }, texts: { state: null, at: null, note: null },
-        players: [{ id: a, name: 'Test Ann', nick: 'Test Ann' }, { id: b, name: 'Test Robert', nick: 'Test Bob' }],
+        players: [{ id: a, name: 'Test Ann', nick: 'Test Ann' }, { id: b, name: 'Test Robert', nick: 'Test Bob' }], otherEntries: [],
       }]);
       const step = (step, state, note, paidAt = iso(NOW)) => t.call('/api/robot/paid', { slot: SLOT, step, state, note, paidAt }, { robot: ROBOT });
       expect((await step('splitwise', 'done')).json.changed).toBe(false);               // never done without a claim
@@ -1549,6 +1552,36 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(await t.repo.markStep(SLOT, 'texts', 'done', null, iso(NOW))).toBe(true);
       await t.repo.prune('2026-10-29');
       expect(await t.repo.getBooked(SLOT)).toBeNull();
+    });
+    // Kevin, 30 Dec 2026: a second booking on one day stopped on the first one's Splitwise entry.
+    it("two bookings on one day: the robot is told the other's entry, once that is finished too, and after midnight", async () => {
+      const [a, b] = await t.addPeople(['Test Ann', 'Test Bob']);
+      const AM = '2026-10-28|18';
+      const NEXT = '2026-10-29|19';
+      for (const slot of [AM, SLOT, NEXT]) {
+        expect((await t.call('/api/booked', { slot, person_id: a, venue: 'pdl', booked: true, start: `${slot.slice(-2)}:00`, minutes: 60, price: 20, players: [a, b] }, { admin: ADMIN })).status).toBe(200);
+      }
+      const step = async (slot, s, state, note) => expect((await t.call('/api/robot/paid', { slot, step: s, state, note, paidAt: iso(NOW) }, { robot: ROBOT })).json.changed).toBe(true);
+      const list = async () => (await t.call('/api/robot/paid', undefined, { robot: ROBOT })).json.bookings;
+      const others = async () => Object.fromEntries((await list()).map((x) => [x.slot, x.otherEntries.map((o) => o.id)]));
+      expect(await others()).toEqual({ [AM]: [], [SLOT]: [], [NEXT]: [] });
+      await step(AM, 'splitwise', 'claimed');
+      expect((await others())[SLOT]).toEqual([]);                                      // claimed is not an entry yet
+      await step(AM, 'splitwise', 'done', 'already in Splitwise (entry 77); new: someone');
+      expect(await others()).toEqual({ [AM]: [], [SLOT]: ['77'], [NEXT]: [] });        // never its own, never another day's
+      expect((await list()).find((x) => x.slot === SLOT).otherEntries).toEqual([{ id: '77', slot: AM, start: '18:00', minutes: 60, players: [a, b] }]);
+      await step(AM, 'texts', 'claimed');
+      await step(AM, 'texts', 'done', '1 of 1 sent');
+      expect(await others()).toEqual({ [SLOT]: ['77'], [NEXT]: [] });                  // finished: off the list, still named
+      await t.repo.prune('2026-10-29');
+      expect((await others())[SLOT]).toEqual(['77']);                                  // paid for late: tried again next morning
+      await step(SLOT, 'splitwise', 'claimed');
+      await step(SLOT, 'splitwise', 'done', 'entry 78');
+      await step(SLOT, 'texts', 'claimed');
+      await step(SLOT, 'texts', 'done', '1 of 1 sent');
+      await t.repo.prune('2026-10-29');                                                // both finished: both go
+      expect([await t.repo.getBooked(AM), await t.repo.getBooked(SLOT)]).toEqual([null, null]);
+      expect(await t.repo.getBooked(NEXT)).not.toBeNull();
     });
     it('an unfinished paid booking is kept a week and no longer (review of PR #858)', async () => {
       const [a] = await t.addPeople(['Test Ann']);

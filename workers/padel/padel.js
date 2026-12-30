@@ -29,7 +29,8 @@
 //        { action: 'paid', slot, price, players }     Booked and paid: the total in pounds and who is playing
 //        { action: 'unpaid', slot }                   take the price off again (before the robot has sent it)
 //        { action: 'retry', slot, step }              let the robot try a failed Splitwise entry or texts again
-//   GET  /api/robot/paid  (X-Robot-Key)     -> { ok, bookings }   paid bookings with a step still to do
+//   GET  /api/robot/paid  (X-Robot-Key)     -> { ok, bookings }   paid bookings with a step still to do, each
+//        with otherEntries: the Splitwise entries that belong to the day's other bookings (30 Dec 2026)
 //   POST /api/robot/paid  (X-Robot-Key)     -> { ok, changed }    { slot, step, state, note, paidAt }: claimed,
 //        then done or failed; a step is claimed once and never again unless Kevin taps Retry, or the
 //        robot resumes one that failed only because it was signed out of Splitwise (SIGNED_OUT_MARK) or
@@ -105,7 +106,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-30.1';
+export const VERSION = '2026-12-30.2';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu', 'tr'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
@@ -694,6 +695,10 @@ export function paidOf(b) {
   const step = (k) => ({ state: b[`${k}_state`] || null, at: b[`${k}_at`] || null, note: b[`${k}_note`] || null });
   return { price: b.price_pence ?? null, players: parseIds(b.players), at: b.paid_at, splitwise: step('splitwise'), texts: step('texts') };
 }
+
+// The Splitwise entry a finished booking is on, from the robot's own note ("entry 123", "already in Splitwise
+// (entry 123)"), or null.
+export const splitwiseEntryId = (note) => (/\bentry (\d+)/.exec(note || '') || [])[1] || null;
 
 // The ready slots that still need their one DM.
 export function decideAlerts(state, alreadyAlerted) {
@@ -1629,12 +1634,15 @@ export function makeRepo(db) {
       return (r.meta?.changes || 0) === 1;
     },
     // A paid booking stays until the robot has done both steps (or a week has passed), so a court paid
-    // for late in the evening still reaches Splitwise after midnight.
+    // for late in the evening still reaches Splitwise after midnight. A finished booking stays as long as
+    // another paid one on its day is unfinished: its entry must still be known as its own (30 Dec 2026).
     async prune(today) {
       await db.batch([
         db.prepare('DELETE FROM votes WHERE slot < ?').bind(today),
         db.prepare(`DELETE FROM booked WHERE slot < ?1 AND (paid_at IS NULL OR slot < ?2
-          OR (COALESCE(splitwise_state, '') = 'done' AND COALESCE(texts_state, '') = 'done'))`).bind(today, addDays(today, -PAID_KEEP_DAYS)),
+          OR (COALESCE(splitwise_state, '') = 'done' AND COALESCE(texts_state, '') = 'done'
+            AND NOT EXISTS (SELECT 1 FROM booked o WHERE o.slot != booked.slot AND substr(o.slot, 1, 10) = substr(booked.slot, 1, 10) AND o.paid_at IS NOT NULL
+              AND NOT (COALESCE(o.splitwise_state, '') = 'done' AND COALESCE(o.texts_state, '') = 'done'))))`).bind(today, addDays(today, -PAID_KEEP_DAYS)),
         db.prepare('DELETE FROM alerts WHERE slot < ?').bind(today),
       ]);
     },
@@ -2387,7 +2395,9 @@ async function handleRobotPaid(request, env, repo, nowMs) {
   if (request.method === 'GET') {
     const cfg = venueConfig(env);
     const people = new Map((await repo.listAllPeople()).map((p) => [p.id, p]));   // a removed player on a paid booking still pays
-    const rows = await repo.listPaidPending(addDays(londonDates(nowMs)[0], -PAID_KEEP_DAYS));
+    const from = addDays(londonDates(nowMs)[0], -PAID_KEEP_DAYS);
+    const rows = await repo.listPaidPending(from);
+    const all = rows.length ? await repo.listBooked(from) : [];                    // finished bookings too: their entries are taken
     const bookings = rows.map((b) => {
       const [, date] = SLOT_RE.exec(b.slot);
       const paid = paidOf(b);
@@ -2395,6 +2405,9 @@ async function handleRobotPaid(request, env, repo, nowMs) {
         slot: b.slot, date, day: dayLabel(date), venue: { code: b.venue, short: cfg[b.venue]?.short || b.venue, label: cfg[b.venue]?.label || b.venue },
         start: b.start, minutes: b.minutes, pricePence: paid.price, paidAt: b.paid_at, splitwise: paid.splitwise, texts: paid.texts,
         players: paid.players.map((id) => { const p = people.get(id); return p ? { id, name: p.realName || p.name, nick: p.name } : { id, name: null }; }),
+        // Two bookings on one day (Kevin, 30 Dec 2026): the other one's entry is never taken for this one's.
+        otherEntries: all.filter((o) => o.slot !== b.slot && o.slot.startsWith(`${date}|`) && o.splitwise_state === 'done' && splitwiseEntryId(o.splitwise_note))
+          .map((o) => ({ id: splitwiseEntryId(o.splitwise_note), slot: o.slot, start: o.start, minutes: o.minutes, players: parseIds(o.players) })),
       };
     });
     // Every name on the list, removed players too (19 Dec 2026): the robot links a Splitwise member one

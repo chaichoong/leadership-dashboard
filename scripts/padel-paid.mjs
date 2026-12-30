@@ -32,9 +32,11 @@
 //     read; the Worker refuses a second claim, and refuses any change to the booking once the
 //     Splitwise step is claimed. A step that fails stays failed until Kevin taps Retry.
 //   * One entry per booking. Before adding one, the group is searched for an entry on the same
-//     date (Kevin may have added it himself; one booking a day is the group's rule). If there is
-//     one, no second entry is made, and it must agree with the booking (total, who owes, paid by
-//     Kevin) or the step fails for Kevin to check. The texts quote that entry's own shares.
+//     date (Kevin may have added it himself), leaving out the entries that belong to the day's other
+//     bookings (30 Dec 2026: Kevin booked a morning and an evening court, and the evening one stopped
+//     on the morning's entry). If there is one, no second entry is made, and it must agree with the
+//     booking (total, who owes, paid by Kevin) or the step fails for Kevin to check. The texts quote
+//     that entry's own shares.
 //   * One text per person per booking: a ledger on this Mac (~/knowledge-os/logs/padel-paid/
 //     texts.jsonl) gets a line BEFORE each send, and only a send Messages definitely refused may
 //     go again. SMS follows an iMessage only when Messages shows the iMessage failed.
@@ -72,7 +74,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, WAITING_MARK, monthBefore } from '../workers/padel/padel.js';
+import { londonParts, londonDates, dayLabel, SIGNED_OUT_MARK, WAITING_MARK, monthBefore, splitwiseEntryId } from '../workers/padel/padel.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const PAID_URL = 'https://padel.runpreneur.org.uk/api/robot/paid';
@@ -127,8 +129,9 @@ export function textFor(b, names, sharePence) {
   return `Padel booked: ${b.day} at ${b.venue.short} (${b.venue.label}), ${b.start} for ${b.minutes} min. `
     + `Playing: ${firstNames(names).join(', ')}. Your share is £${money(sharePence)} and it's in Splitwise to settle up. Kev`;
 }
-// An entry already in the group for a booking. One booking a day is the group's rule, so the date
-// is the match, never the time: the robot's own description, or the day and month written any usual
+// An entry already in the group for a booking's day. The date is the match, never the time (Kevin's own
+// entries say it loosely, or not at all); a day with two bookings is told apart by which entry each one is
+// already on (otherEntries, below): the robot's own description, or the day and month written any usual
 // way ("Tues 3rd Nov @ 19:30 (90mins)", "Nov 3rd", "3rd of Nov", "3Nov", "3 November"), on an entry dated
 // within 45 days of the game (last year's "3 Nov" is not this year's). checkEntry then decides
 // whether that entry agrees with the booking.
@@ -180,9 +183,34 @@ export function buildPlan(b, groupId, memberIds, playerIds) {
     confirm: { selector: `text="${desc}"`, timeoutMs: 20000 },
   };
 }
-// The entries in the group for a booking: the robot's own (by its exact description) and any Kevin
-// added himself. More than one is a mess for Kevin to sort out, never a reason to add another.
-export const entriesFor = (expenses, b) => (expenses || []).filter((e) => sameBooking(e, b));
+// The day's OTHER bookings (Kevin, 30 Dec 2026): the finished ones the Worker names, each with the entry it
+// is on, and those on the robot's own list, with theirs once one is recorded (mark keeps the note).
+export const othersOnDay = (b, bookings = []) => [...(b.otherEntries || []),
+  ...bookings.filter((o) => o.slot !== b.slot && o.date === b.date).map((o) => ({ id: o.splitwise.state === 'done' ? splitwiseEntryId(o.splitwise.note) : null,
+    slot: o.slot, start: o.start, minutes: o.minutes, players: o.players.map((p) => p.id), booking: o }))];
+const hourOf = (slot) => slot.slice(-2);
+const robotHour = (e, b) => (new RegExp(`^${b.day}, .+, (\\d\\d):\\d\\d, \\d+ min$`).exec(String(e.description || '')) || [])[1] || null;
+// The entries in the group for a booking: the robot's own and any Kevin added himself. More than one is a
+// mess for Kevin to sort out, never a reason to add another. One the robot named for this booking's hour is
+// always this booking's (a start moves only within its hour). One is another booking's when it is recorded on
+// that one; or that one has none recorded, and either the robot named it for that one's hour or it agrees with
+// that one in full (fits) and not with this one. A price or a time that merely differs is never the reason: that may be this booking's own entry
+// from before Kevin changed it.
+export const entriesFor = (expenses, b, others = [], fits = () => false) => (expenses || []).filter((e) => {
+  if (!sameBooking(e, b)) return false;
+  const hour = robotHour(e, b);
+  if (hour === hourOf(b.slot)) return true;
+  return !others.some((o) => (o.id && String(o.id) === String(e.id)) || (!o.id && hour && hour === hourOf(o.slot)) || (!o.id && o.booking && fits(o.booking, e) && !fits(b, e)));
+});
+// A booking already in Splitwise that overlaps this one and shares a player: nobody plays two games at once,
+// so it is one game marked at two hours, and a second entry would charge them twice (review, 30 Dec 2026).
+// In Splitwise means its recorded entry has not been deleted there (a court cancelled and booked again), or a
+// live entry carries the robot's name for its hour (a save that was reported as failed).
+const minuteOf = (t) => Number(String(t).slice(0, 2)) * 60 + Number(String(t).slice(3, 5));
+export const sameGame = (b, others, expenses) => others.find((o) => ((o.id && !(expenses || []).some((e) => String(e.id) === String(o.id) && e.deleted_at))
+    || (expenses || []).some((e) => sameBooking(e, b) && robotHour(e, b) === hourOf(o.slot)))
+  && minuteOf(o.start) < minuteOf(b.start) + b.minutes && minuteOf(b.start) < minuteOf(o.start) + o.minutes
+  && b.players.some((p) => o.players.includes(p.id))) || null;
 // An entry checked against the booking: the total, exactly the players owing, and paid by Kevin.
 export function checkEntry(e, b, kevinId, playerIds) {
   if (!e) return { ok: false, why: 'the entry is not in the group' };
@@ -294,16 +322,31 @@ export function matchSplitwise(names, members, taken = new Set(), { fullOnly = f
 }
 // The mobile for these names among the Padel WhatsApp group's current members (scripts/padel-delivery.py
 // writes them), by the name in Kevin's contacts, else the name the person gave WhatsApp; one number,
-// nobody else's. The contact name returned is that number's own.
-export function matchPhone(names, members, taken = new Set()) {
+// nobody else's. The contact name returned is that number's own. Last (Kevin, 30 Dec 2026), a contact saved
+// under a short first name ("Rich Jones" for Richard Jones), only when the person's own WhatsApp name begins
+// with the full name ("Richard Jones Ltd"), so two sources say who it is, and only when no other player on the
+// app's list (rivals; none given, no such match) could be them: the same surname, a WhatsApp name that begins
+// with that player's name, or a first name (and initial) that fits. That contact name is never returned: it is
+// looser than the full name, and the Splitwise match would use it (review, 30 Dec 2026).
+export function matchPhone(names, members, taken = new Set(), { rivals = null } = {}) {
   const want = names.map(fold).filter(Boolean);
   const by = (pick) => (members || []).filter((m) => pick(m).some((x) => want.includes(fold(x))));
   let hit = by((m) => m.contact || []);
   if (!hit.length) hit = by((m) => [m.pushname]);
+  let short = false;
+  if (!hit.length && rivals) {
+    const list = rivals.map(nameParts).filter((r) => r.full);
+    const could = (r, n, push) => r.last === n.last || `${push} `.startsWith(`${r.full} `)
+      || ((!r.last || (r.last.length === 1 && n.last.startsWith(r.last))) && firstFits(r.first, n.first));
+    hit = (members || []).filter((m) => names.map(nameParts).some((n) => n.last && fold(m.pushname).startsWith(`${n.full} `)
+      && (m.contact || []).some((c) => { const p = nameParts(c); return p.last === n.last && firstFits(p.first, n.first); })
+      && !list.some((r) => could(r, n, fold(m.pushname)))));
+    short = hit.length > 0;
+  }
   const phones = [...new Set(hit.flatMap((m) => m.phones || []))].filter((ph) => !taken.has(digits10(ph)));
   if (phones.length === 1) {
     const own = hit.filter((m) => (m.phones || []).includes(phones[0]));
-    const contact = own.flatMap((m) => m.contact || [])[0] || null;
+    const contact = short ? null : own.flatMap((m) => m.contact || [])[0] || null;
     // The note says where the number came from, never a contact name: /api/state is public.
     return { phone: phones[0], contact, as: own.some((m) => (m.contact || []).some((x) => want.includes(fold(x)))) ? 'mobile from your contacts' : 'mobile from their WhatsApp name' };
   }
@@ -325,11 +368,12 @@ export function linkPlayer(p, players, { members = null, whatsapp = null, today 
   const others = Object.entries(players.players).filter(([k]) => k !== id).map(([, r]) => r || {});
   const add = {};
   const problems = [];
+  const rivals = roster ? roster.filter((r) => r && r.id !== p.id).map((r) => r.name).filter(Boolean) : null;
   let contact = row.contact || null;
   if (!(row.phones || []).length) {
     if (!whatsapp) problems.push('couldn\'t read the Padel WhatsApp group');
     else {
-      const m = matchPhone([p.name], whatsapp, new Set(others.flatMap((r) => (r.phones || []).map(digits10))));
+      const m = matchPhone([p.name], whatsapp, new Set(others.flatMap((r) => (r.phones || []).map(digits10))), { rivals });
       if (m.phone) { add.phones = [m.phone]; add.mobile_as = m.as; contact = contact || m.contact; } else problems.push(m.why);
     }
   }
@@ -337,7 +381,6 @@ export function linkPlayer(p, players, { members = null, whatsapp = null, today 
   const inGroup = (sid) => (members || []).some((m) => m && m.id === sid);
   const stale = !!(row.splitwise_id && selfSw && inGroup(selfSw) && !inGroup(row.splitwise_id));
   if ((!row.splitwise_id && members) || stale) {
-    const rivals = roster ? roster.filter((r) => r && r.id !== p.id).map((r) => r.name).filter(Boolean) : null;
     const m = matchSplitwise([p.name, contact].filter(Boolean), members, new Set(others.map((r) => r.splitwise_id).filter(Boolean)), { fullOnly: stale, rivals });
     if (m.id) { add.splitwise_id = m.id; add.splitwise_as = m.as; if (stale) add.splitwise_was = row.splitwise_id; }
     else problems.push(stale ? `their Splitwise id is no longer in the group, and ${m.why.startsWith('not in') ? 'nobody in it has their full name' : m.why}` : m.why);
@@ -811,6 +854,8 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
     const r = await fetchImpl(PAID_URL, { method: 'POST', headers, body: JSON.stringify({ slot: b.slot, step, state, note, paidAt: b.paidAt }), signal: AbortSignal.timeout(20000) }).catch(() => null);
     const ok = !!(r && r.status === 200 && (await r.json().catch(() => ({}))).changed);
     if (!ok && state !== 'claimed') problems.push(`${b.slot} ${step}: the Worker did not record ${state}`);
+    // The entry this booking is now on, for another booking on the same day later in this run.
+    if (step === 'splitwise' && state === 'done') b.splitwise = { state, at: new Date(now()).toISOString(), note };
     return ok;
   };
   // Each player on the booking with something missing: what the robot can find is saved, and what it
@@ -876,11 +921,11 @@ export async function runOnce({ fetchImpl = globalThis.fetch, ab = browser, now 
     if (b.splitwise.state === null) {
       if (!textStart(now())) continue;                              // Splitwise pings the players too: daytime only
       if (paidNow.has(b.slot) || heldByEmail(b.slot, emailDone, now())) continue;   // paid from an email: Kevin's half hour to Change the players
-      const r = await splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link });
+      const r = await splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link, others: othersOnDay(b, bookings) });
       if (r) problems.push(`${b.slot} Splitwise: ${r}`);
     } else if (b.splitwise.state === 'done' && b.texts.state === null) {
       if (!textStart(now())) continue;                              // texts wait for the morning
-      const r = await textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, link });
+      const r = await textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, link, others: othersOnDay(b, bookings) });
       if (r) problems.push(`${b.slot} texts: ${r}`);
     } else if (b.splitwise.state === 'done' && b.texts.state === 'claimed') {
       if (!textHours(now())) continue;                              // an SMS copy waits for the morning too
@@ -905,7 +950,10 @@ async function signedOutStep(b, step, mark, note) {
   return 'the robot is signed out of Splitwise';
 }
 
-async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link }) {
+// Does an entry agree with a booking in full: the total, exactly its players owing, and paid by Kevin?
+const agrees = (players, kevinSw) => (o, e) => checkEntry(e, o, kevinSw, idsOnEntry(o, players, e).ids).ok;
+
+async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link, others }) {
   const gid = players.splitwise_group.id;
   const reply = await swJson(`${SW}/api/v3.0/get_group/${gid}`, ab);
   const group = reply?.group;
@@ -924,7 +972,7 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link 
   const recent = (await swJson(`${SW}/api/v3.0/get_expenses?group_id=${gid}&limit=40`, ab))?.expenses;
   if (!recent) return 'could not read the group\'s entries';
   if (!(await mark(b, 'splitwise', 'claimed'))) return null;          // someone else has it, or the booking changed
-  const already = entriesFor(recent, b);
+  const already = entriesFor(recent, b, others, agrees(players, kevinSw));
   if (already.length > 1) {
     await mark(b, 'splitwise', 'failed', `${already.length} entries for this day are already in Splitwise: check them before Retry`);
     return `${already.length} entries for this day already in Splitwise`;
@@ -934,6 +982,11 @@ async function splitwiseStep(b, { players, kevinSw, ab, mark, now, logDir, link 
     if (c.ok) { await mark(b, 'splitwise', 'done', withNew(`already in Splitwise (entry ${c.id})`, b, players, now())); return null; }
     await mark(b, 'splitwise', 'failed', `an entry for this day is already in Splitwise, but ${c.why}: correct it, then Retry`);
     return `the entry already in Splitwise disagrees: ${c.why}`;
+  }
+  const twin = sameGame(b, others, recent);
+  if (twin) {
+    await mark(b, 'splitwise', 'failed', `overlaps your ${twin.start} booking, already in Splitwise, and shares a player. Same game? Tap Undo. Two games? Tap Change to fix the players, or add this entry in Splitwise yourself, then Retry`);
+    return 'it overlaps a booking already in Splitwise and shares a player';
   }
   const plan = buildPlan(b, gid, members, ids);
   mkdirSync(logDir, { recursive: true });
@@ -975,7 +1028,7 @@ async function textsTooLate(b, { players, mark, ledger, now }) {
   return null;
 }
 
-async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, link }) {
+async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, link, others }) {
   if (matchStarted(b, now())) return textsTooLate(b, { players, mark, ledger, now });
   // A player whose entry has no mobile yet: looked for in the Padel WhatsApp group first.
   const unlinked = link(b, null);
@@ -986,10 +1039,10 @@ async function textsStep(b, { players, kevinSw, ab, mark, textOne, ledger, now, 
   const expenses = reply?.expenses;
   if (!expenses && signedOutOfSplitwise(reply)) return signedOutStep(b, 'texts', mark, `No texts sent: ${SIGNED_OUT_NOTE}`);
   if (!expenses) return 'could not read the group\'s entries';           // nothing claimed: tried again next run
-  const named = /entry (\d+)/.exec(b.splitwise.note || '');
+  const named = splitwiseEntryId(b.splitwise.note);
   const live = expenses.filter((e) => !e.deleted_at);
-  const mine = entriesFor(live, b);
-  const entry = (named && live.find((e) => String(e.id) === named[1])) || (mine.length === 1 ? mine[0] : null);
+  const mine = entriesFor(live, b, others, agrees(players, kevinSw));
+  const entry = (named && live.find((e) => String(e.id) === named)) || (mine.length === 1 ? mine[0] : null);
   const { ids, idOf } = idsOnEntry(b, players, entry);
   if (!(await mark(b, 'texts', 'claimed'))) return null;
   const check = checkEntry(entry, b, kevinSw, ids);
