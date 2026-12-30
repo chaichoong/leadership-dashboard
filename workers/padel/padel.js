@@ -77,11 +77,13 @@
 // pp = Pulse Padel Huntingdon (the Nettla booking widget's public availability endpoint, called
 // at most once per 15 minutes: Kevin's go-ahead, 27 Oct 2026), cu = University of Cambridge Sports
 // Centre (its Gladstone Go booking portal's own feed: Kevin, 29 Oct 2026, "all the padel courts
-// within 30 minutes of Willingham"; the other venues in range are members only or not built).
+// within 30 minutes of Willingham"; the other venues in range are members only or not built),
+// tr = Trumpington Padel, Cantelupe Farm, Haslingfield (Playtomic, 2 doubles courts: Kevin, 30 Dec
+// 2026, "add the availability for Trumpington Padel Courts").
 //
 // WHO READS WHAT. Matchi answers every /book/schedule request from Cloudflare's edge with HTTP 429
-// (12 of 12 probes on 27 Oct 2026) and 200 from the Mac mini. So St Ives, PDL and the University
-// are read by scripts/padel-courts.mjs on the Mac every 15 minutes (06:30 to 23:00 London), which
+// (12 of 12 probes on 27 Oct 2026) and 200 from the Mac mini. So St Ives, PDL, the University and
+// Trumpington are read by scripts/padel-courts.mjs on the Mac every 15 minutes (06:30 to 23:00 London), which
 // POSTs the parsed days to /api/courts. That script imports parseMatchi, parseGladstone, matchiUrl,
 // MATCHI_HEADERS and londonDates from this file, so both sides parse one way. Pulse is read here.
 //
@@ -103,11 +105,11 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-20.1';
+export const VERSION = '2026-12-30.1';
 export const TZ = 'Europe/London';
-export const VENUES = ['si', 'pdl', 'pp', 'cu'];
+export const VENUES = ['si', 'pdl', 'pp', 'cu', 'tr'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
-const MAC_VENUES = ['si', 'pdl', 'cu'];              // everything the Mac reads (cu may be missing from an older reader)
+const MAC_VENUES = ['si', 'pdl', 'cu', 'tr'];        // everything the Mac reads (cu and tr may be missing from an older reader)
 export const HOURS = Array.from({ length: 15 }, (_, i) => i + 7);          // 7..21
 const HH = new Set(HOURS.map((h) => String(h).padStart(2, '0')));
 export const DAYS = 14;                          // the window: today and the 13 days after (Kevin, 27 Oct 2026)
@@ -163,6 +165,9 @@ export function venueConfig(env = {}) {
       playtomicSlug: env.PDL_PLAYTOMIC_SLUG || 'pdl-padel-united-cambridge' },
     pp: { code: 'pp', label: env.PP_LABEL || 'Pulse Padel Huntingdon', short: env.PP_SHORT || 'Huntingdon', clubId: env.PP_CLUB_ID || 'VEqVgpQmiJLiEC1Lm4z3' },
     cu: { code: 'cu', label: env.CU_LABEL || 'University of Cambridge Sports Centre', short: env.CU_SHORT || 'Cambridge Uni' },
+    // Trumpington is on Playtomic only (Kevin, 30 Dec 2026), so its Playtomic date is any day already past.
+    tr: { code: 'tr', label: env.TR_LABEL || 'Trumpington Padel', short: env.TR_SHORT || 'Trumpington', playtomicFrom: '2026-01-01',
+      playtomicId: env.TR_PLAYTOMIC_ID || '74e35acf-1447-403b-879a-48aab20e0b7e', playtomicSlug: env.TR_PLAYTOMIC_SLUG || 'trumpington-padel' },
   };
 }
 export const matchiUrl = (id, date) => `https://www.matchi.se/book/schedule?facilityId=${id}&date=${date}&sport=5`;
@@ -558,8 +563,8 @@ export function assembleAvailability(matchi, pulse) {
   return {
     matchiFetchedAt: matchi?.readAt || null,
     pulseFetchedAt: pulse?.fetchedAt || null,
-    goodAt: { si: matchi?.goodAt?.si || null, pdl: matchi?.goodAt?.pdl || null, pp: pulse?.goodAt || null, cu: matchi?.goodAt?.cu || null },
-    venues: { si: matchi?.venues?.si || {}, pdl: matchi?.venues?.pdl || {}, pp: pulse?.days || {}, cu: matchi?.venues?.cu || {} },
+    goodAt: { si: matchi?.goodAt?.si || null, pdl: matchi?.goodAt?.pdl || null, pp: pulse?.goodAt || null, cu: matchi?.goodAt?.cu || null, tr: matchi?.goodAt?.tr || null },
+    venues: { si: matchi?.venues?.si || {}, pdl: matchi?.venues?.pdl || {}, pp: pulse?.days || {}, cu: matchi?.venues?.cu || {}, tr: matchi?.venues?.tr || {} },
   };
 }
 
@@ -595,14 +600,15 @@ export function computeState({ people, votes, booked, availability, dates, nowMs
     bookedDays.add(m[1]);
   }
   const a = availability || {};
-  const fetchedAt = { si: a.matchiFetchedAt || null, pdl: a.matchiFetchedAt || null, pp: a.pulseFetchedAt || null, cu: a.matchiFetchedAt || null };
+  const fetchedAt = { si: a.matchiFetchedAt || null, pdl: a.matchiFetchedAt || null, pp: a.pulseFetchedAt || null, cu: a.matchiFetchedAt || null, tr: a.matchiFetchedAt || null };
   const fresh = {
     si: matchiFresh(fetchedAt.si, nowMs),
     pdl: matchiFresh(fetchedAt.pdl, nowMs),
     pp: ageOk(fetchedAt.pp, nowMs, PULSE_FRESH_MS),
     cu: matchiFresh(fetchedAt.cu, nowMs),
+    tr: matchiFresh(fetchedAt.tr, nowMs),
   };
-  const checkedAt = { si: a.goodAt?.si || null, pdl: a.goodAt?.pdl || null, pp: a.goodAt?.pp || null, cu: a.goodAt?.cu || null };
+  const checkedAt = { si: a.goodAt?.si || null, pdl: a.goodAt?.pdl || null, pp: a.goodAt?.pp || null, cu: a.goodAt?.cu || null, tr: a.goodAt?.tr || null };
   const venuesOut = {};
   for (const code of VENUES) {
     venuesOut[code] = {};
@@ -1738,9 +1744,9 @@ export function cleanCourts(body, nowMs) {
   if (!Number.isFinite(readAtMs)) return { error: 'readAt must be a date and time' };
   if (Math.abs(nowMs - readAtMs) > READ_AT_SKEW_MS) return { error: 'readAt is not within 10 minutes of now' };
   if (!isObj(body.venues)) return { error: 'venues must be an object' };
-  // St Ives and PDL every time. The University may be missing (a reader older than 29 Oct 2026);
-  // saveMatchi then stores no University days under the new readAt, so it reads "couldn't check",
-  // never an old read passed off as fresh.
+  // St Ives and PDL every time. The University and Trumpington may be missing (a reader older than
+  // 29 Oct or 30 Dec 2026); saveMatchi then stores no days for them under the new readAt, so they
+  // read "couldn't check", never an old read passed off as fresh.
   for (const code of MATCHI_VENUES) if (!isObj(body.venues[code])) return { error: `venues.${code} is needed` };
   const window = new Set(londonDates(nowMs));
   const venues = {};

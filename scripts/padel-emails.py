@@ -22,6 +22,8 @@ What each venue's email carries (read 8 Nov 2026):
     "Paid £24.72". The game date is read only where "Date" is followed by "Time", never from "Payment
     date". Other Playtomic mail (account emails such as "Confirm your email!") is skipped. Read 9 Dec
     2026 from the first real one, booked 5 Dec.
+  * Playtomic (Trumpington Padel from 30 Dec 2026): the same Playtomic receipt, its club named
+    Trumpington. An email naming both PDL and Trumpington is never guessed: it fails the run loudly.
 No name, address or message text is copied: only the fields above and the email's id.
 
 Usage: python3 scripts/padel-emails.py      writes ~/knowledge-os/logs/padel-paid/emails.json
@@ -145,8 +147,13 @@ def parse(msg):
     if "playtomic" in sender:
         if not re.search(r"booking confirmation", subject, re.I):
             return {**out, "skip": "not a Playtomic booking"}
-        if not re.search(r"\bPDL\b|Padel United", text, re.I):
+        pdl = re.search(r"\bPDL\b|Padel United", text, re.I)
+        trumpington = re.search(r"\bTrumpington\b", text, re.I)
+        if pdl and trumpington:
+            return {**out, "skip": "Playtomic email not read (it names both PDL and Trumpington)"}
+        if not (pdl or trumpington):
             return {**out, "skip": "a Playtomic club that is not ours"}
+        venue = "pdl" if pdl else "tr"
         # Case-sensitive "Date ... Time", so "Payment date 05/12/2026, 14:12" is never the game day.
         m = re.search(r"\bDate\s+(\d{2})/(\d{2})/(\d{4})\s+Time\s+(\d\d:\d\d)\s*-\s*(\d\d:\d\d)\b", text)
         try:
@@ -156,7 +163,7 @@ def parse(msg):
         mins = length(m.group(4), m.group(5)) if m else None
         if not (d and mins):
             return {**out, "skip": "Playtomic email not read (date or time missing)"}
-        return {**out, "venue": "pdl", "date": d.isoformat(), "start": m.group(4), "minutes": mins, "price_pence": pounds(text, "Paid")}
+        return {**out, "venue": venue, "date": d.isoformat(), "start": m.group(4), "minutes": mins, "price_pence": pounds(text, "Paid")}
     return {**out, "skip": "not a venue"}
 
 

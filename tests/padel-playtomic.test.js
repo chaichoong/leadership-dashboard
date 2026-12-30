@@ -120,6 +120,9 @@ describe('the reader across the switch', () => {
       const u = new URL(url);
       if (u.hostname === 'www.matchi.se') { calls.matchi.push(`${u.searchParams.get('facilityId')} ${u.searchParams.get('date')}`); return new Response(u.searchParams.get('facilityId') === '3122' ? PDL_PAGE : SI_PAGE, { status: 200 }); }
       if (u.hostname === 'playtomic.com' && u.pathname === '/clubs/pdl-padel-united-cambridge') { calls.club++; return club(); }
+      // Trumpington (30 Dec 2026) reads on its own club and tenant; these tests are about PDL.
+      if (u.hostname === 'playtomic.com' && u.pathname === '/clubs/trumpington-padel') return new Response(CLUB, { status: 200 });
+      if (u.hostname === 'playtomic.com' && u.searchParams.get('tenant_id') === '74e35acf-1447-403b-879a-48aab20e0b7e') return new Response('[]', { status: 200 });
       if (u.hostname === 'playtomic.com' && u.pathname === '/api/clubs/availability') {
         expect(u.searchParams.get('tenant_id')).toBe('90683b2f-2f6a-4680-a167-cbfa4fd7ea55');
         calls.days.push(u.searchParams.get('date'));
@@ -205,5 +208,17 @@ describe('the reader and the Worker agree on the club', () => {
     const v = (k) => (new RegExp(`^${k}\\s*=\\s*"([^"]+)"`, 'm').exec(toml) || [])[1];
     const pdl = venueConfig().pdl;
     expect([v('PDL_PLAYTOMIC_FROM'), v('PDL_PLAYTOMIC_ID'), v('PDL_PLAYTOMIC_SLUG')]).toEqual([pdl.playtomicFrom, pdl.playtomicId, pdl.playtomicSlug]);
+    const tr = venueConfig().tr;
+    expect([v('TR_LABEL'), v('TR_SHORT'), v('TR_PLAYTOMIC_ID'), v('TR_PLAYTOMIC_SLUG')]).toEqual([tr.label, tr.short, tr.playtomicId, tr.playtomicSlug]);
+  });
+});
+
+describe('Trumpington Padel: Playtomic only (Kevin, 30 Dec 2026)', () => {
+  it('every day, past or future, is read and booked on Playtomic: its club page is the Book link', () => {
+    const cfg = venueConfig();
+    for (const d of ['2026-06-01', '2026-12-30', '2027-01-08']) {
+      expect(bookUrl(cfg, 'tr', d)).toBe('https://playtomic.com/clubs/trumpington-padel');
+    }
+    expect(cfg.tr).toMatchObject({ code: 'tr', label: 'Trumpington Padel', short: 'Trumpington', playtomicId: '74e35acf-1447-403b-879a-48aab20e0b7e' });
   });
 });

@@ -72,6 +72,11 @@ PP_SHORT = "Huntingdon"
 PP_CLUB_ID = "VEqVgpQmiJLiEC1Lm4z3"
 CU_LABEL = "University of Cambridge Sports Centre"
 CU_SHORT = "Cambridge Uni"
+# Trumpington Padel (Haslingfield) is on Playtomic only (Kevin, 30 Dec 2026).
+TR_LABEL = "Trumpington Padel"
+TR_SHORT = "Trumpington"
+TR_PLAYTOMIC_ID = "74e35acf-1447-403b-879a-48aab20e0b7e"
+TR_PLAYTOMIC_SLUG = "trumpington-padel"
 PAGE_URL = "https://padel.runpreneur.org.uk/"
 ALERT_TO = "kevin@runpreneur.org.uk"
 

@@ -18,7 +18,7 @@ import worker from '../workers/padel/worker.js';
 import {
   parseMatchi, parsePulse, hoursFromStarts, londonParts, londonDates, londonMidnightMs, computeState,
   decideAlerts, handleRequest, makeRepo, cleanName, cleanSlots, alertText, venueConfig, callerKey,
-  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, bookUrl, SIGNED_OUT_MARK, WAITING_MARK,
+  readPulse, checkAlerts, assembleAvailability, VERSION, RELAY_PENDING, matchiFresh, parseGladstone, parsePlaytomic, bookUrl, SIGNED_OUT_MARK, WAITING_MARK,
   levelChanges, matchResult, decayedLevel, cleanLevel, cleanScore, kFactor, expectedWin, setDone, FEEDBACK_MS,
   formatPlan, bestPairs, splitGroups, kcStart, kcApply, capSession, pairChanges, partnerCounts, KC_SESSION_CAP,
   cleanTally, tallyChanges, recentWeight, KC_TALLY_STEP,
@@ -398,7 +398,7 @@ function mapRepo() {
       async countPeople() { return onList().length; },
       async addPerson(name, now) {
         let p = [...people.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
-        if (!p) { p = { id: nextId++, name, venues: 'si,pdl,pp,cu', created_at: now }; people.set(p.id, p); }
+        if (!p) { p = { id: nextId++, name, venues: 'si,pdl,pp,cu,tr', created_at: now }; people.set(p.id, p); }
         return out(p);
       },
       async setVenues(id, venues) { const p = people.get(id); if (!p || p.removed_at) return false; p.venues = venues.join(','); return true; },
@@ -671,7 +671,7 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     expect(t.rows.alerts()).toHaveLength(0);
     expect(s.ready).toEqual([]);
     expect(s.nearly).toEqual([]);
-    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: true, cu: false });
+    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: true, cu: false, tr: false });
     expect(s.availability.venues.si['2026-10-28']).toEqual({ status: 'error', reason: 'not checked recently', hours: {} });
     expect(s.availability.checkedAt.si).toBe(iso(NOW - 2 * 24 * 60 * MIN));
   });
@@ -681,10 +681,10 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     await t.seedAvailability(EVENING, NOW - 44 * MIN, NOW - 19 * MIN);
     for (const id of ids) await t.call('/api/vote', { person_id: id, add: ['2026-10-29|08'] });
     let s = (await t.call('/api/state')).json;
-    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: true, cu: true });
+    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: true, cu: true, tr: true });
     await t.seedAvailability(EVENING, NOW - 46 * MIN, NOW - 21 * MIN);
     s = (await t.call('/api/state', undefined, { drain: false })).json;
-    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: false, cu: false });
+    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: false, cu: false, tr: false });
     expect(s.ready).toEqual([]);
     expect(s.nearly).toEqual([]);
   });
@@ -715,7 +715,7 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     const s = (await t.call('/api/state')).json;
     expect(s.days[0]).toBe('2026-10-28');
     expect(s.days[13]).toBe('2026-11-10');
-    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: false, cu: true });
+    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: false, cu: true, tr: true });
     expect(s.availability.venues.si['2026-10-28'].status).toBe('ok');
     expect(s.availability.venues.si['2026-11-10']).toEqual({ status: 'error', reason: 'not in the last read', hours: {} });
     expect(s.availability.venues.pdl['2026-11-10']).toEqual({ status: 'error', reason: 'not in the last read', hours: {} });
@@ -727,7 +727,7 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     t.setNow(Date.parse('2026-10-27T23:40:00Z'));
     for (const id of ids) await t.call('/api/vote', { person_id: id, add: ['2026-10-28|19'] });
     const s = (await t.call('/api/state')).json;
-    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: false, cu: true });
+    expect(s.availability.fresh).toEqual({ si: true, pdl: true, pp: false, cu: true, tr: true });
     expect(s.availability.venues.si['2026-10-28'].status).toBe('ok');
     expect(s.availability.venues.pp['2026-10-28']).toEqual({ status: 'error', reason: 'not checked recently', hours: {} });
     expect(s.ready.map((r) => r.slot)).toEqual(['2026-10-28|19']);
@@ -1173,7 +1173,7 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     const a = (await t.call('/api/person', { name: '  test   ann ' })).json;
     const b = (await t.call('/api/person', { name: 'TEST ANN' })).json;
     expect(a.id).toBe(b.id);
-    expect(a).toEqual({ id: a.id, name: 'test ann', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
+    expect(a).toEqual({ id: a.id, name: 'test ann', venues: ['si', 'pdl', 'pp', 'cu', 'tr'], savedAt: null });
     const z = (await t.call('/api/person', { name: 'Test Zoë' })).json;
     expect((await t.call('/api/person', { name: 'TEST ZOË' })).json.id).toBe(z.id);
     expect((await t.call('/api/person', { name: 'test zoe' })).json.id).toBe(z.id);
@@ -1271,14 +1271,14 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
     it('a real name replaces the chosen name everywhere, keeps it as nick, and either name finds the same person', async () => {
       const [a, b] = await t.addPeople(['Test Sparky', 'Test Bob']);
       const r = await t.call('/api/admin', { action: 'name', id: a, real_name: 'Test Simon' }, { admin: ADMIN });
-      expect(r.json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Simon', nick: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
-      expect(r.json.people.find((p) => p.id === b)).toEqual({ id: b, name: 'Test Bob', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
+      expect(r.json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Simon', nick: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu', 'tr'], savedAt: null });
+      expect(r.json.people.find((p) => p.id === b)).toEqual({ id: b, name: 'Test Bob', venues: ['si', 'pdl', 'pp', 'cu', 'tr'], savedAt: null });
       expect((await t.call('/api/person', { name: 'test simon' })).json.id).toBe(a);
       expect((await t.call('/api/person', { name: 'Test Sparky' })).json.id).toBe(a);
       expect((await t.call('/api/admin', { action: 'name', id: a, real_name: '12' }, { admin: ADMIN })).status).toBe(400);
       expect((await t.call('/api/admin', { action: 'name', id: 999, real_name: 'Test Zed' }, { admin: ADMIN })).status).toBe(404);
       // An empty real name gives the chosen name back.
-      expect((await t.call('/api/admin', { action: 'name', id: a, real_name: '' }, { admin: ADMIN })).json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu'], savedAt: null });
+      expect((await t.call('/api/admin', { action: 'name', id: a, real_name: '' }, { admin: ADMIN })).json.people.find((p) => p.id === a)).toEqual({ id: a, name: 'Test Sparky', venues: ['si', 'pdl', 'pp', 'cu', 'tr'], savedAt: null });
     });
     // Kevin, 28 Nov 2026: "Can I have the option to remove people from the app please?" Shaped from the live list
     // that day: one player on the next day's paid booking with ticks later in the week, one who never ticked.
@@ -1620,6 +1620,37 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(bookUrl(venueConfig(), 'cu', '2026-07-01')).toBe('https://cambridgesport.gladstonego.cloud/book/calendar/USCAPADWO02?activityDate=2026-07-01T06:00:00.000Z');
     });
 
+    it('Trumpington days in the Mac\'s read (Kevin, 30 Dec 2026): its hours show, count towards a DM for those who can get there, and Book opens its Playtomic page', async () => {
+      const ids = await t.addPeople(NAMES.slice(0, 5));
+      expect((await t.call('/api/state')).json.people.every((p) => p.venues.includes('tr'))).toBe(true);   // new people can do every venue
+      // Test Eve cannot get to Trumpington: she is in at 19:00 on 3 Nov but never counted there.
+      await t.call('/api/person', { id: ids[4], venues: ['si', 'pdl', 'pp', 'cu'] });
+      const body = macBody(NOW);
+      // Playtomic's reply for 3 Nov (GMT): both doubles courts free at 19:00, for 60 or 90 minutes.
+      const courts = [{ id: 'c1', name: 'Padel 1', double: true }, { id: 'c2', name: 'Padel 2', double: true }];
+      const reply = (date) => ['c1', 'c2'].map((id) => ({ resource_id: id, start_date: date, slots: [{ start_time: '19:00:00', duration: 60 }, { start_time: '19:00:00', duration: 90 }] }));
+      body.venues.tr = Object.fromEntries(londonDates(NOW).map((d) => [d, parsePlaytomic(reply(d), courts, d)]));
+      body.venues.si['2026-11-03'] = { status: 'ok', starts: {} };
+      body.venues.pdl['2026-11-03'] = { status: 'ok', starts: {} };
+      expect((await t.call('/api/courts', body, { robot: ROBOT })).status).toBe(200);
+      for (const id of ids) await t.call('/api/vote', { person_id: id, add: ['2026-11-03|19'] });
+      const s = (await t.call('/api/state')).json;
+      expect(s.availability.fresh.tr).toBe(true);
+      expect(s.availability.venues.tr['2026-11-03'].hours['19']).toMatchObject({ free: true, courts: 2, min: 60, max: 90 });
+      const r = s.ready.find((x) => x.slot === '2026-11-03|19');
+      const tr = r.venues.find((v) => v.code === 'tr');
+      expect(tr).toMatchObject({ count: 4, courts: 2, book: 'https://playtomic.com/clubs/trumpington-padel' });
+      expect(tr.names).toEqual(['Test Ann', 'Test Bob', 'Test Cat', 'Test Dan']);
+      expect(s.venueInfo.tr).toMatchObject({ label: 'Trumpington Padel', short: 'Trumpington' });
+      expect(s.venueInfo.tr.book['2026-11-03']).toBe('https://playtomic.com/clubs/trumpington-padel');
+      expect(t.relayCalls.some((c) => /Trumpington: 4 in \(Test Ann, Test Bob, Test Cat, Test Dan\), starts 19:00 \(60 to 90 min, 2 courts\), book <https:\/\/playtomic\.com\/clubs\/trumpington-padel>/.test(c.body.text))).toBe(true);
+      // A later read from an older reader (no Trumpington days): "couldn't check", never the last read passed off as fresh.
+      expect((await t.call('/api/courts', macBody(NOW), { robot: ROBOT })).status).toBe(200);
+      expect((await t.call('/api/state')).json.availability.venues.tr['2026-11-03']).toEqual({ status: 'error', reason: 'not in the last read', hours: {} });
+      // A booking at Trumpington is a known venue.
+      expect((await t.call('/api/booked', { slot: '2026-11-03|19', person_id: ids[0], venue: 'tr', booked: true, start: '19:00', minutes: 90 })).status).toBe(200);
+    });
+
     it('a later read without University days (an older reader) leaves it "couldn\'t check", never the last read\'s days (review of PR #854)', async () => {
       const first = macBody(NOW);
       first.venues.cu = parseGladstone(GLADSTONE, londonDates(NOW), NOW);
@@ -1660,14 +1691,14 @@ describe.each([['Map repo', mapRepo], ['makeRepo SQL on SQLite', sqlRepo]])('ale
       expect(s.availability.venues.si['2026-11-05']).toEqual({ status: 'closed', hours: {} });
       expect(s.availability.venues.pdl['2026-11-09'].status).toBe('ok');
       expect(s.availability.venues.pdl['2026-10-28'].hours['09'].free).toBe(true);
-      expect(s.availability.checkedAt).toEqual({ si: iso(NOW - 30 * 1000), pdl: iso(NOW - 30 * 1000), pp: iso(NOW), cu: null });
+      expect(s.availability.checkedAt).toEqual({ si: iso(NOW - 30 * 1000), pdl: iso(NOW - 30 * 1000), pp: iso(NOW), cu: null, tr: null });
       // A read with no University days (an older reader) stores none under its readAt: "couldn't check", never stale days passed off as fresh.
       expect(s.availability.venues.cu['2026-10-28']).toEqual({ status: 'error', reason: 'not in the last read', hours: {} });
 
       const g = await t.call('/api/courts', undefined, { robot: ROBOT });
       expect(g.json).toEqual({
         ok: true, version: VERSION, matchiFetchedAt: iso(NOW - 30 * 1000), pulseFetchedAt: iso(NOW),
-        venueStatus: { si: { ok: 7, closed: 7 }, pdl: { ok: 14 }, pp: { ok: 14 }, cu: { missing: 14 } },   // this body has no University days (an older reader)
+        venueStatus: { si: { ok: 7, closed: 7 }, pdl: { ok: 14 }, pp: { ok: 14 }, cu: { missing: 14 }, tr: { missing: 14 } },   // this body has no University or Trumpington days (an older reader)
       });
     });
 
@@ -1755,7 +1786,7 @@ describe('pure state rules', () => {
   });
   it('a venue never read counts for nothing', () => {
     const s = computeState({ people, votes, booked: [], availability: null, dates, nowMs: NOW });
-    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: false, cu: false });
+    expect(s.availability.fresh).toEqual({ si: false, pdl: false, pp: false, cu: false, tr: false });
     expect(s.ready).toEqual([]);
   });
   it('a booked hour offers a second court only with 8 in at that venue and another court free at the booked start (Kevin, 29 Oct 2026)', () => {

@@ -15,6 +15,13 @@ const ST_IVES = fixture('matchi-2619-2026-10-28.html');
 const PDL = fixture('matchi-3122-2026-10-28.html');
 const CLOSED = fixture('matchi-2619-2026-11-05.html');
 const GLADSTONE = JSON.parse(fixture('gladstone-sessions-2026-11-03.json'));
+// Trumpington (Playtomic, 30 Dec 2026): the invented club page laid out as Playtomic's own, and one
+// doubles court free at 18:00 UTC for an hour each day.
+const PT_CLUB = fixture('playtomic-club-sample.html');
+const TR_TENANT = '74e35acf-1447-403b-879a-48aab20e0b7e';
+const trOk = (u) => (u.pathname === '/clubs/trumpington-padel'
+  ? new Response(PT_CLUB, { status: 200 })
+  : new Response(JSON.stringify([{ resource_id: 'c0000000-0000-4000-8000-000000000001', start_date: u.searchParams.get('date'), slots: [{ start_time: '18:00:00', duration: 60 }] }]), { status: 200 }));
 
 // 09:00 London on Wed 28 Oct 2026 (GMT): the window is 28 Oct to 3 Nov.
 const START = Date.parse('2026-10-28T09:00:00Z');
@@ -35,15 +42,16 @@ const uniOk = (url) => (url.pathname.endsWith('/anonymous')
   ? new Response('', { status: 200, headers: { 'set-cookie': 'Jwt=test-session; path=/' } })
   : new Response(JSON.stringify(uniReply()), { status: 200 }));
 
-// A fake Matchi, University and Worker. page(id, date) decides each Matchi page, uni(url) each
-// University call; post decides the Worker's answer.
+// A fake Matchi, University, Playtomic (Trumpington) and Worker. page(id, date) decides each Matchi
+// page, uni(url) each University call, tr(url) each Trumpington call; post decides the Worker's answer.
 // clock: an array (each call takes the next value, the last one repeats) or a function of the call
 // number and of the pages fetched so far (so time passes per fetch, whatever the script reads).
 // postClock, when set, is what the clock reads once the POST has gone out.
-function stubs({ page, uni = uniOk, post = () => new Response(JSON.stringify(WORKER_OK), { status: 200 }), clock = [START, START + 20 * 1000], postClock } = {}) {
+function stubs({ page, uni = uniOk, tr = trOk, post = () => new Response(JSON.stringify(WORKER_OK), { status: 200 }), clock = [START, START + 20 * 1000], postClock } = {}) {
   const pages = [];
   const posts = [];
   const uniCalls = [];
+  const trCalls = [];
   const fetchImpl = vi.fn(async (url, init = {}) => {
     const u = new URL(url);
     if (u.hostname === 'www.matchi.se') {
@@ -53,6 +61,10 @@ function stubs({ page, uni = uniOk, post = () => new Response(JSON.stringify(WOR
     if (u.hostname === 'cambridgesport.gladstonego.cloud') {
       uniCalls.push({ path: u.pathname, url: u, headers: init.headers });
       return uni(u);
+    }
+    if (u.hostname === 'playtomic.com' && (u.pathname === '/clubs/trumpington-padel' || u.searchParams.get('tenant_id') === TR_TENANT)) {
+      trCalls.push(u.pathname === '/clubs/trumpington-padel' ? 'club' : u.searchParams.get('date'));
+      return tr(u);
     }
     if (String(url) === ENDPOINT) {
       posts.push({ headers: init.headers, body: JSON.parse(init.body), method: init.method });
@@ -71,7 +83,7 @@ function stubs({ page, uni = uniOk, post = () => new Response(JSON.stringify(WOR
   const records = [];
   const sleeps = [];
   return {
-    pages, posts, uniCalls, lines, records, sleeps, fetchImpl,
+    pages, posts, uniCalls, trCalls, lines, records, sleeps, fetchImpl,
     go: (extra = {}) => run({
       fetchImpl, robotKey: ROBOT, now,
       sleep: async (ms) => { sleeps.push(ms); }, log: (l) => lines.push(l), record: (e) => records.push(e), ...extra,
@@ -116,12 +128,14 @@ describe('quiet hours, decided in Europe/London', () => {
 });
 
 describe('a normal run', () => {
-  it('reads 28 pages (14 days at each venue) one after another, posts what the Worker accepts, prints one line, logs counts only', async () => {
+  it('reads 42 days (14 each at St Ives, PDL and Trumpington) one after another, posts what the Worker accepts, prints one line, logs counts only', async () => {
     const s = stubs({ page: livePage });
     expect(await s.go()).toBe(0);
     expect(s.pages.map((p) => `${p.id} ${p.date}`)).toEqual([...DATES.map((d) => `2619 ${d}`), ...DATES.map((d) => `3122 ${d}`)]);
     expect(DATES).toHaveLength(14);
-    expect(s.sleeps).toEqual(Array(28).fill(GAP_MS));          // 27 between the Matchi pages, 1 before the University
+    expect(s.sleeps).toEqual(Array(42).fill(GAP_MS));          // 41 between the day reads, 1 before the University
+    // Trumpington (30 Dec 2026): its Playtomic club page once for its courts, then one call a day.
+    expect(s.trCalls).toEqual(['club', ...DATES]);
     // The University: an anonymous session, then one read of all 14 days, each with the portal's own header.
     expect(s.uniCalls.map((c) => c.path)).toEqual(['/api/samlauthentication/anonymous', '/api/availability/V2/sessions']);
     expect(s.uniCalls.every((c) => c.headers['X-Use-Sso'] === '1')).toBe(true);
@@ -139,7 +153,9 @@ describe('a normal run', () => {
     expect(method).toBe('POST');
     expect(headers['X-Robot-Key']).toBe(ROBOT);
     expect(body.readAt).toBe('2026-10-28T09:00:00.000Z');      // when the read started
-    expect(Object.keys(body.venues)).toEqual(['si', 'pdl', 'cu']);
+    expect(Object.keys(body.venues)).toEqual(['si', 'pdl', 'tr', 'cu']);
+    expect(body.venues.tr[DATES[0]]).toEqual({ status: 'ok', starts: { '18:00': { courts: 1, min: 60, max: 60 } } });   // 18:00 UTC is 18:00 GMT
+    expect(Object.keys(body.venues.tr)).toHaveLength(14);
     // Read at 09:00: today's 07:00 is past its online cut-off; tomorrow's opens with both courts for three hours.
     expect(body.venues.cu[DATES[0]].starts['07:00']).toBeUndefined();
     expect(body.venues.cu[DATES[1]].starts['07:00']).toEqual({ courts: 2, min: 60, max: 180 });
@@ -153,8 +169,8 @@ describe('a normal run', () => {
     // The Worker's own validator takes it as it is.
     expect(cleanCourts(body, START + 20 * 1000).error).toBeUndefined();
 
-    expect(s.lines).toEqual(['padel-courts: St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 8, closed 6; posted 200 in 20 s; Pulse read 08:50']);
-    expect(s.records).toEqual([{ ts: '2026-10-28T09:00:20.000Z', ok: true, posted: true, http: 200, seconds: 20, counts: { si: { ok: 7, closed: 7, error: 0 }, pdl: { ok: 14, closed: 0, error: 0 }, cu: { ok: 8, closed: 6, error: 0 } }, problems: 0 }]);
+    expect(s.lines).toEqual(['padel-courts: St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 8, closed 6; Trumpington ok 14; posted 200 in 20 s; Pulse read 08:50']);
+    expect(s.records).toEqual([{ ts: '2026-10-28T09:00:20.000Z', ok: true, posted: true, http: 200, seconds: 20, counts: { si: { ok: 7, closed: 7, error: 0 }, pdl: { ok: 14, closed: 0, error: 0 }, tr: { ok: 14, closed: 0, error: 0 }, cu: { ok: 8, closed: 6, error: 0 } }, problems: 0 }]);
   });
 
   it('the University feed refusing us fails the run loudly, but St Ives and PDL still post', async () => {
@@ -162,7 +178,7 @@ describe('a normal run', () => {
     expect(await s.go()).toBe(1);
     expect(s.posts).toHaveLength(1);
     expect(s.posts[0].body.venues.cu[DATES[0]]).toEqual({ status: 'error', reason: 'HTTP 401' });
-    expect(s.lines[0]).toMatch(/^FAILED: Cambridge Uni errored on every day that should be open \(HTTP 401\)\. St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 0, error 14$/);
+    expect(s.lines[0]).toMatch(/^FAILED: Cambridge Uni errored on every day that should be open \(HTTP 401\)\. St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 0, error 14; Trumpington ok 14$/);
     expect(s.uniCalls).toHaveLength(1);                      // a 401 is never retried
   });
 
@@ -182,8 +198,48 @@ describe('a normal run', () => {
     let n = 0;
     const s = stubs({ page: livePage, post: () => (n++ === 0 ? new Response(JSON.stringify({ error: 'unknown venue: cu' }), { status: 400 }) : new Response(JSON.stringify(WORKER_OK), { status: 200 })) });
     expect(await s.go()).toBe(1);
-    expect(s.posts.map((p) => Object.keys(p.body.venues))).toEqual([['si', 'pdl', 'cu'], ['si', 'pdl']]);
-    expect(s.lines[0]).toMatch(/^FAILED: the Worker does not know the University yet \(deploy workers\/padel\); St Ives and PDL were sent without it\./);
+    expect(s.posts.map((p) => Object.keys(p.body.venues))).toEqual([['si', 'pdl', 'tr', 'cu'], ['si', 'pdl', 'tr']]);
+    expect(s.lines[0]).toMatch(/^FAILED: the Worker does not know the University yet \(deploy workers\/padel\); the other venues were sent without it\./);
+  });
+
+  it('a Worker that does not know Trumpington yet (30 Dec 2026): the rest go again without it; one that knows neither drops both, one at a time', async () => {
+    let n = 0;
+    const s = stubs({ page: livePage, post: () => (n++ === 0 ? new Response(JSON.stringify({ error: 'unknown venue: tr' }), { status: 400 }) : new Response(JSON.stringify(WORKER_OK), { status: 200 })) });
+    expect(await s.go()).toBe(1);
+    expect(s.posts.map((p) => Object.keys(p.body.venues))).toEqual([['si', 'pdl', 'tr', 'cu'], ['si', 'pdl', 'cu']]);
+    expect(s.lines[0]).toMatch(/^FAILED: the Worker does not know Trumpington yet \(deploy workers\/padel\); the other venues were sent without it\./);
+    const answers = ['tr', 'cu'];
+    const t = stubs({ page: livePage, post: () => (answers.length ? new Response(JSON.stringify({ error: `unknown venue: ${answers.shift()}` }), { status: 400 }) : new Response(JSON.stringify(WORKER_OK), { status: 200 })) });
+    expect(await t.go()).toBe(1);
+    expect(t.posts.map((p) => Object.keys(p.body.venues))).toEqual([['si', 'pdl', 'tr', 'cu'], ['si', 'pdl', 'cu'], ['si', 'pdl']]);
+    expect(t.lines[0]).toMatch(/the Worker does not know Trumpington or the University yet/);
+    // St Ives is never dropped: a Worker refusing it is a real fault, reported as the Worker's answer.
+    const u = stubs({ page: livePage, post: () => new Response(JSON.stringify({ error: 'unknown venue: si' }), { status: 400 }) });
+    expect(await u.go()).toBe(1);
+    expect(u.posts).toHaveLength(1);
+    expect(u.lines[0]).toMatch(/the Worker answered 400 \(unknown venue: si\)/);
+  });
+
+  it('Trumpington refused by Playtomic on every day fails the run by name, and the other venues still post (30 Dec 2026)', async () => {
+    const s = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' ? trOk(u) : new Response('', { status: 403 })) });
+    expect(await s.go()).toBe(1);
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0].body.venues.tr[DATES[0]]).toEqual({ status: 'error', reason: 'Playtomic refused (HTTP 403)' });
+    expect(s.lines[0]).toMatch(/Trumpington on Playtomic errored on every day that should be open \(Playtomic refused \(HTTP 403\)\)/);
+    // A day with every court taken (Playtomic answers []) is "no court free", never an error.
+    const t = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' || u.searchParams.get('date') !== DATES[0] ? trOk(u) : new Response('[]', { status: 200 })) });
+    expect(await t.go()).toBe(0);
+    expect(t.posts[0].body.venues.tr[DATES[0]]).toEqual({ status: 'ok', starts: {} });
+  });
+
+  it('Trumpington with no free court on any day fails the run: a wrong club id answers [] exactly like a full day (review, 30 Dec 2026)', async () => {
+    const s = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' ? trOk(u) : new Response('[]', { status: 200 })) });
+    expect(await s.go()).toBe(1);
+    expect(s.posts).toHaveLength(1);                                   // the other venues still go
+    expect(s.lines[0]).toMatch(/Trumpington on Playtomic showed no free court on any of 14 days \(a wrong club id answers the same way\)/);
+    // Nine of fourteen days full (the Christmas fortnight read live on 30 Dec 2026) is a busy club, not a fault.
+    const t = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' || DATES.indexOf(u.searchParams.get('date')) >= 9 ? trOk(u) : new Response('[]', { status: 200 })) });
+    expect(await t.go()).toBe(0);
   });
 
   it('every Matchi page errored and the University refused: both are named', async () => {
@@ -330,7 +386,7 @@ describe('fails loudly', () => {
   it('a read the Worker refuses as over 10 minutes old fails ONCE, loudly: "did the Mac sleep?"', async () => {
     const s = stubs({ page: livePage, post: () => new Response('{"error":"readAt is not within 10 minutes of now"}', { status: 400 }), postClock: START + 11 * 60 * 1000 });
     expect(await s.go()).toBe(1);
-    expect(s.lines[0]).toMatch(/^FAILED: the read took too long for the Worker \(did the Mac sleep\?\)\. St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 8, closed 6$/);
+    expect(s.lines[0]).toMatch(/^FAILED: the read took too long for the Worker \(did the Mac sleep\?\)\. St Ives ok 7, closed 7; PDL ok 14; Cambridge Uni ok 8, closed 6; Trumpington ok 14$/);
     expect(s.records[0]).toMatchObject({ ok: false, posted: false, http: 400 });
     // Any other refusal keeps its own words.
     const t = stubs({ page: livePage, post: () => new Response('{"error":"A newer read is already stored"}', { status: 409 }) });

@@ -13,12 +13,12 @@
 --
 -- A slot is "YYYY-MM-DD|HH": the London date and the two-digit start hour (07 to 21).
 
--- One row per player. venues = the venue codes this person can get to (si, pdl, pp, cu). votes_at = when
+-- One row per player. venues = the venue codes this person can get to (si, pdl, pp, cu, tr). votes_at = when
 -- this person last saved their ticks (sql-changes/0001-votes-at.sql, 27 Oct 2026).
 CREATE TABLE IF NOT EXISTS people (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  venues TEXT NOT NULL DEFAULT 'si,pdl,pp,cu',
+  venues TEXT NOT NULL DEFAULT 'si,pdl,pp,cu,tr',
   created_at TEXT NOT NULL,
   votes_at TEXT,
   real_name TEXT,                     -- Kevin's People screen (sql-changes/0005, 30 Oct 2026)

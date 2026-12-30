@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// padel-courts.mjs: reads which courts are free at St Ives and PDL (Matchi) and the University of
-// Cambridge Sports Centre (Gladstone Go) on the Mac mini and hands the result to the padel Worker
-// (workers/padel), every 15 minutes from 06:30 to 23:00 London.
+// padel-courts.mjs: reads which courts are free at St Ives (Matchi), PDL (Playtomic from 1 Dec 2026),
+// the University of Cambridge Sports Centre (Gladstone Go) and Trumpington Padel (Playtomic, added 30
+// Dec 2026: Kevin, "add the availability for Trumpington Padel Courts") on the Mac mini and hands the
+// result to the padel Worker (workers/padel), every 15 minutes from 06:30 to 23:00 London.
 //
 // WHY (27 Oct 2026)
 // -----------------
@@ -61,8 +62,15 @@ import { parseMatchi, parseGladstone, parsePlaytomic, parsePlaytomicCourts, play
 export const ENDPOINT = 'https://padel.runpreneur.org.uk/api/courts';
 export const KEY_FILE = join(homedir(), '.config/od/padel_robot_key');
 export const LOG_DIR = join(homedir(), 'knowledge-os/logs/padel-courts');
-export const VENUES = [{ code: 'si', id: '2619', name: 'St Ives' }, { code: 'pdl', id: '3122', name: 'PDL' }, { code: 'cu', name: 'Cambridge Uni' }];
+export const VENUES = [{ code: 'si', id: '2619', name: 'St Ives' }, { code: 'pdl', id: '3122', name: 'PDL' }, { code: 'cu', name: 'Cambridge Uni' },
+  { code: 'tr', name: 'Trumpington', playtomic: true }];
 const MATCHI = VENUES.filter((v) => v.id);
+// Read a day at a time, from Matchi or Playtomic (onPlaytomic decides which, day by day): every venue
+// but the University, whose feed gives all 14 days in one call.
+const BY_DAY = VENUES.filter((v) => v.id || v.playtomic);
+// Venues a Worker older than the reader may not know yet: it refuses the whole read naming one, so
+// the reader sends the rest without it (review of PR #854; Trumpington from 30 Dec 2026).
+const NEWER = { cu: 'the University', tr: 'Trumpington' };
 export const GAP_MS = 250;
 export const PAGE_TIMEOUT_MS = 10000;
 export const POST_TIMEOUT_MS = 30000;
@@ -78,7 +86,8 @@ export function isQuiet(nowMs) {
 }
 
 // The days whose booking window must be open: St Ives and the University (7 days ahead for
-// non-members) today and tomorrow, PDL all 14.
+// non-members) today and tomorrow, PDL and Trumpington all 14 (Trumpington's Playtomic page showed
+// slots 16 days ahead on 30 Dec 2026; a day with every court taken reads "no court free", never closed).
 export function mustBeOpen(code, index) {
   return code === 'si' || code === 'cu' ? index < 2 : true;
 }
@@ -162,7 +171,8 @@ export function toPayloadDay(day) {
   return { status: 'ok', starts };
 }
 
-// Read the 28 Matchi pages (2 venues x 14 days) one after another, then the University's feed.
+// Read St Ives, PDL and Trumpington a day at a time (14 days each), one after another, then the
+// University's feed.
 export async function readAll({ fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), nowMs }) {
   const dates = londonDates(nowMs);
   const cfg = venueConfig();
@@ -175,7 +185,7 @@ export async function readAll({ fetchImpl = globalThis.fetch, sleep = (ms) => ne
     if (c.error && isRetryable(c.error)) { await sleep(RETRY_MS); c = await readPlaytomicCourts(fetchImpl, slug); }
     return (courtsBySlug[slug] = c);
   };
-  for (const v of MATCHI) {
+  for (const v of BY_DAY) {
     raw[v.code] = {};
     for (const date of dates) {
       if (!first) await sleep(GAP_MS);
@@ -254,6 +264,9 @@ export function readProblems(raw, dates) {
     const closure = !v.id && open.every((d) => d.reason === 'day not in the reply') && Object.values(raw[v.code] || {}).some((d) => d.status !== 'error');
     if ((!everyPage || !v.id) && !closure && open.length && open.every((d) => d.status === 'error')) problems.push(`${v.name} errored on every day that should be open (${reasonsOf(open)})`);
     if (openPlaytomic.length && openPlaytomic.every((d) => d.status === 'error')) problems.push(`${v.name} on Playtomic errored on every day that should be open (${reasonsOf(openPlaytomic)})`);
+    // A wrong or changed club id answers [] for every day, exactly like a full one (review, 30 Dec
+    // 2026): a fortnight with no free court at all is reported, so a bad id cannot pass as a busy club.
+    if (openPlaytomic.length >= 7 && openPlaytomic.every((d) => d.status === 'ok' && !Object.keys(d.starts || {}).length)) problems.push(`${v.name} on Playtomic showed no free court on any of ${openPlaytomic.length} days (a wrong club id answers the same way)`);
   }
   return problems;
 }
@@ -298,15 +311,21 @@ export async function run({
   const seconds = Math.round((endMs - startMs) / 1000);
   // readAt is when the read STARTED: the oldest page in it.
   let post = await postCourts(fetchImpl, buildPayload(raw, startMs), robotKey);
-  // A Worker older than the University venue refuses it: send St Ives and PDL alone, so a reader
-  // that goes live before its Worker never costs them an update (review of PR #854).
-  const uniRefused = post.status === 400 && /unknown venue: cu/.test(String(post.body?.error || ''));
-  if (uniRefused) {
-    const { cu, ...matchiOnly } = raw;
-    post = await postCourts(fetchImpl, buildPayload(matchiOnly, startMs), robotKey);
+  // A Worker older than a venue refuses the whole read naming it: send the rest without it, so a
+  // reader that goes live before its Worker never costs the other venues an update (review of PR #854).
+  const refused = [];
+  let sent = raw;
+  for (;;) {
+    const m = post.status === 400 && /unknown venue: (\w+)/.exec(String(post.body?.error || ''));
+    const code = m && m[1];
+    if (!code || !NEWER[code] || !(code in sent)) break;
+    refused.push(code);
+    const { [code]: _dropped, ...rest } = sent;
+    sent = rest;
+    post = await postCourts(fetchImpl, buildPayload(sent, startMs), robotKey);
   }
   const problems = readProblems(raw, dates);
-  if (uniRefused && post.status === 200) problems.push('the Worker does not know the University yet (deploy workers/padel); St Ives and PDL were sent without it');
+  if (refused.length && post.status === 200) problems.push(`the Worker does not know ${refused.map((c) => NEWER[c]).join(' or ')} yet (deploy workers/padel); the other venues were sent without it`);
   const tooOld = post.status === 400 && /within 10 minutes/.test(String(post.body?.error || ''));
   if (tooOld) problems.unshift('the read took too long for the Worker (did the Mac sleep?)');
   else if (post.status !== 200) problems.push(`the Worker answered ${post.status || 'nothing'} (${String(post.body?.error || 'no reason').slice(0, 120)})`);
