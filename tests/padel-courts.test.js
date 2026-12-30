@@ -227,9 +227,19 @@ describe('a normal run', () => {
     expect(s.posts[0].body.venues.tr[DATES[0]]).toEqual({ status: 'error', reason: 'Playtomic refused (HTTP 403)' });
     expect(s.lines[0]).toMatch(/Trumpington on Playtomic errored on every day that should be open \(Playtomic refused \(HTTP 403\)\)/);
     // A day with every court taken (Playtomic answers []) is "no court free", never an error.
-    const t = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' ? trOk(u) : new Response('[]', { status: 200 })) });
+    const t = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' || u.searchParams.get('date') !== DATES[0] ? trOk(u) : new Response('[]', { status: 200 })) });
     expect(await t.go()).toBe(0);
     expect(t.posts[0].body.venues.tr[DATES[0]]).toEqual({ status: 'ok', starts: {} });
+  });
+
+  it('Trumpington with no free court on any day fails the run: a wrong club id answers [] exactly like a full day (review, 30 Dec 2026)', async () => {
+    const s = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' ? trOk(u) : new Response('[]', { status: 200 })) });
+    expect(await s.go()).toBe(1);
+    expect(s.posts).toHaveLength(1);                                   // the other venues still go
+    expect(s.lines[0]).toMatch(/Trumpington on Playtomic showed no free court on any of 14 days \(a wrong club id answers the same way\)/);
+    // Nine of fourteen days full (the Christmas fortnight read live on 30 Dec 2026) is a busy club, not a fault.
+    const t = stubs({ page: livePage, tr: (u) => (u.pathname === '/clubs/trumpington-padel' || DATES.indexOf(u.searchParams.get('date')) >= 9 ? trOk(u) : new Response('[]', { status: 200 })) });
+    expect(await t.go()).toBe(0);
   });
 
   it('every Matchi page errored and the University refused: both are named', async () => {

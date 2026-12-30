@@ -5,5 +5,7 @@
 -- under "Can't do". Applied once to the live database with
 --   npx wrangler d1 execute padel --remote --file=workers/padel/sql-changes/0011-people-trumpington.sql -c workers/padel/wrangler.toml
 -- Apply it AFTER the Worker deploy: an older Worker drops a venue code it does not know.
+-- A phone tab opened before the deploy and never reloaded also drops tr if that person changes their
+-- venues there; they tick Trumpington again once the page reloads.
 UPDATE people SET venues = venues || ',tr'
 WHERE (',' || venues || ',') LIKE '%,pdl,%' AND (',' || venues || ',') NOT LIKE '%,tr,%';

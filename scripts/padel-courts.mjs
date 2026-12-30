@@ -264,6 +264,9 @@ export function readProblems(raw, dates) {
     const closure = !v.id && open.every((d) => d.reason === 'day not in the reply') && Object.values(raw[v.code] || {}).some((d) => d.status !== 'error');
     if ((!everyPage || !v.id) && !closure && open.length && open.every((d) => d.status === 'error')) problems.push(`${v.name} errored on every day that should be open (${reasonsOf(open)})`);
     if (openPlaytomic.length && openPlaytomic.every((d) => d.status === 'error')) problems.push(`${v.name} on Playtomic errored on every day that should be open (${reasonsOf(openPlaytomic)})`);
+    // A wrong or changed club id answers [] for every day, exactly like a full one (review, 30 Dec
+    // 2026): a fortnight with no free court at all is reported, so a bad id cannot pass as a busy club.
+    if (openPlaytomic.length >= 7 && openPlaytomic.every((d) => d.status === 'ok' && !Object.keys(d.starts || {}).length)) problems.push(`${v.name} on Playtomic showed no free court on any of ${openPlaytomic.length} days (a wrong club id answers the same way)`);
   }
   return problems;
 }
