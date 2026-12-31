@@ -67,8 +67,11 @@ USAGE
                                           before they are due. DRY BY DEFAULT.
   payment-run.py unlisted [--days N]      business-account transfers no row on
                                           the list accounts for. Writes nothing.
-  payment-run.py daily                    tasks --apply, then settle --apply,
-                                          then unlisted. The 06:30 job.
+  payment-run.py daily [--dry-run]        tasks --apply, then settle --apply,
+                                          then the new-bills line for the 08:00
+                                          message, then unlisted. The 06:30 job.
+  payment-run.py roy-reconcile            Roy's money asks against the lumped
+                                          Joelin payments. Writes nothing.
   payment-run.py done                     the Friday run's last step: the scan
                                           it read becomes the next run's start.
   payment-run.py write --items FILE       upsert the model's classified items
@@ -93,6 +96,7 @@ Nothing in this file sends email, pays anything, or deletes a Gmail message.
 import argparse
 import base64
 import io
+import itertools
 import json
 import os
 import re
@@ -256,9 +260,18 @@ def read_secret(path, what):
     return value
 
 
+class RunFailed(SystemExit):
+    """Exits 1 like sys.exit(1), and carries why, so the new-bills line can say
+    NOT CHECKED with the reason instead of going quiet."""
+
+    def __init__(self, reason):
+        super().__init__(1)
+        self.reason = str(reason)
+
+
 def fail(msg, kind="error"):
     print("PAYMENT RUN %s: %s" % (kind.upper(), msg), file=sys.stderr)
-    sys.exit(1)
+    raise RunFailed(msg)
 
 
 def backoff_seconds(attempt):
@@ -1063,6 +1076,45 @@ def tx_amount(tx):
     return None if value is None else round(abs(float(value)), 2)
 
 
+def whole_split_amount(tx):
+    """The whole bank amount of a split PARENT, or None for any other line.
+
+    One £225 invoice paid in one transfer was split into 112.50 and 112.50 for
+    the books, so the bill matched neither part and stayed on the list (30 Nov
+    2026). Only the parent carries the whole amount, and only a line whose name
+    says "(Split 1 of N)" can have its other parts found and held with it."""
+    f = tx.get("fields", {})
+    if f.get("Split Override Amount") is None or f.get("**GBP") is None or split_group(tx) is None:
+        return None
+    whole = round(abs(float(f["**GBP"])), 2)
+    return None if whole == tx_amount(tx) else whole
+
+
+def row_amount(rec):
+    amount = rec.get("fields", {}).get("Amount")
+    return None if amount is None else round(abs(float(amount)), 2)
+
+
+def pays_whole(tx, amount):
+    """True when `tx` can pay `amount` only as a split payment's whole amount."""
+    return amount != tx_amount(tx) and amount == whole_split_amount(tx)
+
+
+def split_parts(tx, by_amount):
+    """Ids of every part of `tx`'s split payment, itself included."""
+    group = split_group(tx)
+    if group is None:
+        return {tx["id"]}
+    return {tx["id"]} | {t["id"] for lines in by_amount.values() for t in lines
+                         if split_group(t) == group}
+
+
+def spent_ids(rec, tx, by_amount):
+    """What a bill paid by `tx` uses up: the one line, or, when the bill took
+    the whole split payment, every part, so no part closes a second bill."""
+    return split_parts(tx, by_amount) if pays_whole(tx, row_amount(rec)) else {tx["id"]}
+
+
 def tx_date(tx):
     return (tx.get("fields", {}).get("**Date") or "")[:10]
 
@@ -1097,24 +1149,29 @@ def match_transaction(invoice, by_amount, exclude=()):
         return None
     email_date = (fields.get("Email Date") or "")[:10]
     tokens = payee_tokens(fields.get("Payee"))
-    candidates = sorted(by_amount.get(round(abs(float(amount)), 2), []), key=tx_date)
+    amount = round(abs(float(amount)), 2)
+    # A split payment's whole amount is the fallback, after every line of the size.
+    candidates = sorted(by_amount.get(amount, []), key=lambda tx: (pays_whole(tx, amount), tx_date(tx)))
     best = None
     for tx in candidates:
-        if tx.get("id") in exclude:
+        whole = pays_whole(tx, amount)
+        if tx.get("id") in exclude or (whole and split_parts(tx, by_amount) & set(exclude)):
             continue
         if not (email_date and tx_date(tx) and tx_date(tx) >= email_date):
             continue
         if tokens and memo_names_payee(tokens, tx):
             return tx, "confirmed"
-        best = best or (tx, "probable")
+        if not whole:   # a whole split amount counts only when the payee is named
+            best = best or (tx, "probable")
     return best
 
 
 def index_by_amount(transactions):
+    """Lines by what they pay. A split parent is under its own part AND its whole
+    bank amount; pays_whole() says which of the two a match used."""
     index = {}
     for tx in transactions:
-        amount = tx_amount(tx)
-        if amount is not None:
+        for amount in {tx_amount(tx), whole_split_amount(tx)} - {None}:
             index.setdefault(amount, []).append(tx)
     return index
 
@@ -1124,6 +1181,19 @@ def claimed_transactions(records):
     out = set()
     for rec in records:
         out.update(rec.get("fields", {}).get("Matched Transaction") or [])
+    return out
+
+
+def claimed_with_parts(records, by_amount):
+    """claimed_transactions, plus every part of a split payment one row took
+    whole. The row links the parent line only, so without this the next
+    morning's run would find the other part free and close a second bill on it."""
+    out = claimed_transactions(records)
+    lines = {t["id"]: t for group in by_amount.values() for t in group}
+    for rec in records:
+        for tx_id in rec.get("fields", {}).get("Matched Transaction") or []:
+            if tx_id in lines:
+                out |= spent_ids(rec, lines[tx_id], by_amount)
     return out
 
 
@@ -1143,7 +1213,7 @@ def better_open_row(rec, tx, records):
     (third review, 25 Sep 2026)."""
     named = memo_words(tx)
     mine = len(row_words(rec["fields"]) & named)
-    amount = tx_amount(tx)
+    amount = row_amount(rec)   # the size being matched: a part, or a whole split payment
     for r in records:
         f = r["fields"]
         if r["id"] == rec["id"] or not settleable(r) or f.get("Amount") is None:
@@ -1176,7 +1246,7 @@ def plan_links(records, by_amount, since, exclude=(), named=True, skip_rows=()):
     bank line names the payee of a bill still OPEN on the list: that payment is
     evidence the open bill was paid, and taking it would leave the open bill
     listed and paid twice (second review, 25 Sep 2026)."""
-    used = claimed_transactions(records) | set(exclude)
+    used = claimed_with_parts(records, by_amount) | set(exclude)
     open_tokens = [payee_tokens(r["fields"].get("Payee")) for r in records if settleable(r)]
     out = []
     for rec in sorted(records, key=lambda r: (r["fields"].get("Email Date") or "", r["id"])):
@@ -1187,19 +1257,20 @@ def plan_links(records, by_amount, since, exclude=(), named=True, skip_rows=()):
                 or f.get("Amount") is None or not paid_on or paid_on < since):
             continue
         tokens = payee_tokens(f.get("Payee"))
-        for tx in sorted(by_amount.get(round(abs(float(f["Amount"])), 2), []), key=tx_date):
+        amount = row_amount(rec)
+        for tx in sorted(by_amount.get(amount, []), key=lambda t: (pays_whole(t, amount), tx_date(t))):
             d = tx_date(tx)
-            if tx["id"] in used or not d or d < email_date or d > plus_days(paid_on, 3):
+            if spent_ids(rec, tx, by_amount) & used or not d or d < email_date or d > plus_days(paid_on, 3):
                 continue
             names_this = bool(tokens) and memo_names_payee(tokens, tx)
             if named and names_this and not better_open_row(rec, tx, records):
                 break
-            if (not named and not names_this and days_between(d, paid_on) <= 3
+            if (not named and not names_this and not pays_whole(tx, amount) and days_between(d, paid_on) <= 3
                     and not any(tk and memo_names_payee(tk, tx) for tk in open_tokens)):
                 break
         else:
             continue
-        used.add(tx["id"])
+        used |= spent_ids(rec, tx, by_amount)
         out.append((rec, tx))
     return out
 
@@ -1236,18 +1307,24 @@ def plan_settle(records, by_amount, also_used=()):
 
     Only a payee-corroborated match closes a row; a `probable` one leaves it
     open with a note (Kevin's rule, 18 Sep 2026: an amount and a date alone
-    marked 5 of 9 rows paid wrongly)."""
-    used = claimed_transactions(records) | set(also_used)
+    marked 5 of 9 rows paid wrongly).
+
+    A split payment pays its parts' bills first. Only when none of its parts is
+    used does its whole bank amount get to pay one bill, and then every part is
+    used up with it."""
+    used = claimed_with_parts(records, by_amount) | set(also_used)
     open_rows = sorted((r for r in records if settleable(r)),
                        key=lambda r: (r["fields"].get("Email Date") or "", r["id"]))
     order = {r["id"]: i for i, r in enumerate(open_rows)}
     txs = sorted({tx["id"]: tx for group in by_amount.values() for tx in group}.values(),
                  key=lambda tx: (tx_date(tx), tx["id"]))
     paid, closed = [], set()
-    for tx in txs:
-        if tx["id"] in used:
+    tries = [(tx, tx_amount(tx)) for tx in txs]
+    tries += [(tx, whole_split_amount(tx)) for tx in txs if whole_split_amount(tx) is not None]
+    for tx, amount in tries:
+        spends = split_parts(tx, by_amount) if pays_whole(tx, amount) else {tx["id"]}
+        if spends & used:
             continue
-        amount = tx_amount(tx)
         eligible = []
         for rec in open_rows:
             f = rec["fields"]
@@ -1267,7 +1344,7 @@ def plan_settle(records, by_amount, also_used=()):
         best = max(eligible, key=lambda r: (len(row_words(r["fields"]) & named), -order[r["id"]]))
         paid.append((best, tx))
         closed.add(best["id"])
-        used.add(tx["id"])
+        used |= spends
     probable = []
     for rec in open_rows:
         if rec["id"] in closed or not payee_tokens(rec["fields"].get("Payee")):
@@ -1281,10 +1358,13 @@ def plan_settle(records, by_amount, also_used=()):
     return paid, probable
 
 
-def tx_line(tx):
+def tx_line(tx, amount=None):
+    """`amount` is what the bill took, when that is a split payment's whole."""
     f = tx.get("fields", {})
+    if amount is None:
+        amount = tx_amount(tx)
     return "%s on %s, £%.2f" % (str(f.get("*Name") or "a payment").strip()[:60],
-                                tx_date(tx), tx_amount(tx) or 0)
+                                tx_date(tx), amount or 0)
 
 
 def settle_updates(paid, probable):
@@ -1297,7 +1377,7 @@ def settle_updates(paid, probable):
             "Paid Date": tx_date(tx) or None,
             "Matched Transaction": [tx["id"]],
             "Notes": append_note(rec, "Marked paid by the bank match: %s. The bank "
-                                      "line names the payee. (%s)" % (tx_line(tx), tx["id"])),
+                                      "line names the payee. (%s)" % (tx_line(tx, row_amount(rec)), tx["id"])),
         }})
     for rec, tx in probable:
         if tx["id"] in (rec["fields"].get("Notes") or ""):
@@ -1332,9 +1412,9 @@ def plan_all(records, by_amount, link_since):
     names nobody on the list is only linked to a hand-paid row after every open
     bill has had its chance at the payments that name it."""
     named = plan_links(records, by_amount, link_since)
-    taken = {tx["id"] for _r, tx in named}
+    taken = {i for r, tx in named for i in spent_ids(r, tx, by_amount)}
     paid, probable = plan_settle(records, by_amount, taken)
-    taken |= {tx["id"] for _r, tx in paid}
+    taken |= {i for r, tx in paid for i in spent_ids(r, tx, by_amount)}
     unnamed = plan_links(records, by_amount, link_since, exclude=taken, named=False,
                          skip_rows={r["id"] for r, _tx in named})
     return named + unnamed, paid, probable
@@ -1360,7 +1440,7 @@ def run_settle(records, transactions, apply):
         print(line(inv, tx))
     print("\nMARKED PAID BY HAND, payment now linked (%d)" % len(links))
     for rec, tx in links:
-        print("  %s | %s" % (str(rec["fields"].get("Payee"))[:28], tx_line(tx)))
+        print("  %s | %s" % (str(rec["fields"].get("Payee"))[:28], tx_line(tx, row_amount(rec))))
     closed = {inv["id"] for inv, _ in paid}
     still_open = [r for r in records if status_of(r) in ("Unpaid", "") and r["id"] not in closed]
     no_amount = [r for r in still_open if r["fields"].get("Amount") is None]
@@ -1854,7 +1934,7 @@ def plan_tasks(cards, records, by_amount, today):
       refused      no real approval
       unreadable   no MARK FOR PAYMENT heading could be read"""
     by_key = {r["fields"].get(FIELD_MSG_ID): r for r in records}
-    used = claimed_transactions(records)
+    used = claimed_with_parts(records, by_amount)
     plan = []
     for c in cards:
         card = c.get("card")
@@ -1932,7 +2012,8 @@ def task_row_fields(c, today, twin=None, maybe_paid=None):
             float(f.get("Amount") or 0), f.get("Payee") or "", (f.get("Email Date") or "")[:10],
             description)
     if maybe_paid is not None:
-        description = "CHECK: may already be paid (%s). %s" % (tx_line(maybe_paid), description)
+        description = "CHECK: may already be paid (%s). %s" % (
+            tx_line(maybe_paid, card.get("amount")), description)
     fields = {
         FIELD_MSG_ID: "task:%s" % c["id"],
         "Payee": card.get("payee") or c["name"],
@@ -2036,6 +2117,426 @@ def cmd_tasks(args):
     return run_tasks(records, load_controlled_outflows(default_since()), args.apply, today)
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# roy-reconcile — Roy's money asks against the lumped Joelin payments
+# ══════════════════════════════════════════════════════════════════════════
+# Kevin pays several of Roy's asks in one transfer to Joelin Ltd (Roy's company)
+# to save bank fees, and keeps doing so (30 Nov 2026). So an ask is matched on
+# the SUM it is part of: £150 = £80 + £70. This only reports. It never marks a
+# row Paid: that stays with settle, paid-off-list and Kevin.
+
+ROY_NAME_RE = re.compile(r"\b(?:roy|joelin)\b", re.I)
+ROY_SENDER_RE = re.compile(r"\broy[ ._]lavin", re.I)
+RETAINER_RE = re.compile(r"\bretainer\b", re.I)
+# Gmail wraps "On <date>, <name> wrote:" over two lines.
+QUOTED_REPLY_RE = re.compile(r"^\s*(?:>|On [\s\S]{5,200}?wrote:)", re.M)
+TOTAL_LINE_RE = re.compile(r"\b(?:sub-?total|total|altogether|in all)\b", re.I)
+ROY_LOOKBACK_DAYS = 30
+ROY_MATCH_DAYS = 14
+ROY_MAX_ASKS = 12       # 2^12 sums at most, so the search cannot run away
+
+
+def short(text, n=46):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= n else text[:n - 3].rstrip() + "..."
+
+
+def day_words(iso):
+    return datetime.fromisoformat(iso[:10]).strftime("%-d %b") if iso else ""
+
+
+def email_asks(message):
+    """The amounts Roy's email asks for, in his own words: nothing below the
+    quoted reply, and no total beside the parts it adds up."""
+    headers = message.get("headers") or {}
+    subject = headers.get("subject") or ""
+    if not ROY_SENDER_RE.search(headers.get("from") or ""):
+        return []
+    # A reply's subject is the old thread's, not a new ask.
+    own_subject = "" if re.match(r"\s*re\s*:", subject, re.I) else subject
+    body = message.get("body") or ""
+    cut = QUOTED_REPLY_RE.search(body)
+    lines = (body[:cut.start()] if cut else body).split("\n")
+    parts = [a for line in lines if not TOTAL_LINE_RE.search(line) for a in find_amounts(line)]
+    totals = [a for line in lines if TOTAL_LINE_RE.search(line) for a in find_amounts(line)]
+    # The subject counts only when the body names no figure: it usually repeats one.
+    amounts = parts or totals[:1] or find_amounts(own_subject)
+    stamp = message.get("internalDate")
+    if not stamp:
+        return []
+    day = datetime.fromtimestamp(int(stamp) / 1000, LONDON).date().isoformat()
+    return [{"amount": round(a, 2), "days": [day], "what": short(normalise_subject(subject) or "email"),
+             "ids": {message["id"]}, "thread": message.get("threadId"), "txs": set(), "open": False}
+            for a in amounts if a]
+
+
+def roy_asks(messages, records, cards, since):
+    """Every ask once, whichever routes it came by: Roy's emails, info@ rows
+    that name him, and approved payment cards that name him."""
+    asks, seen = [], set()
+    for message in sorted(messages, key=lambda m: int(m.get("internalDate") or 0)):
+        found = email_asks(message)
+        # A chase in the same thread repeats an ask already counted.
+        asks.extend(a for a in found if (a["thread"], a["amount"]) not in seen)
+        seen |= {(a["thread"], a["amount"]) for a in found if a["thread"]}
+
+    others, by_key = [], {}
+    for r in records:
+        f = r["fields"]
+        key = f.get(FIELD_MSG_ID) or ""
+        if status_of(r) in ("Duplicate", "Historic") or row_amount(r) is None:
+            continue
+        if not ROY_NAME_RE.search("%s %s" % (f.get("Payee") or "", f.get("Notes") or "")):
+            continue
+        if f.get("Source") != ACCOUNTS[1] and not key.startswith("task:"):
+            continue
+        ask = {"amount": row_amount(r), "days": [(f.get("Email Date") or "")[:10]],
+               "what": short(f.get("Payee")), "ids": {key} if key else set(), "thread": None,
+               "txs": set(f.get("Matched Transaction") or []), "open": status_of(r) in ("Unpaid", "")}
+        others.append(ask)
+        by_key[key] = ask
+    for c in cards:
+        card = c.get("card")
+        if c.get("refused") or not card or card.get("amount") is None:
+            continue
+        if not ROY_NAME_RE.search(card_own_text(c)):
+            continue
+        key = "task:%s" % c["id"]
+        days = [d for d in (c.get("created"), c.get("approved")) if d]
+        if key in by_key:
+            # That row IS this card, and the card knows when the ask was made.
+            by_key[key]["days"] = sorted(set(by_key[key]["days"] + days))
+            continue
+        others.append({"amount": round(card["amount"], 2), "days": days,
+                       "what": short(card.get("payee") or c["name"]), "ids": {key}, "thread": None,
+                       "txs": set(), "open": False})
+
+    def near(a, b):
+        return any(days_between(x, y) <= 3 for x in a["days"] for y in b["days"] if x and y)
+
+    taken = set()
+    for o in others:
+        same = [i for i, a in enumerate(asks) if i not in taken and a["amount"] == o["amount"]]
+        hit = next((i for i in same if asks[i]["ids"] & o["ids"]), None)
+        if hit is None:
+            hit = next((i for i in same if near(asks[i], o)), None)
+        if hit is None:
+            asks.append(o)
+            taken.add(len(asks) - 1)
+            continue
+        taken.add(hit)
+        a = asks[hit]
+        a.update({"days": sorted(set(a["days"] + o["days"])), "ids": a["ids"] | o["ids"],
+                  "txs": a["txs"] | o["txs"], "open": a["open"] or o["open"], "what": o["what"] or a["what"]})
+    return [a for a in asks if any(d and d >= since for d in a["days"])]
+
+
+def joelin_payments(transactions, since):
+    """One entry per bank transfer to Joelin Ltd, at its whole amount: a split's
+    parts are one payment. A line that says Retainer is not an ask."""
+    out = []
+    for tx in transactions:
+        name = str(tx.get("fields", {}).get("*Name") or "")
+        if (tx_date(tx) < since or not is_business_transfer(tx)
+                or not re.search(r"\bjoelin\b", name, re.I) or RETAINER_RE.search(name)):
+            continue
+        group = split_group(tx)
+        ids = {tx["id"]} | {t["id"] for t in transactions if group and split_group(t) == group}
+        out.append({"id": tx["id"], "ids": ids, "day": tx_date(tx),
+                    "amount": round(abs(float(tx["fields"]["**GBP"])), 2)})
+    return sorted(out, key=lambda p: (p["day"], p["id"]))
+
+
+def match_roy(asks, payments):
+    """Pure. An ask counts for a payment made on or after it and within
+    ROY_MATCH_DAYS. Two ways to reach one payment is AMBIGUOUS: both are
+    reported and neither is chosen."""
+    def pence(x):
+        return int(round(x * 100))
+
+    ours = {i for p in payments for i in p["ids"]}
+    # A row the bank already ties to a payment outside Joelin was paid direct.
+    pool = [a for a in asks if not a["txs"] or a["txs"] & ours]
+    done, unsure = set(), set()
+    out = {"matched": [], "ambiguous": [], "unexplained": [], "capped": False}
+    for p in payments:
+        tied = [i for i, a in enumerate(pool) if i not in done and a["txs"] & p["ids"]]
+        rest = pence(p["amount"]) - sum(pence(pool[i]["amount"]) for i in tied)
+        free = [i for i, a in enumerate(pool) if i not in done and not a["txs"]
+                and any(d and d <= p["day"] and days_between(d, p["day"]) <= ROY_MATCH_DAYS for d in a["days"])]
+        if len(free) > ROY_MAX_ASKS:
+            free = sorted(free, key=lambda i: max(pool[i]["days"]), reverse=True)[:ROY_MAX_ASKS]
+            out["capped"] = True
+        if tied and rest == 0:
+            ways = [tied]
+        else:
+            ways = [tied + list(combo) for n in range(1, len(free) + 1)
+                    for combo in itertools.combinations(free, n)
+                    if sum(pence(pool[i]["amount"]) for i in combo) == rest]
+        if len(ways) == 1:
+            done |= set(ways[0])
+            out["matched"].append((p, [pool[i] for i in ways[0]]))
+        elif ways:
+            unsure |= {i for way in ways for i in way}
+            out["ambiguous"].append((p, [[pool[i] for i in way] for way in ways]))
+        else:
+            out["unexplained"].append(p)
+    out["unmatched"] = [a for i, a in enumerate(pool) if i not in done | unsure]
+    return out
+
+
+def fit(items, room):
+    """`items` joined until `room` runs out, always saying how many are left."""
+    out = ""
+    for n, item in enumerate(items):
+        more = " And %d more." % (len(items) - n)
+        joined = (out + " " + item).strip()
+        if len(joined) + (0 if n == len(items) - 1 else len(more)) > room:
+            return (out + more).strip()
+        out = joined
+    return out
+
+
+def ask_words(a):
+    return "£%.2f (%s)" % (a["amount"], a["what"])
+
+
+def roy_lines(result):
+    """What Kevin needs first: money asked for and not matched, then doubts."""
+    lines = []
+    for a in result["unmatched"]:
+        lines.append("No payment matches Roy's ask of %s, %s." % (
+            ask_words(a), day_words(min(d for d in a["days"] if d))))
+    for p, ways in result["ambiguous"]:
+        said = " or ".join(" + ".join("£%.2f" % a["amount"] for a in way) for way in ways[:2])
+        extra = " or %d other ways" % (len(ways) - 2) if len(ways) > 2 else ""
+        lines.append("AMBIGUOUS: Joelin £%.2f on %s fits %s%s." % (p["amount"], day_words(p["day"]), said, extra))
+    for p in result["unexplained"]:
+        lines.append("No ask explains Joelin £%.2f on %s." % (p["amount"], day_words(p["day"])))
+    # A bill still listed as owed but covered by a lump is said before the rest.
+    for p, asks in sorted(result["matched"], key=lambda m: not any(a["open"] for a in m[1])):
+        lines.append("Joelin £%.2f on %s covers %s%s." % (
+            p["amount"], day_words(p["day"]), " + ".join(ask_words(a) for a in asks),
+            ", still on the list" if any(a["open"] for a in asks) else ""))
+    if result["capped"]:
+        lines.insert(0, "Over %d asks were open at once, so only the newest %d were tried."
+                     % (ROY_MAX_ASKS, ROY_MAX_ASKS))
+    return lines
+
+
+def roy_reconcile(transactions, records, cards, today):
+    since = (today - timedelta(days=ROY_LOOKBACK_DAYS)).isoformat()
+    start = datetime.fromisoformat(since).replace(tzinfo=LONDON)
+    messages, truncated = list_account(
+        ACCOUNTS[1], 'from:"roy lavin" after:%d -in:chats' % int(start.timestamp()))
+    lines = roy_lines(match_roy(roy_asks(messages, records, cards, since), joelin_payments(transactions, since)))
+    if truncated:
+        lines.insert(0, "Roy's asks NOT CHECKED in full: Gmail had more of his emails than were read.")
+    elif not messages:
+        # A wrong search answers with nothing, exactly like a quiet month.
+        lines.insert(0, "No email from Roy was found in %d days, so his asks may be unread." % ROY_LOOKBACK_DAYS)
+    print("\nROY'S ASKS AGAINST JOELIN PAYMENTS (%d emails read):" % len(messages))
+    for line in lines or ["nothing asked and nothing paid"]:
+        print("  " + line)
+    return lines
+
+
+def cmd_roy_reconcile(_args):
+    transactions = load_controlled_outflows(default_since())
+    records = airtable_list(T_INVOICES, what="Dashboard Invoices", strict=True)
+    return roy_reconcile(transactions, records, approved_payment_cards(), datetime.now(LONDON).date())
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# new bills — one line for the 08:00 message, every day, even at zero
+# ══════════════════════════════════════════════════════════════════════════
+# Kevin, 30 Nov 2026: "when invoices come in, I need to know about them... I need
+# to get confidence that you are not missing anything". A gas invoice was read
+# off a supplier's portal on 24 Nov, written inside a certificate task, and
+# reached him six days later. Every route now ends in this one line.
+
+T_ESTATE = "tblZVrdzivyBueZVf"        # Estate Status
+BILLS_KEY = "payment-run-new-bills"   # read by billsLine in slack-automation/approvals.js
+# Field ids mirrored from scripts/estate-status.py (ES);
+# tests/payment-run-new-bills.test.js fails if they drift.
+ES = {"key": "fldLO6xJqkokvVR4g", "kind": "fldfjQOn76VpgKEfZ", "label": "fldlnvvTh8l5UIih4",
+      "status": "fldhOUiva3bqPNk1c", "lastRun": "flduxV3TYwp9wQX9O", "lastWorked": "fldMIx3kWMM23vDBN",
+      "detail": "fldLRFP2nJttDVQOa", "payload": "fldiqs9lvyLimoR7i", "updated": "fld3q8WN5XqrER92Z"}
+DETAIL_MAX = 890
+TASK_LOOKBACK_DAYS = 3
+SAME_AMOUNT_DAYS = 60    # an old bill of the same size never hides a new one
+NO_NEW_BILLS = "No new bills reached the payment list since yesterday."
+# "- 24 Nov 2026 — task: ...": the history an agent's card opens with. It names
+# OTHER bills, never this task's.
+TRACK_LINE_RE = re.compile(r"^\s*-\s*\d{1,2} [A-Z][a-z]{2} \d{4}\s+[—–-].*$", re.M)
+MONTH_WORD_RE = re.compile(r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+                           r"Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b")
+PLACE_RE = re.compile(r"\b(\d{1,3}[A-Za-z]?) (?!" + MONTH_WORD_RE.pattern + r")([A-Z][a-z]{3,}"
+                      r"(?: (?:Street|Road|Place|Park|Avenue|Terrace|Lane|Close|Drive|Way|Court))?)\b")
+
+
+def parse_stamp(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def bill_words(payee, amount, text, due):
+    who = short(payee or "Payee not read", 60)
+    bits = [who, "£%.2f" % amount if amount is not None else "amount not read"]
+    place = PLACE_RE.search(str(text or ""))
+    if place and " ".join(place.groups()).lower() not in who.lower():
+        bits.append(" ".join(place.groups()))
+    bits.append("due %s" % day_words(due) if due else "no due date read")
+    return ", ".join(bits)
+
+
+def invoice_amounts(task):
+    """The first pound amount on each line of the task's own words that names an
+    invoice: one figure a line, as a payment card is read."""
+    text = "%s\n%s" % (task.get("name") or "", TRACK_LINE_RE.sub("", task.get("output") or ""))
+    found = [MONEY_RE.search(line) for line in text.split("\n") if re.search(r"\binvoices?\b", line, re.I)]
+    return [float((m.group(1) or m.group(2)).replace(",", "")) for m in found if m]
+
+
+def new_bills_report(records, cards_plan, tasks, now, since=None):
+    """Pure. {"bills", "waiting", "check"}, a plain line for each.
+
+    bills    rows created since `since` (24 hours ago unless a longer gap needs
+             covering), except Duplicate and Historic ones
+    waiting  approved cards held until the Friday before they are due
+    check    THE SAFETY NET: a task of the last three days whose own words name
+             an invoice and an amount, with no payment card and no recent row of
+             that amount. Reported, never added: it can be a quote or a duplicate."""
+    since = since or now - timedelta(hours=24)
+    bills, waiting, check = [], [], []
+    for r in sorted(records, key=lambda r: r.get("createdTime") or ""):
+        made = parse_stamp(r.get("createdTime"))
+        if made is None or made < since or status_of(r) in ("Duplicate", "Historic"):
+            continue
+        f = r["fields"]
+        words = bill_words(f.get("Payee"), row_amount(r), f.get("Description"), f.get("Due Date"))
+        bills.append(words + (" (already paid)" if status_of(r) == "Paid" else ""))
+    # Newest approval first, so a queue of waiting bills never hides today's.
+    waits = [(c, day) for action, c, day in cards_plan if action == "wait"]
+    for c, day in sorted(waits, key=lambda w: w[0].get("approved") or "", reverse=True):
+        card = c["card"]
+        waiting.append("%s, goes on the list %s" % (
+            bill_words(card.get("payee") or c["name"], card.get("amount"),
+                       "%s %s" % (card.get("description") or "", c["name"]), card.get("dueDate")),
+            day_words(day)))
+    oldest = (now - timedelta(days=SAME_AMOUNT_DAYS)).date().isoformat()
+    known = {row_amount(r) for r in records
+             if max((r["fields"].get("Email Date") or "")[:10], (r.get("createdTime") or "")[:10]) >= oldest}
+    for t in tasks:
+        if t.get("status") == "Cancelled" or MFP_LINE_RE.search(t.get("output") or ""):
+            continue
+        missing = [a for a in invoice_amounts(t) if round(a, 2) not in known]
+        if missing:
+            check.append("£%.2f in the task \"%s\"" % (missing[0], short(t.get("name"), 80)))
+    return {"bills": bills, "waiting": waiting, "check": check}
+
+
+def bills_detail(report, roy=(), roy_problem=""):
+    """The one line. Every part that is cut says how many it left out."""
+    def part(title, lines, room):
+        return "%s: %s" % (title, fit([x + "." for x in lines], room))
+
+    n = len(report["bills"])
+    lead = [part("%d new bill%s" % (n, "" if n == 1 else "s"), report["bills"], 330) if n else NO_NEW_BILLS]
+    if report["waiting"]:
+        lead.append(part("Approved and waiting (%d)" % len(report["waiting"]), report["waiting"], 160))
+    if report["check"]:
+        lead.append(part("An invoice with no row, to check (%d)" % len(report["check"]), report["check"], 160))
+    text = " ".join(lead)
+    lines = ["Roy's asks NOT CHECKED: %s." % short(roy_problem, 100)] if roy_problem else list(roy)
+    if lines:
+        text += " " + fit(lines, DETAIL_MAX - len(text) - 1)
+    return text
+
+
+def not_checked_detail(reason):
+    return "NOT CHECKED: today's new bills could not be read (%s)." % short(reason, 300)
+
+
+def recent_tasks():
+    """Every task created or changed in the last three days. None at all means
+    the read is broken: this board changes every hour."""
+    window = "DATEADD(NOW(), -%d, 'days')" % TASK_LOOKBACK_DAYS
+    formula = "OR(IS_AFTER(CREATED_TIME(), %s), IS_AFTER(LAST_MODIFIED_TIME(), %s))" % (window, window)
+    params = [("filterByFormula", formula), ("returnFieldsByFieldId", "true"),
+              ("fields[]", [TASK_F["name"], TASK_F["status"], TASK_F["output"]])]
+    rows = airtable_list(T_TASKS, params, what="tasks of the last three days", strict=True)
+    if not rows:
+        fail("no task changed in three days, so the task read is broken")
+    out = []
+    for r in rows:
+        f = r.get("fields", {})
+        status = f.get(TASK_F["status"])
+        out.append({"id": r["id"], "name": f.get(TASK_F["name"]) or "", "output": f.get(TASK_F["output"]) or "",
+                    "status": status.get("name", "") if isinstance(status, dict) else status or ""})
+    return out
+
+
+def bills_since(row, now):
+    """24 hours, or back to the last morning that WAS checked when that is
+    longer ago: a Mac asleep for a day must not lose a day of bills."""
+    day = now - timedelta(hours=24)
+    try:
+        payload = json.loads((row or {}).get("fields", {}).get(ES["payload"]) or "{}")
+    except ValueError:
+        payload = {}
+    checked = parse_stamp(payload.get("checkedTo")) if isinstance(payload, dict) else None
+    if checked is None or checked.tzinfo is None:
+        return day
+    return max(min(day, checked), now - timedelta(days=14))
+
+
+def bills_fields(detail, problem, now, since, payload):
+    """The Estate Status row. checkedTo moves only on a morning that read it all."""
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    checked_to = (since if problem else now).astimezone(timezone.utc).isoformat()
+    fields = {ES["key"]: BILLS_KEY, ES["kind"]: "report", ES["label"]: "Payment Run new bills",
+              ES["status"]: "Failed" if problem else "Worked", ES["detail"]: detail,
+              ES["payload"]: json.dumps(dict(payload, checkedTo=checked_to)),
+              ES["lastRun"]: stamp, ES["updated"]: stamp}
+    if not problem:
+        fields[ES["lastWorked"]] = stamp
+    return fields
+
+
+def run_new_bills(transactions, plan, apply, now):
+    """Reads, writes the one row, and returns '' or why the morning is not whole.
+    A read that fails still writes the row: NOT CHECKED, with the reason."""
+    have = airtable_list(T_ESTATE, {"filterByFormula": "{Key}='%s'" % BILLS_KEY,
+                                    "returnFieldsByFieldId": "true"},
+                         what="Estate Status new-bills row", strict=True)
+    since = bills_since(have[0] if have else None, now)
+    report, lines, problem, roy_problem = {}, [], "", ""
+    try:
+        records = airtable_list(T_INVOICES, what="Dashboard Invoices", strict=True)
+        report = new_bills_report(records, plan, recent_tasks(), now, since)
+    except RunFailed as exc:
+        problem = exc.reason
+        detail = not_checked_detail(problem)
+    if not problem:
+        try:
+            lines = roy_reconcile(transactions, records, approved_payment_cards(), now.date())
+        except RunFailed as exc:
+            roy_problem = exc.reason
+        detail = bills_detail(report, lines, roy_problem)
+    print("\nNEW BILLS LINE (%d characters):\n  %s" % (len(detail), detail))
+    fields = bills_fields(detail, problem, now, since, dict(report, roy=lines))
+    if not apply:
+        print("DRY RUN: the Estate Status row was not written.")
+    elif have:
+        airtable_write(T_ESTATE, "PATCH", [{"id": have[0]["id"], "fields": fields}], "new-bills row")
+    else:
+        airtable_write(T_ESTATE, "POST", [{"fields": fields}], "new-bills row", retry_network=False)
+    return problem or roy_problem
+
+
 def cmd_daily(args):
     """The 06:30 job. Settle first, so every payment already on the list is
     claimed before a card asks whether the bank shows it paid; then the cards;
@@ -2043,17 +2544,25 @@ def cmd_daily(args):
     Pure script, no model, so it costs no Claude allowance (Kevin declined a
     daily Claude run on cost, 18 Sep 2026). Exits 1 when a card was refused:
     an agent approving its own payment must turn the job red, not sit in a log."""
-    today = datetime.now(LONDON).date()
+    today, apply = datetime.now(LONDON).date(), not args.dry_run
     transactions = load_controlled_outflows(default_since())
-    run_settle(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, True)
-    plan = run_tasks(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, True, today)
-    run_settle(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, True)
+    run_settle(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, apply)
+    plan = run_tasks(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, apply, today)
+    run_settle(airtable_list(T_INVOICES, what="Dashboard Invoices"), transactions, apply)
+    # Then the new-bills line for the 08:00 message. A fault in it is held to the
+    # end: the job goes red without losing the absence report or the check below.
+    try:
+        bills_problem = run_new_bills(transactions, plan, apply, datetime.now(LONDON))
+    except RunFailed as exc:
+        bills_problem = exc.reason
     args.days = 7
     cmd_unlisted(args, airtable_list(T_INVOICES, what="Dashboard Invoices"))
     refused = [c["id"] for action, c, _d in plan if action == "refused"]
     if refused:
         fail("%d payment card(s) carry no real approval and were NOT listed: %s. "
              "An agent marked them approved itself; find out how." % (len(refused), ", ".join(refused)))
+    if bills_problem:
+        fail("the new-bills line is not whole this morning: %s" % bills_problem)
     print("\npayment-run daily: done")
 
 
@@ -3104,6 +3613,43 @@ def cmd_selftest(_args):
            bill("recR2", "2026-09-01", 256, "Oakfield Roofing", Description="9 Elm Road")]
     check("both halves of a split payment settle their own bills",
           len(plan_settle(two, index_by_amount([parent, child]))[0]), 2)
+    # One bill paid by the whole split payment (30 Nov 2026): the parts first, then
+    # the whole, and the other part is used up with it.
+    one = bill("recWhole", "2026-09-01", 512, "Oakfield Roofing")
+    lines = index_by_amount([parent, child])
+    check("a bill for the whole bank amount settles on the split parent",
+          [(r["id"], t["id"]) for r, t in plan_settle([one], lines)[0]], [("recWhole", "txP")])
+    check("and the other part does not also close a second bill",
+          len(plan_settle([dict(one, fields=dict(one["fields"], Status="Paid",
+                                                 **{"Matched Transaction": ["txP"]})), two[0]], lines)[0]), 0)
+    check("a whole amount without the payee is not even a maybe",
+          plan_settle([bill("recNo", "2026-09-01", 512, "Mapleford Joinery")], lines), ([], []))
+    # The new-bills line: a new row, a waiting card, an invoice with no row, zero, a failed read.
+    at = datetime(2026, 9, 10, 6, 30, tzinfo=LONDON)
+    fresh_row = dict(bill("recNew", "2026-09-09", 90, "Brightwater Gas Ltd"), createdTime="2026-09-09T20:00:00.000Z")
+    check("a row made in the last day is named",
+          new_bills_report([fresh_row], [], [], at)["bills"], ["Brightwater Gas Ltd, £90.00, no due date read"])
+    held = {"id": "recHeld", "name": "x", "approved": "2026-09-09", "card": parse_payment_card(
+        "MARK FOR PAYMENT\nPAYEE: Larch Cover\nAMOUNT: £300.00\nDUE DATE: 2026-09-30")}
+    check("an approved card held for its Friday is named",
+          new_bills_report([], [("wait", held, "2026-09-25")], [], at)["waiting"],
+          ["Larch Cover, £300.00, due 30 Sep, goes on the list 25 Sep"])
+    portal = {"id": "recPortal", "name": "Certificate filed", "status": "Completed",
+              "output": "INVOICE: 012 dated 8 Sep, GBP 230.00"}
+    check("an invoice amount no row holds is named",
+          new_bills_report([], [], [portal], at)["check"], ['£230.00 in the task "Certificate filed"'])
+    check("zero new bills is said", bills_detail(new_bills_report([], [], [], at)), NO_NEW_BILLS)
+    check("a failed read says NOT CHECKED and why", not_checked_detail("Airtable failed (503)"),
+          "NOT CHECKED: today's new bills could not be read (Airtable failed (503)).")
+    # Roy's asks against one lumped Joelin transfer.
+    def ask(amount, day):
+        return {"amount": amount, "days": [day], "what": "x", "ids": set(), "txs": set(), "open": False}
+    lump = [{"id": "txJ", "ids": {"txJ"}, "day": "2026-09-05", "amount": 150.0}]
+    got = match_roy([ask(80.0, "2026-09-03"), ask(70.0, "2026-09-04"), ask(140.0, "2026-09-05")], lump)
+    check("80 + 70 is the 150 payment, and the 140 is left",
+          ([a["amount"] for a in got["matched"][0][1]], [a["amount"] for a in got["unmatched"]]), ([80.0, 70.0], [140.0]))
+    got = match_roy([ask(80.0, "2026-09-03"), ask(70.0, "2026-09-04"), ask(150.0, "2026-09-04")], lump)
+    check("two ways to reach a payment is reported, not chosen", (got["matched"], len(got["ambiguous"][0][1])), ([], 2))
     # A row marked Paid by hand gets its payment linked, and claims it FIRST:
     # the open twin of the same size stays owed.
     hand_paid = bill("recHand", "2026-09-16", 90, "Brightwater Gas Ltd", Status="Paid",
@@ -3425,7 +3971,10 @@ def main(argv=None):
     p.add_argument("--days", type=int, default=7)
     p.set_defaults(fn=cmd_unlisted)
 
-    p = sub.add_parser("daily"); p.set_defaults(fn=cmd_daily)
+    p = sub.add_parser("daily")
+    p.add_argument("--dry-run", action="store_true", help="read and print everything, write nothing")
+    p.set_defaults(fn=cmd_daily)
+    p = sub.add_parser("roy-reconcile"); p.set_defaults(fn=cmd_roy_reconcile)
     p = sub.add_parser("done"); p.set_defaults(fn=cmd_done)
 
     p = sub.add_parser("write")

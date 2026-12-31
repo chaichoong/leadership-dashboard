@@ -857,6 +857,24 @@ export function blockersLine(row, now = new Date()) {
         : '';
     return `\n*${esc(detail)}*${stale}\nEach one and what clears it: ${ESTATE_URL}\n`;
 }
+// EVERY NEW BILL, THE DAY IT LANDS (Kevin, 30 Nov 2026: "when invoices come in, I need to know about them"). The 06:30
+// job (scripts/payment-run.py daily) writes ONE Estate Status row naming each new bill and what Roy's asks were paid by.
+// It always speaks: a zero is said, and so is a row that cannot be read, was never written, or has gone stale.
+export const BILLS_KEY = 'payment-run-new-bills';
+const BILLS_STALE_HOURS = 26;
+const PAYMENT_RUN_URL = 'https://app.operationsdirector.co.uk/#invoices';
+export function billsLine(row, now = new Date()) {
+    if (row === undefined) return `\n_The new bills report could not be read this morning._ ${PAYMENT_RUN_URL}\n`;
+    const f = (row && row.fields) || {};
+    const detail = String(f.Detail || '').trim();
+    if (!detail) return `\n_No new bills report has been written yet._ ${PAYMENT_RUN_URL}\n`;
+    const updated = f.Updated ? new Date(f.Updated) : null;
+    const ageH = updated && !isNaN(updated) ? (now - updated) / 3600000 : Infinity;
+    const stale = ageH > BILLS_STALE_HOURS
+        ? ` _(written ${Number.isFinite(ageH) ? Math.floor(ageH) + ' hours ago' : 'at an unknown time'}: the payment list check has stopped)_`
+        : '';
+    return `\n*Bills:* ${esc(detail)}${stale}\nThe payment list: ${PAYMENT_RUN_URL}\n`;
+}
 async function readEstateRow(env, key, log) {
     try {
         const q = `/${ESTATE_STATUS_TBL}?pageSize=1&filterByFormula=${encodeURIComponent(`{Key}='${key}'`)}`;
@@ -867,10 +885,10 @@ async function readEstateRow(env, key, log) {
         return undefined;
     }
 }
-export function buildContentOnlyText(content, blockers = '') {
-    return truncate(`*No approvals wait for you today.*\n${blockers}${content}\n_This is the only approvals message you get today._`, 2900);
+export function buildContentOnlyText(content, blockers = '', bills = '') {
+    return truncate(`*No approvals wait for you today.*\n${blockers}${bills}${content}\n_This is the only approvals message you get today._`, 2900);
 }
-export function buildDigestText(count, names, dashUrl, capped, signIns = [], handled = 0, content = '', blockers = '') {
+export function buildDigestText(count, names, dashUrl, capped, signIns = [], handled = 0, content = '', blockers = '', bills = '') {
     const shown = `${count}${capped ? '+' : ''}`;
     const top = names.slice(0, 3).map(n => `• ${n}`).join('\n');
     const more = count > 3 ? `\n…and ${capped ? 'more' : `${count - 3} more`}.` : '';
@@ -881,7 +899,7 @@ export function buildDigestText(count, names, dashUrl, capped, signIns = [], han
           + `.\nOpen the queue and press *Sign in to all*: sites open one after another, sign in, Cmd+Q, and the robots finish the work within minutes.\n`
         : '';
     return truncate(`*${shown} item${count === 1 && !capped ? '' : 's'} waiting for your approval.*\n`
-        + `${top}${more}\n${signInBlock}${blockers}${handledLine(handled)}${content}\n`
+        + `${top}${more}\n${signInBlock}${blockers}${bills}${handledLine(handled)}${content}\n`
         + `Decide them here: ${dashUrl}\n`
         + `_This is the only approvals message you get today. Nothing has been sent or actioned._`, 2900);
 }
@@ -926,6 +944,7 @@ async function postKevinDigest(env, log) {
 
     const content = contentLine(await readContentRow(env, log));
     const blockers = blockersLine(await readEstateRow(env, BLOCKERS_KEY, log));
+    const bills = billsLine(await readEstateRow(env, BILLS_KEY, log));
     // Claim the day BEFORE posting (review, 15 Sep 2026). The marker used to be written after the post, so a KV write
     // that threw (the account-wide free write limit has starved Workers before) left no marker and the next minute
     // posted again, all hour. A post that fails releases the claim so the next minute retries.
@@ -946,7 +965,7 @@ async function postKevinDigest(env, log) {
             body: JSON.stringify({
                 channel,
                 text: `${mine.length}${capped ? '+' : ''} approvals waiting`,
-                blocks: [{ type: 'section', text: { type: 'mrkdwn', text: buildDigestText(mine.length, mine.map(t => esc(truncate(t.name, 120))), DASHBOARD_QUEUE_URL, capped, signInsWaiting(mine), handled, content, blockers) } }],
+                blocks: [{ type: 'section', text: { type: 'mrkdwn', text: buildDigestText(mine.length, mine.map(t => esc(truncate(t.name, 120))), DASHBOARD_QUEUE_URL, capped, signInsWaiting(mine), handled, content, blockers, bills) } }],
             }),
         }); } catch (e) { res = { ok: false, error: `threw: ${e && e.message ? e.message : e}` }; }   // a thrown post releases the claim too
         if (!res.ok) { log.push(`digest post failed: ${res.error}`); await release(); return -1; }
@@ -965,7 +984,7 @@ async function postKevinDigest(env, log) {
         let res;
         try { res = await slack(env, SLACK.post, {
             method: 'POST',
-            body: JSON.stringify({ channel, text: 'No approvals waiting; content report', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: buildContentOnlyText(content, blockers) } }] }),
+            body: JSON.stringify({ channel, text: 'No approvals waiting; content report', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: buildContentOnlyText(content, blockers, bills) } }] }),
         }); } catch (e) { res = { ok: false, error: `threw: ${e && e.message ? e.message : e}` }; }
         if (!res.ok) { log.push(`digest post failed: ${res.error}`); await release(); return -1; }
         log.push('digest: nothing pending (control passed), content line sent');

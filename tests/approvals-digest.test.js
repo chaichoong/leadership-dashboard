@@ -11,7 +11,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { londonParts, buildDigestText, handledLine, handledKinds, HANDLED_FORMULA, contentLine, buildContentOnlyText, CONTENT_REPORT_KEY } from '../scripts/slack-automation/approvals.js';
+import { londonParts, buildDigestText, handledLine, handledKinds, HANDLED_FORMULA, contentLine, buildContentOnlyText, CONTENT_REPORT_KEY, billsLine, BILLS_KEY } from '../scripts/slack-automation/approvals.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = readFileSync(join(ROOT, 'scripts/slack-automation/approvals.js'), 'utf8');
@@ -81,8 +81,32 @@ describe('the 08:00 digest', () => {
         expect(buildDigestText(2, ['A', 'B'], 'u', false, [], 0, line)).toContain('NOTHING went out yesterday');
         expect(buildContentOnlyText(line)).toMatch(/^\*No approvals wait for you today\.\*/);
         const fn = SRC.match(/async function postKevinDigest\(env[\s\S]*?\n\}/)[0];
-        expect(fn).toMatch(/buildContentOnlyText\(content, blockers\)/);
+        expect(fn).toMatch(/buildContentOnlyText\(content, blockers, bills\)/);
         expect(fn).not.toMatch(/staying quiet/);
+    });
+    // Kevin, 30 Nov 2026: he hears of every new bill the day it lands. The line always speaks.
+    it('carries the new bills line whether or not approvals wait', () => {
+        const now = new Date('2026-12-01T08:00:00Z');
+        const fresh = { fields: { Detail: '1 new bill: Oak & <b>Ash</b>, £90.00, due 4 Dec.', Updated: '2026-12-01T06:31:00.000Z' } };
+        const line = billsLine(fresh, now);
+        expect(line).toContain('Oak &amp; &lt;b&gt;Ash&lt;/b&gt;, £90.00');
+        expect(line).toContain('#invoices');
+        expect(line).not.toMatch(/has stopped/);
+        expect(buildDigestText(1, ['A'], 'u', false, [], 0, '', '', line)).toContain(line);
+        expect(buildContentOnlyText('', '', line)).toContain(line);
+        const fn = SRC.match(/async function postKevinDigest\(env[\s\S]*?\n\}/)[0];
+        expect(fn).toMatch(/billsLine\(await readEstateRow\(env, BILLS_KEY, log\)\)/);
+        expect(fn).toMatch(/handled, content, blockers, bills\)/);
+        expect(BILLS_KEY).toBe('payment-run-new-bills');
+    });
+    it('says so when the new bills row is unreadable, missing, empty or stale', () => {
+        const now = new Date('2026-12-01T08:00:00Z');
+        expect(billsLine(undefined, now)).toMatch(/could not be read this morning/);
+        expect(billsLine(null, now)).toMatch(/No new bills report has been written yet/);
+        expect(billsLine({ fields: { Updated: '2026-12-01T06:31:00.000Z' } }, now)).toMatch(/has been written yet/);
+        expect(billsLine({ fields: { Detail: 'No new bills', Updated: '2026-11-30T05:00:00.000Z' } }, now))
+            .toMatch(/27 hours ago: the payment list check has stopped/);
+        expect(billsLine({ fields: { Detail: 'No new bills' } }, now)).toMatch(/at an unknown time/);
     });
     it('says so when the report is stale, missing or unreadable, never skips it', () => {
         const now = new Date('2026-09-16T07:00:00Z');
