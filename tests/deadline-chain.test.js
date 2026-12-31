@@ -24,6 +24,18 @@ const ROOT = resolve(__dirname, '..');
 const INVARIANTS = readFileSync(resolve(ROOT, 'scripts/check-data-invariants.py'), 'utf8');
 
 describe('the chain is closed end to end', () => {
+  it('a task kept open to a next look is exempt from the knock-back check, narrowly, and the deadline check keeps its control', () => {
+    // Approved build rec49fYcq1qg7jYZD: keep-open writes Deferred Until on a passed hard deadline, so without
+    // the exemption one red check is swapped for another. Without the tick AND the marker it would hide strays.
+    const block = (name) => INVARIANTS.split(`"name": "${name}"`)[1].split('"name": "')[0].replace(/"\s*\n\s*"/g, '');
+    const knock = block('knock-back-only-parks-live-approvals');
+    expect(knock).toContain("{Status} != 'Approval', NOT(AND({Hard Deadline} = 1, FIND('CARRIED OUT (task left open):', {Notes}) > 0)))");
+    expect(knock).toContain(`"control": "LEN(ARRAYJOIN({Sent For Approval By}) & '') > 0"`);
+    const hard = block('hard-deadline-passed-still-open');
+    expect(hard).toContain('NOT(AND({Deferred Until}, {Deferred Until} > TODAY()))');
+    expect(hard).toContain('"control": "AND({Hard Deadline} = 1, {Due Date})"');
+  });
+
   it('the daily invariant exists, excludes the UC lane, and guards the date fields', () => {
     expect(INVARIANTS).toContain('"name": "hard-deadline-passed-still-open"');
     expect(INVARIANTS).toMatch(/\{Hard Deadline\} = 1, \{Due Date\}, \{Due Date\} < TODAY\(\)/);
