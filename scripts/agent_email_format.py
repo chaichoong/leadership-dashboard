@@ -934,8 +934,8 @@ def room_enquirer_verified(to, search):
     try:
         reply = search('from:%s newer_than:7d "%s"' % (DSSMOVE_DOMAIN, to))
         rows = reply.get("messages") if isinstance(reply, dict) else None
-        return isinstance(rows, list) and any(
-            _on_domain(a, DSSMOVE_DOMAIN) for r in rows for a in ROOM_ADDR_RE.findall(str(r.get("from") or "")))
+        # The query itself limits the sender: the search prints no From for a message (read live, 1 Jan 2027).
+        return isinstance(rows, list) and len(rows) > 0
     except Exception:  # noqa: BLE001 — any failure is "not verified", and the card's reason says NOT CHECKED
         return False
 

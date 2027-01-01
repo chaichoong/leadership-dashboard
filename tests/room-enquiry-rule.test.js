@@ -33,7 +33,9 @@ AF = m.AF
 BODY = ${JSON.stringify(BODY)}
 RELAY = "fixture-thread-1@user.openrent.com"
 SEARCHED = []
-DSS_HIT = {"messages": [{"id": "1", "from": "DSS Move <noreply@dssmove.co.uk>"}]}
+# The shape the real search prints (read live, 1 Jan 2027): no From and no Subject on a row.
+DSS_HIT = {"q": "x", "count": 1, "shown": 1, "truncated": False, "messages": [
+    {"id": "1", "internalDate": "1", "labelIds": [], "snippet": "Name: Alex", "threadId": "1", "when": "2026-12-01 09:00"}]}
 def found(q): SEARCHED.append(q); return DSS_HIT
 def search_with(fn): fmt.room_enquiry_search = fn
 search_with(found)
@@ -126,7 +128,7 @@ ok = lv(mail, dss()); query = SEARCHED[-1]
 def bad(q): raise RuntimeError("HTTP 503")
 res = {"ok": ok, "query": query}
 for k, fn in {"none": lambda q: {"messages": []}, "noKey": lambda q: {"error": "quota"}, "raises": bad,
-              "notDssmove": lambda q: {"messages": [{"from": "alex@example.com"}]}}.items():
+              "notAList": lambda q: {"messages": "1"}}.items():
     search_with(fn); res[k] = lv(mail, dss())
 search_with(found)
 res["toSite"] = lv(email(to="noreply@dssmove.co.uk"), dss())
@@ -136,7 +138,7 @@ before = len(SEARCHED); lv(email(), rec()); lv(email(body="Hello"), dss()); res[
 print(json.dumps(res))`);
     expect(r.ok.slice(0, 4)).toEqual(['A', 'room enquiry reply', 'send-rule', 'room-enquiry']);
     expect(r.query).toBe('from:dssmove.co.uk newer_than:7d "alex@example.com"');
-    for (const k of ['none', 'noKey', 'raises', 'notDssmove']) {
+    for (const k of ['none', 'noKey', 'raises', 'notAList']) {
       expect(r[k][0], k).toBe('B');
       expect(r[k][4], k).toMatch(/^NOT CHECKED/);
     }
