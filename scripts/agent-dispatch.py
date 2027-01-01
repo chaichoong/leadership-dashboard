@@ -3535,6 +3535,9 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
         return card("spend", f"SPEND £{amount:,.2f} is over the money rule "
                              f"(£{DECISION_MONEY['inform']}): a card with the figure")
 
+    if (dup or handled) and room_enquiry_task(name):
+        return card("close: duplicate" if dup else "close: already handled",
+                    "each person who asks about a room is answered on their own task, so one is never closed on another's")
     if dup:
         keeper_id = dup.group(1)
         if keeper_id == task_id:
@@ -3706,7 +3709,8 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
         if mail:
             problem = room_enquiry_send_problem(
                 mail, {"name": name, "notes": notes, "description": desc,
-                       "inboundSender": tf.get(AF["inboundSender"]), "taskType": "Correspondence"},
+                       "inboundSender": tf.get(AF["inboundSender"]),
+                       "inboundContent": tf.get(AF["inboundContent"]), "taskType": "Correspondence"},
                 require_stamp=False)
             if problem:
                 return card("room enquiry reply", problem)

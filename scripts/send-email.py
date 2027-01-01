@@ -148,6 +148,8 @@ AF = {
     "notes":           "fldR7apBzSp3oxFxz",
     # Read only by a rule send (17 Sep 2026): a redirect goes to this address alone.
     "inboundSender":   "fldzf4xlbrQuktx0i",
+    # Read only by the room enquiry rule (1 Jan 2027): the enquiry email's own words.
+    "inboundContent":  "fldiSNijdCy5GXuzL",
     # The two marks only a real approval leaves (finding 20260922-agent-dispatch-572).
     "sentForApprovalBy": "fld30Yw8SWYVp049g",
     "approvedAt":        "fldr4Mvf2RzKvhZhi",
@@ -429,27 +431,34 @@ def mailout_same_body_problem(task_id, mail):
 
 
 def room_reply_already_sent(mail):
-    """Why the room enquiry reply may not go to this person again, or "": the same words already went, or may have
-    gone, to this address on any task (Kevin, 1 Dec 2026: each new person once). A send that failed or was
-    cleared never left, so it does not count."""
-    to, words = {str(a).strip().lower() for a in mail.get("to") or []}, body_hash(mail.get("body"))
-    gone = {}
+    """Why the room enquiry reply may not go to this person, or "": any email from any task already went, or may
+    have gone, to this address (Kevin, 1 Dec 2026: each NEW person once; a later message is a card). A send that
+    failed or was cleared never left, so it does not count, and it never undoes an earlier one that did."""
+    to = {str(a).strip().lower() for a in mail.get("to") or []}
+    went, open_intents = [], {}
     try:
         with open(SENT_LEDGER) as fh:
             for line in fh:
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                task, event = row.get("task"), row.get("event")
+                one = str(row.get("recipient") or "").strip().lower()
+                if ledger_kind(row) != "send" and not one:
+                    continue
+                key, event = (row.get("task"), one), row.get("event")
+                people = {str(a).strip().lower() for a in (row.get("to") or []) + (row.get("cc") or [])} | {one}
                 if event in ("failed", "intent-cleared"):
-                    gone.pop(task, None)
-                elif row.get("bodyHash") == words and to & {str(a).strip().lower() for a in row.get("to") or []}:
-                    gone[task] = row.get("ts")
+                    open_intents.pop(key, None)
+                elif event == "uncertain" and key in open_intents:
+                    went.append(str(open_intents.pop(key)))
+                elif to & people and event == "intent":
+                    open_intents[key] = row.get("ts")
+                elif to & people:
+                    went.append(str(row.get("ts")))
     except FileNotFoundError:
         return ""
-    if not gone:
-        return ""
-    return f"this person already had the room enquiry reply at {max(str(t) for t in gone.values())}, and it goes once"
+    went += [str(ts) for ts in open_intents.values()]
+    return f"this person was already emailed at {max(went)}, and the fixed reply is for a first message only" if went else ""
 
 
 def subject_key(value):
@@ -1057,6 +1066,7 @@ def load_approved(task_id, require_approval=True, rule=None):
         task = {"name": f.get(AF["name"], ""), "notes": f.get(AF["notes"], ""),
                 "description": f.get(AF["description"], ""),
                 "inboundSender": f.get(AF["inboundSender"], ""),
+                "inboundContent": f.get(AF["inboundContent"], ""),
                 "taskType": sel(f.get(AF["taskType"]))}
         if rule == "room-enquiry":
             problem = room_enquiry_send_problem(parsed, task) or room_reply_already_sent(parsed)
@@ -1269,9 +1279,13 @@ def send_lock(task_id, wait=True):
 
 def cmd_send(args):
     lock = send_lock(args.task) if not getattr(args, "dry_run", False) else None
+    # Two tasks for one person must not both pass the "already emailed" check, so room replies go one at a time.
+    room = send_lock("room-enquiry") if lock and getattr(args, "rule", None) == "room-enquiry" else None
     try:
         return _cmd_send(args)
     finally:
+        if room:
+            room.close()
         if lock:
             lock.close()
 
@@ -2389,6 +2403,7 @@ def cmd_selftest(args):
     def broken(q):
         raise RuntimeError("HTTP 503")
     dss = ({**r, "to": ["sam@example.com"]}, {**r_task, "name": "INBOUND: room enquiry on Dssmove",
+                                              "description": r_task["description"] + " Email: sam@example.com",
                                               "inboundSender": "noreply@dssmove.co.uk"})
     cases.append(("rule: room enquiry with the mailbox check failing is NOT CHECKED",
                   room_enquiry_send_problem(*dss, search=broken).startswith("NOT CHECKED")

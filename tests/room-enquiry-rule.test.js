@@ -51,6 +51,7 @@ def lv(out, r=None, type_="Correspondence"):
     x = m.decision_level(out, type_, r or rec(), fetch=lambda i: {}, plans_fetch=lambda: [])
     return [x["level"], x["category"], x.get("carry", ""), x.get("rule", ""), x.get("why", "")]
 DSS_DESC = "DSS Move: Details Requested\\nName: Alex\\nEmail: alex@example.com\\nProperty: 6 Chedburgh Place\\nMessage: Is it free?"
+def content(r, words): r["fields"][AF["inboundContent"]] = words; return r
 def dss(**k):
     return rec(**{"name": "INBOUND: room enquiry on Dssmove", "desc": DSS_DESC, "sender": "DSS Move <noreply@dssmove.co.uk>", **k})
 `;
@@ -107,13 +108,21 @@ describe('what goes with no card, and what stays a card', () => {
   "street": lv(email(), rec(desc=DESC + "\\nAlso 9 Sample Street")),
   "unit": lv(email(), rec(desc="Advert: Unit 2, 6 Chedburgh Place")),
   "unitOnly": lv(email(), rec(desc="Advert: Unit 2 Chedburgh Place")),
+  "reference": lv(email(), rec(desc="Advert 2345678 Chedburgh Place, 1 Dec 2026, Chedburgh Place, £550 Chedburgh Place")),
+  "bed": lv(email(), rec(desc="Advert: 1 Bed Chedburgh Place, for 2 people in a place")),
+  "inEmail": lv(email(), content(rec(desc="Advert ref 2345678"), "Your room at 6 Chedburgh Place has an enquiry")),
+  "streetLower": lv(email(), rec(desc=DESC + "\\nor 14 elmdon place")),
+  "streetNoNumber": lv(email(), rec(desc=DESC + "\\nSam asks about the Elmdon Place room instead")),
+  "streetInEmail": lv(email(), content(rec(), "Is the Elmdon Place room free?")),
+  "later": lv(email(), rec(desc=DESC + "\\n\\nNEW MESSAGE 2 Dec 2026: Jo also asks")),
 }))`);
     expect(r.ok.slice(0, 4)).toEqual(['A', 'room enquiry reply', 'send-rule', 'room-enquiry']);
     expect(r.unit[0]).toBe('A');
-    expect(r.unitOnly[0]).toBe('A');
+    for (const k of ['unitOnly', 'reference', 'bed', 'inEmail']) expect(r[k][0], `${k}: ${r[k][4]}`).toBe('A');
     const why = { word: /not the fixed/, added: /not the fixed/, gmail: /from info@/, other: /own relay address/,
       two: /one person/, cc: /CC/, subject: /Re:/, twoPeople: /more than one person/, noHouse: /does not name Chedburgh/,
-      gateBlockOnly: /does not name Chedburgh/, house13: /another house/, street: /another house/ };
+      gateBlockOnly: /does not name Chedburgh/, house13: /another house/, street: /another house/,
+      streetLower: /another house/, streetNoNumber: /another house/, streetInEmail: /another house/, later: /later message/ };
     for (const [k, rx] of Object.entries(why)) {
       expect(r[k][0], k).toBe('B');
       expect(r[k][1], k).toBe('room enquiry reply');
@@ -133,6 +142,8 @@ for k, fn in {"none": lambda q: {"messages": []}, "noKey": lambda q: {"error": "
 search_with(found)
 res["toSite"] = lv(email(to="noreply@dssmove.co.uk"), dss())
 res["twoPeople"] = lv(mail, dss(desc=DSS_DESC + "\\nEmail: jo@example.com"))
+res["notOnTask"] = lv(mail, dss(desc="6 Chedburgh Place. Alex asks"))
+res["inEmail"] = lv(mail, content(dss(desc="6 Chedburgh Place"), "Name: Alex\\nEmail: alex@example.com"))[0]
 res["wrongPerson"] = lv(email(to="jo@example.com"), dss())
 before = len(SEARCHED); lv(email(), rec()); lv(email(body="Hello"), dss()); res["needless"] = len(SEARCHED) - before
 print(json.dumps(res))`);
@@ -145,7 +156,25 @@ print(json.dumps(res))`);
     expect(r.toSite[4]).toMatch(/never to Dssmove/);
     expect(r.twoPeople[4]).toMatch(/more than one person/);
     expect(r.wrongPerson[4]).toMatch(/more than one person/);
+    expect(r.notOnTask[4]).toMatch(/does not carry this person's address/);
+    expect(r.inEmail).toBe('A');
     expect(r.needless).toBe(0);
+  });
+
+  it('one enquirer is never closed on another: a duplicate or already handled close is a card, other tasks still close', () => {
+    const r = py(`
+def close(words, name, status):
+    other = rec(name=name); other["id"] = "recOLDERTASK00001"; other["createdTime"] = "2026-11-30T09:00:00.000Z"
+    other["fields"][AF["status"]] = {"name": status}
+    out = "CLOSE PROPOSAL: " + words + " recOLDERTASK00001\\n**Carrying this out will involve:** this task closes."
+    x = m.decision_level(out, "Admin", rec(name=name), fetch=lambda i: other, plans_fetch=lambda: [])
+    return [x["level"], x.get("why", "")]
+res = {}
+for k, name in {"room": "INBOUND: room enquiry on OpenRent", "other": "INBOUND: Fixture Gym asks us to renew"}.items():
+    res[k] = [close("duplicate of", name, "Today"), close("already handled, see", name, "Completed")]
+print(json.dumps(res))`);
+    for (const c of r.room) { expect(c[0]).toBe('B'); expect(c[1]).toMatch(/own task/); }
+    for (const c of r.other) expect(c[0], c[1]).toBe('A');
   });
 
   it('Gumtree, SpareRoom, any other site and any other kind of task stay cards', () => {
@@ -234,7 +263,11 @@ res = {"ok": door(), "word": door(email(body=BODY.replace("two-minute", "short")
 ledger(INTENT, {**INTENT, "event": "sent"}); res["again"] = door()
 ledger(INTENT); res["died"] = door()
 ledger(INTENT, {"task": "recOther", "event": "failed"}); res["failed"] = door()
-ledger({**INTENT, "to": ["someone@example.com"]}, {**INTENT, "task": "recB", "bodyHash": "other"}); res["others"] = door()
+ledger({**INTENT, "to": ["someone@example.com"]}, {"task": "recOther", "event": "sent", "kind": "notify", "to": [RELAY]}); res["others"] = door()
+ledger({**INTENT, "event": "sent", "bodyHash": "other"}); res["otherWords"] = door()
+ledger({**INTENT, "event": "sent"}, INTENT, {"task": "recOther", "event": "failed"}); res["sentThenFailed"] = door()
+ledger(INTENT, {"task": "recOther", "event": "failed", "kind": "notify"}); res["otherKindFailed"] = door()
+ledger({"task": "recOther", "ts": "2026-12-02T09:00:00Z", "event": "sent", "recipient": RELAY}); res["mailout"] = door()
 ledger()
 res["dss"] = door(email(to="alex@example.com"), r=dss())
 search_with(lambda q: {"messages": []}); res["dssUnknown"] = door(email(to="alex@example.com"), r=dss())
@@ -246,8 +279,9 @@ print(json.dumps(res))`);
     expect(r.dss).toEqual([['alex@example.com'], true]);
     expect(r.word).toMatch(/REFUSED.*not the fixed room enquiry reply/);
     expect(r.noStamp).toMatch(/no rule stamp/);
-    expect(r.again).toMatch(/already had the room enquiry reply/);
-    expect(r.died).toMatch(/already had the room enquiry reply/);
+    for (const k of ['again', 'died', 'otherWords', 'sentThenFailed', 'otherKindFailed', 'mailout']) {
+      expect(r[k], k).toMatch(/already emailed/);
+    }
     expect(r.dssUnknown).toMatch(/NOT CHECKED/);
   });
 });

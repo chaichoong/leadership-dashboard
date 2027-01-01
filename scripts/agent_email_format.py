@@ -848,10 +848,19 @@ DSSMOVE_DOMAIN = "dssmove.co.uk"
 # never equal the recipient.
 ROOM_ADDR_RE = re.compile(r"[^\s<>\"'(),;:\[\]]+@[\w-]+(?:\.[\w-]+)+")
 ROOM_UNIT_RE = re.compile(r"\b(?:unit|room|flat)\s*\d+[a-z]?\b", re.I)
-ROOM_HOUSE_NUMBER_RE = re.compile(r"\b(\d+[a-z]?)[\s,]+Chedburgh\b", re.I)
+# A house number is one to three digits with no money sign or longer number in front: an advert reference, a year
+# or a rent before the street name is not a house.
+ROOM_HOUSE_NUMBER_RE = re.compile(r"(?<![\d£.,/])(\d{1,3}[a-z]?)[\s,]+Chedburgh\b", re.I)
+_ROOM_STREET = r"(?:Road|Street|Place|Close|Lane|Avenue|Drive|Court|Crescent|Terrace|Gardens|Grove)\b"
+# Another house: a number and a street in any case ("14 elmdon place"), or a street by name alone, capitalised
+# ("the Elmdon Place room"). Chedburgh is never one of the words, so "1 Bed Chedburgh Place" is not another house,
+# and nor are the small words of a sentence ("2 people in a place").
 ROOM_OTHER_HOUSE_RE = re.compile(
-    r"\b\d+[A-Za-z]?,?\s+(?!Chedburgh\b)(?:[A-Z][A-Za-z'’]+\s+){1,3}(?:Road|Street|Place|Close|Lane|Avenue|Drive|Way|"
-    r"Court|Crescent|Terrace|Gardens|Grove|Row|Walk|Hill|Green|Square)\b")
+    r"(?<![\d£.,/])\b\d{1,4}[a-z]?,?\s+(?:(?!(?:Chedburgh|a|an|the|this|that|my|your|our|in|to|for|of|and|at|is|no)\b)"
+    r"[a-z'’]+\s+){1,3}" + _ROOM_STREET, re.I)
+ROOM_OTHER_STREET_RE = re.compile(r"\b(?!Chedburgh\b)[A-Z][a-z'’]+\s+" + _ROOM_STREET)
+# What triage and the create gate write when a later message joins a task.
+ROOM_LATER_MESSAGE_RE = re.compile(r"^\W*(?:NEW MESSAGE|UPDATE)\b.*\d", re.M)
 
 
 def room_enquiry_task(name):
@@ -881,12 +890,17 @@ def _room_enquiry_problem(task, to, sender, subject, body):
         return "the subject does not start Re:"
     # The fixed reply is written into the task's own description by the create gate, and it names Chedburgh
     # Place. It is taken out first, or every task would name the house.
-    text = ("%s\n%s" % (task.get("name") or "", task.get("description") or "")).replace(ROOM_ENQUIRY_BODY, " ")
+    # The email's own text is read with the description: triage is asked only for the advert's reference and link.
+    text = "\n".join(str(task.get(k) or "") for k in ("name", "description", "inboundContent"))
+    text = text.replace(ROOM_ENQUIRY_BODY, " ")
     if not re.search(r"\bChedburgh\b", text, re.I):
         return "the task does not name Chedburgh Place, the only house the fixed reply covers"
     placed = ROOM_UNIT_RE.sub(" ", text)
-    if any(n != "6" for n in ROOM_HOUSE_NUMBER_RE.findall(placed)) or ROOM_OTHER_HOUSE_RE.search(placed):
+    if any(n != "6" for n in ROOM_HOUSE_NUMBER_RE.findall(placed)) or ROOM_OTHER_HOUSE_RE.search(placed) \
+            or ROOM_OTHER_STREET_RE.search(placed):
         return "the task names another house, and the fixed reply covers 6 Chedburgh Place only"
+    if ROOM_LATER_MESSAGE_RE.search(str(task.get("description") or "")):
+        return "a later message was added to this task, and the fixed reply answers a first message only"
     inbound = {a.lower() for a in ROOM_ADDR_RE.findall(str(task.get("inboundSender") or ""))}
     if len(inbound) != 1:
         return "the task has no single inbound sender address"
@@ -906,6 +920,8 @@ def _room_enquiry_problem(task, to, sender, subject, body):
                   and not _on_domain(a, address_domain(PROPERTY_SENDER))}
         if len(people | {to[0]}) > 1:
             return "more than one person on this task"
+        if to[0] not in people:
+            return "the task does not carry this person's address"
         if task.get("enquirerChecked") is not True:
             return ("NOT CHECKED: no Dssmove email naming this address was found in the last 7 days, or the mailbox "
                     "could not be read")
