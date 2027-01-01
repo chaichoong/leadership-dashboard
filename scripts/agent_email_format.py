@@ -703,6 +703,7 @@ PROPERTY_SENDER = "info@agilelets.co.uk"
 # a new tenant their signed proof of residency, with a copy to Roy (Kevin, 28 Sep
 # and 8 Oct 2026; scripts/rent_proof_of_residency.py, fixed body, recipients only
 # from Adobe's own emails).
+# A third agent shape since Kevin's 1 Dec 2026 ruling: the one approved reply to a room enquiry (room-enquiry).
 RULE_STAMP = "AUTO-SEND BY RULE"
 # Kept identical to COVERAGE_MARK in agent-dispatch.py (tests/level-a-rule-sends.test.js).
 RULE_COVERAGE_MARK = "COVERAGE CHECKED"
@@ -825,7 +826,130 @@ def rule_send_problem(rule, mail, task, require_stamp=True):
         if hit:
             return "a quote request commits to nothing (%r)" % hit.group(0)
         return ""
+    if rule == "room-enquiry":
+        return _room_enquiry_problem(task, to, sender, str(mail.get("subject") or ""), body)
     return "unknown rule %r" % rule
+
+
+# ─── THE ROOM ENQUIRY REPLY (Kevin, 1 Dec 2026: "Yes, approve it once"; build recOGFYwu0YZUiy3B) ───
+#
+# One sentence, approved once, sent from info@ with no card to a person who asked about the room on OpenRent or
+# Dssmove. OpenRent's email comes from a relay address that takes a reply; Dssmove's names the person's own
+# address in the message. Gumtree gives no reply address and SpareRoom closed our account, so neither is ever
+# sent here. Brain: Decisions/2026-12-01 Room adverts, what they say, the photo, and one approved reply to every
+# enquirer. Kept identical to ROOM_ENQUIRY_BODY and ROOM_ENQUIRY_PREFIX in scripts/create-agent-task.py
+# (tests/room-enquiry-rule.test.js).
+ROOM_ENQUIRY_BODY = ("Hi, thanks for your message about the room on Chedburgh Place. Please fill in our two-minute form "
+                     "and we will come back to you: www.agilelets.co.uk. Thanks, Roy, Agile Lets")
+ROOM_ENQUIRY_PREFIX = "INBOUND: room enquiry"
+OPENRENT_RELAY_DOMAIN = "user.openrent.com"
+DSSMOVE_DOMAIN = "dssmove.co.uk"
+# Wider than RULE_ADDR_RE in front of the @: a relay address may carry "=" or other marks, and a cut one would
+# never equal the recipient.
+ROOM_ADDR_RE = re.compile(r"[^\s<>\"'(),;:\[\]]+@[\w-]+(?:\.[\w-]+)+")
+ROOM_UNIT_RE = re.compile(r"\b(?:unit|room|flat)\s*\d+[a-z]?\b", re.I)
+ROOM_HOUSE_NUMBER_RE = re.compile(r"\b(\d+[a-z]?)[\s,]+Chedburgh\b", re.I)
+ROOM_OTHER_HOUSE_RE = re.compile(
+    r"\b\d+[A-Za-z]?,?\s+(?!Chedburgh\b)(?:[A-Z][A-Za-z'’]+\s+){1,3}(?:Road|Street|Place|Close|Lane|Avenue|Drive|Way|"
+    r"Court|Crescent|Terrace|Gardens|Grove|Row|Walk|Hill|Green|Square)\b")
+
+
+def room_enquiry_task(name):
+    """True for a room enquiry task: its name opens with ROOM_ENQUIRY_PREFIX, in any case."""
+    return str(name or "").lstrip().lower().startswith(ROOM_ENQUIRY_PREFIX.lower())
+
+
+def _on_domain(addr, domain):
+    dom = address_domain(addr)
+    return dom == domain or dom.endswith("." + domain)
+
+
+def _room_enquiry_problem(task, to, sender, subject, body):
+    """Why this may not go as the room enquiry reply, or "". The shared checks (a Correspondence task, no
+    attachment, no CC, no mail-out) ran in rule_send_problem."""
+    if not room_enquiry_task(task.get("name")):
+        return "a room enquiry reply belongs to an '%s' task" % ROOM_ENQUIRY_PREFIX
+    if sender != PROPERTY_SENDER:
+        return "a room enquiry reply goes from info@agilelets.co.uk"
+    if len(to) != 1:
+        return "a room enquiry reply goes to one person"
+    if to[0] in RULE_OWN_ADDRESSES:
+        return "one of our own addresses is the recipient"
+    if body.strip() != ROOM_ENQUIRY_BODY:
+        return "the body is not the fixed room enquiry reply"
+    if not subject.startswith("Re:"):
+        return "the subject does not start Re:"
+    # The fixed reply is written into the task's own description by the create gate, and it names Chedburgh
+    # Place. It is taken out first, or every task would name the house.
+    text = ("%s\n%s" % (task.get("name") or "", task.get("description") or "")).replace(ROOM_ENQUIRY_BODY, " ")
+    if not re.search(r"\bChedburgh\b", text, re.I):
+        return "the task does not name Chedburgh Place, the only house the fixed reply covers"
+    placed = ROOM_UNIT_RE.sub(" ", text)
+    if any(n != "6" for n in ROOM_HOUSE_NUMBER_RE.findall(placed)) or ROOM_OTHER_HOUSE_RE.search(placed):
+        return "the task names another house, and the fixed reply covers 6 Chedburgh Place only"
+    inbound = {a.lower() for a in ROOM_ADDR_RE.findall(str(task.get("inboundSender") or ""))}
+    if len(inbound) != 1:
+        return "the task has no single inbound sender address"
+    inbound = inbound.pop()
+    seen = {a.lower() for a in ROOM_ADDR_RE.findall(text)}
+    relays = {a for a in seen | {inbound} if address_domain(a) == OPENRENT_RELAY_DOMAIN}
+    if address_domain(inbound) == OPENRENT_RELAY_DOMAIN:
+        if len(relays) > 1:
+            return "more than one person on this task"
+        if to[0] != inbound:
+            return "an OpenRent reply goes only to the task's own relay address"
+        return ""
+    if _on_domain(inbound, DSSMOVE_DOMAIN):
+        if _on_domain(to[0], DSSMOVE_DOMAIN):
+            return "a Dssmove reply goes to the person's own address, never to Dssmove"
+        people = {a for a in seen if a not in RULE_OWN_ADDRESSES and not _on_domain(a, DSSMOVE_DOMAIN)
+                  and not _on_domain(a, address_domain(PROPERTY_SENDER))}
+        if len(people | {to[0]}) > 1:
+            return "more than one person on this task"
+        if task.get("enquirerChecked") is not True:
+            return ("NOT CHECKED: no Dssmove email naming this address was found in the last 7 days, or the mailbox "
+                    "could not be read")
+        return ""
+    return "only OpenRent and Dssmove enquiries are answered by rule"
+
+
+def room_enquiry_search(query):
+    """One read-only Gmail search of the triage mailbox, as the triage script prints it. Raises on any failure."""
+    import json
+    import subprocess
+    import sys
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbound-triage.py")
+    r = subprocess.run([sys.executable, script, "search", "--q", query, "--limit", "3", "--account", RUNPRENEUR_SENDER],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("the mailbox search failed (exit %d)" % r.returncode)
+    return json.loads(r.stdout)
+
+
+def room_enquirer_verified(to, search):
+    """True only when a Dssmove email of the last 7 days names this address. A reply with no `messages` list is an
+    error, never zero; any error is False, so the send becomes a card."""
+    if not EMAIL_RE.match(str(to or "")) or '"' in to:
+        return False
+    try:
+        reply = search('from:%s newer_than:7d "%s"' % (DSSMOVE_DOMAIN, to))
+        rows = reply.get("messages") if isinstance(reply, dict) else None
+        return isinstance(rows, list) and any(
+            _on_domain(a, DSSMOVE_DOMAIN) for r in rows for a in ROOM_ADDR_RE.findall(str(r.get("from") or "")))
+    except Exception:  # noqa: BLE001 — any failure is "not verified", and the card's reason says NOT CHECKED
+        return False
+
+
+def room_enquiry_send_problem(mail, task, require_stamp=True, search=None):
+    """rule_send_problem for a room enquiry, with the Dssmove address looked up in the mailbox. The lookup runs only
+    when nothing else already keeps the email on a card. Submit and the send door both call this."""
+    problem = rule_send_problem("room-enquiry", mail, {**task, "enquirerChecked": True}, require_stamp)
+    if problem:
+        return problem
+    addresses = ROOM_ADDR_RE.findall(str(task.get("inboundSender") or ""))
+    checked = bool(addresses) and _on_domain(addresses[0], DSSMOVE_DOMAIN) and room_enquirer_verified(
+        (mail.get("to") or [""])[0].strip(), search or room_enquiry_search)
+    return rule_send_problem("room-enquiry", mail, {**task, "enquirerChecked": checked}, require_stamp)
 
 # ─── TRIAL AGENTS: Kevin checks the drafts, nothing reaches anyone (2 Oct 2026) ──
 #
@@ -1394,12 +1518,16 @@ def agile_lets_signed(words):
 
 def property_signoff_problem(parsed, task_name=None):
     """Why an email FROM info@ to someone outside is not signed `Agile Lets` alone, or "" (Kevin, 26 Nov 2026).
-    `task_name` is kept for the callers; the rule is the same on every task."""
+    `task_name` is read for the one exception, the room enquiry reply."""
     if (parsed.get("from") or "").strip().lower() != PROPERTY_SENDER:
         return ""
     # A note to Roy or to Kevin, a reply to a tenant's text through the bridge (TO info@ itself) and a text
     # by ClickSend are not property mail to someone outside; a text is read by text_signoff_problem.
     if not outside_recipients(parsed, texts=False):
+        return ""
+    # THE ONE EXCEPTION: the room enquiry reply, word for word, on a room enquiry task. Kevin approved that exact
+    # sentence on 1 Dec 2026, five days after the sign-off ruling, and it ends "Thanks, Roy, Agile Lets".
+    if room_enquiry_task(task_name) and (parsed.get("body") or "").strip() == ROOM_ENQUIRY_BODY:
         return ""
     words = readings(parsed.get("body") or "")
     tail = closing_block(words[0])

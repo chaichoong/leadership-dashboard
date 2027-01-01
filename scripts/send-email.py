@@ -116,6 +116,7 @@ from agent_email_format import (  # noqa: E402
     PERSONAL_SENDER,
     RULE_OWN_ADDRESSES,
     ALLOWED_SENDERS,
+    room_enquiry_send_problem,
     rule_send_problem,
     trial_problem,
     ATTACH_EXTENSIONS as FMT_ATTACH_EXTENSIONS,
@@ -425,6 +426,30 @@ def mailout_same_body_problem(task_id, mail):
                         "has to say in its own words what is different, on a card Kevin approves. Never change "
                         "the subject to get past this")
     return ""
+
+
+def room_reply_already_sent(mail):
+    """Why the room enquiry reply may not go to this person again, or "": the same words already went, or may have
+    gone, to this address on any task (Kevin, 1 Dec 2026: each new person once). A send that failed or was
+    cleared never left, so it does not count."""
+    to, words = {str(a).strip().lower() for a in mail.get("to") or []}, body_hash(mail.get("body"))
+    gone = {}
+    try:
+        with open(SENT_LEDGER) as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                task, event = row.get("task"), row.get("event")
+                if event in ("failed", "intent-cleared"):
+                    gone.pop(task, None)
+                elif row.get("bodyHash") == words and to & {str(a).strip().lower() for a in row.get("to") or []}:
+                    gone[task] = row.get("ts")
+    except FileNotFoundError:
+        return ""
+    if not gone:
+        return ""
+    return f"this person already had the room enquiry reply at {max(str(t) for t in gone.values())}, and it goes once"
 
 
 def subject_key(value):
@@ -1029,10 +1054,14 @@ def load_approved(task_id, require_approval=True, rule=None):
         if not output.strip():
             sys.exit(f"ERROR: task {task_id} has an empty Agent Output")
         parsed = parse_output(output, task_id)
-        problem = rule_send_problem(rule, parsed, {
-            "name": f.get(AF["name"], ""), "notes": f.get(AF["notes"], ""),
-            "inboundSender": f.get(AF["inboundSender"], ""),
-            "taskType": sel(f.get(AF["taskType"]))})
+        task = {"name": f.get(AF["name"], ""), "notes": f.get(AF["notes"], ""),
+                "description": f.get(AF["description"], ""),
+                "inboundSender": f.get(AF["inboundSender"], ""),
+                "taskType": sel(f.get(AF["taskType"]))}
+        if rule == "room-enquiry":
+            problem = room_enquiry_send_problem(parsed, task) or room_reply_already_sent(parsed)
+        else:
+            problem = rule_send_problem(rule, parsed, task)
         if problem:
             sys.exit(f"REFUSED: task {task_id} does not qualify for the {rule!r} rule: "
                      f"{problem}. It needs Kevin's approval.")
@@ -2332,6 +2361,38 @@ def cmd_selftest(args):
                       "Kind regards,\nAgile Lets", "Kind regards,\nRoy Lavin\nAgile Lets")}, q_task) != ""))
     cases.append(("rule: quote never to our own address",
                   rule_send_problem("quote-request", {**q, "to": ["kevin@runpreneur.org.uk"]}, q_task) != ""))
+    from agent_email_format import ROOM_ENQUIRY_BODY, room_enquirer_verified
+    relay = "fixture-thread-1@user.openrent.com"
+    r_task = {"name": "INBOUND: room enquiry on OpenRent", "notes": RULE_STAMP + ": room-enquiry",
+              "description": "Advert: room at 6 Chedburgh Place. Is it available?",
+              "inboundSender": f"Sam <{relay}>", "taskType": "Correspondence"}
+    r = {"to": [relay], "cc": [], "from": "info@agilelets.co.uk", "subject": "Re: Room enquiry",
+         "body": ROOM_ENQUIRY_BODY, "attach": None}
+
+    def room(mail=None, task=None):
+        return room_enquiry_send_problem({**r, **(mail or {})}, {**r_task, **(task or {})},
+                                         search=lambda q: {"messages": []})
+    cases.append(("rule: room enquiry qualifies", room() == ""))
+    cases.append(("rule: room enquiry body one word off refused",
+                  room({"body": ROOM_ENQUIRY_BODY.replace("two-minute", "short")}) != ""))
+    cases.append(("rule: room enquiry only from info@", room({"from": "kevinbrittain@gmail.com"}) != ""))
+    cases.append(("rule: room enquiry needs the task name", room(task={"name": "INBOUND: a question about a room"}) != ""))
+    cases.append(("rule: room enquiry to one person", room({"to": [relay, "two@example.com"]}) != ""))
+    cases.append(("rule: room enquiry never to our own address",
+                  room({"to": ["info@agilelets.co.uk"]}, {"inboundSender": "info@agilelets.co.uk"}) != ""))
+    cases.append(("rule: room enquiry with a second enquirer refused",
+                  room(task={"description": r_task["description"] + " And fixture-thread-2@user.openrent.com"})
+                  == "more than one person on this task"))
+    cases.append(("rule: room enquiry must name Chedburgh, the fixed reply itself not counted",
+                  "does not name Chedburgh" in room(task={"description": "A room. " + ROOM_ENQUIRY_BODY})))
+
+    def broken(q):
+        raise RuntimeError("HTTP 503")
+    dss = ({**r, "to": ["sam@example.com"]}, {**r_task, "name": "INBOUND: room enquiry on Dssmove",
+                                              "inboundSender": "noreply@dssmove.co.uk"})
+    cases.append(("rule: room enquiry with the mailbox check failing is NOT CHECKED",
+                  room_enquiry_send_problem(*dss, search=broken).startswith("NOT CHECKED")
+                  and room_enquirer_verified("sam@example.com", lambda q: {"error": "x"}) is False))
     cases.append(("rule: unknown rule refused", rule_send_problem("anything", q, q_task) != ""))
     refuses("refuses BCC", "TO: a@b.com\nBCC: x@y.com\nSUBJECT: x\n---\nb")
     refuses("refuses bad address", "TO: not-an-email\nSUBJECT: x\n---\nb")
@@ -2618,8 +2679,8 @@ def main():
 
     s = sub.add_parser("send", help="send an approved Correspondence task")
     s.add_argument("task")
-    s.add_argument("--rule", choices=("redirect", "quote-request"),
-                   help="send with no card under Kevin's 17 Sep 2026 rule; the task "
+    s.add_argument("--rule", choices=("redirect", "quote-request", "room-enquiry"),
+                   help="send with no card under Kevin's 17 Sep or 1 Dec 2026 rule; the task "
                         "is re-checked here and refused unless it qualifies")
     s.add_argument("--dry-run", action="store_true",
                    help="parse, validate and report, but do not send")

@@ -305,6 +305,43 @@ def sourcing_task(name):
     return str(name or "").lstrip().upper().startswith(SOURCING_TASK_PREFIX)
 
 
+# A room enquiry (Kevin, 1 Dec 2026, build recOGFYwu0YZUiy3B): one person asking about the room on one site. Each
+# person is answered once, by name of address, so two people must never share a task. The prefix and the reply are
+# the same as in agent_email_format.py, which the send door reads; this script imports no sibling, so they are
+# held equal by tests/room-enquiry-rule.test.js.
+ROOM_ENQUIRY_PREFIX = "INBOUND: room enquiry"
+ROOM_ENQUIRY_BODY = ("Hi, thanks for your message about the room on Chedburgh Place. Please fill in our two-minute form "
+                     "and we will come back to you: www.agilelets.co.uk. Thanks, Roy, Agile Lets")
+
+
+def room_enquiry_task(name):
+    """True for a room enquiry task: its name opens with ROOM_ENQUIRY_PREFIX, in any case."""
+    return str(name or "").lstrip().lower().startswith(ROOM_ENQUIRY_PREFIX.lower())
+
+
+def room_enquiry_block(name):
+    """What Customer Service does with this enquiry, by the site in the task's name, or "" for a site with no
+    answer route. Written here, in our own code, so it is never outside content. It names no house outside the
+    fixed reply: the send rule takes that reply out before it reads which house the task is about."""
+    site = str(name or "").lower()
+    if "gumtree" in site:
+        return ("ROOM REPLY: Gumtree gives no reply address. Prepare this text for Kevin to paste into Gumtree, "
+                "word for word:\n" + ROOM_ENQUIRY_BODY)
+    if "openrent" in site:
+        to = "the sender address of this task"
+    elif "dssmove" in site or "dss move" in site:
+        to = "the address on the Email line of the Details Requested email"
+    else:
+        return ""
+    return ("ROOM REPLY: if this is a plain enquiry (no question beyond whether the room is available, no complaint, no "
+            "other house or room, and this person has not had this reply before), submit a Correspondence email:\n"
+            "FROM info@agilelets.co.uk\n"
+            "TO the enquirer: " + to + "\n"
+            "SUBJECT Re: followed by the email's subject\n"
+            "Body exactly this, on one line, with nothing added:\n" + ROOM_ENQUIRY_BODY + "\n"
+            "Anything else, write your usual card.")
+
+
 # The date a diary task's name ends with ("CALENDAR: Dentist, Example Dental - Tue 27 Oct").
 DIARY_DATE_RE = re.compile(
     r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b", re.I)
@@ -1981,6 +2018,8 @@ def decide(incoming_fields, open_rows):
     {"action": "create", "note": "..."} when a key match was deliberately
     not folded. No network in here — this is what the tests exercise."""
     key = dupe_task_key(incoming_fields.get(F["name"], ""))
+    if room_enquiry_task(incoming_fields.get(F["name"])):
+        return {"action": "create", "key": key, "note": "each room enquirer is their own task"}
     if not key:
         return {"action": "create", "key": key}
     incoming_sender = incoming_fields.get(F["inboundSender"], "")
@@ -2208,7 +2247,8 @@ def completed_twin(incoming_fields, done_rows, today=None):
     new item repeats, newest first, or None. Pure: no network."""
     name = str(incoming_fields.get(F["name"]) or "")
     sender = str(incoming_fields.get(F["inboundSender"]) or "").strip()
-    if not sender or FOLLOW_UP_NAME_RE.search(name) or calendar_task(name) or sourcing_task(name):
+    if not sender or FOLLOW_UP_NAME_RE.search(name) or calendar_task(name) or sourcing_task(name) \
+            or room_enquiry_task(name):
         return None
     key = dupe_task_key(name)
     if not key:
@@ -2939,6 +2979,10 @@ def cmd_create(fields, force=False, dry_run=False, parent=None, owner=None):
             print("GATE NOTE: " + verdict["note"], file=sys.stderr)
         return 0
 
+    room_block = room_enquiry_block(fields[F["name"]]) if room_enquiry_task(fields[F["name"]]) else ""
+    if room_block:
+        fields = dict(fields)
+        fields[F["desc"]] = (str(fields.get(F["desc"]) or "").rstrip() + "\n\n" + room_block).strip()
     if not dry_run:
         # typecast OFF, deliberately: with it on, a select value nobody has
         # ever seen becomes a new option instead of an error, and the task it

@@ -106,7 +106,8 @@ describe('the send gate re-checks every rule at send time', () => {
     const out = execFileSync('python3', [SEND, 'selftest'], { encoding: 'utf8' });
     expect(out).toMatch(/selftest OK/);
     // 14 since 26 Nov 2026: a quote signed in the head of property's name is refused by the rule.
-    expect((out.match(/PASS rule:/g) || []).length).toBe(14);
+    // 23 since 1 Jan 2027: nine cases for the room enquiry reply (Kevin, 1 Dec 2026).
+    expect((out.match(/PASS rule:/g) || []).length).toBe(23);
     expect(out).toMatch(/PASS rule: quote in the head of property's name refused/);
   });
 
