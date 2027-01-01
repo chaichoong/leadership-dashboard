@@ -47,6 +47,9 @@ function weeklyWageCost(extra = {}) {
   };
 }
 
+// Maintenance 1,700 + utilities 200 + compliance 250 + non-payment allowance 750 (js/config.js). Compliance
+// dropped from 1,000 to 250 on 1 Jan 2027, Kevin's dated budget of 2 Oct 2026.
+const HELD_BACK = 2900;
 const BOX_WAGES = { label: 'Wages', amount: 150, day: 5 };
 const NO_WAGES = { label: 'Spare', amount: 0, day: 1 };
 const fixturesWith = (costs) => ({ costs: [...makeFixtures().costs, ...costs] });
@@ -103,9 +106,9 @@ test.describe('Cash flow and dashboard: a weekly wage in Costs and in the box or
     expect(A.out).toBe(A.fridays * 150);                   // the box's Fridays
     expect(B.out).toBe(A.out);
     expect(C.out).toBe(A.out);
-    expect(A.heldBack).toBe(3650);
-    expect(B.heldBack).toBe(3650);
-    expect(C.heldBack).toBe(3650);
+    expect(A.heldBack).toBe(HELD_BACK);
+    expect(B.heldBack).toBe(HELD_BACK);
+    expect(C.heldBack).toBe(HELD_BACK);
 
     // Costs only and both are the same page on every figure.
     for (const k of ['out', 'outHigh', 'heldBack', 'worst', 'whatIf', 'floorGap']) expect(C[k], k).toBe(B[k]);
@@ -140,10 +143,10 @@ test.describe('Cash flow and dashboard: a weekly wage in Costs and in the box or
     const nonLabour = await render(browser, [BOX_WAGES], [weeklyWageCost({ [COST_SUBCAT]: ['recSomethingElse'], [FIELDS.costName]: 'Skip hire (test)' })]);
     expect(nonLabour.out).toBe(nonLabour.fridays * 300);
     expect(nonLabour.covered).toEqual([]);
-    expect(nonLabour.heldBack).toBe(3650);
+    expect(nonLabour.heldBack).toBe(HELD_BACK);
     const monthly = await render(browser, [BOX_WAGES], [weeklyWageCost({ [FIELDS.costFrequency]: 'Monthly', [FIELDS.costName]: 'Monthly labour (test)' })]);
     expect(monthly.covered).toEqual([]);
-    expect(monthly.heldBack).toBe(3650);
+    expect(monthly.heldBack).toBe(HELD_BACK);
     expect(monthly.warnings).toHaveLength(1);                 // loud: may be the same money
     expect(monthly.warnings[0]).toContain('Monthly labour (test)');
   });

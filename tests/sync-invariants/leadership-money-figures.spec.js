@@ -11,6 +11,8 @@
 //   4. The cash cushion cards headlined a rolling 31 days, which took in two of a monthly
 //      payment landing at both ends. They now headline the last full month.
 // The rules are unit-tested in tests/re-kpis.test.js; this drives the page that draws them.
+// Since 1 Jan 2027 the compliance budget is £250 a month, not £1,000 (js/config.js, Kevin's dated budget of
+// 2 Oct 2026), so the floor is £13,550 and the budget held back £2,900. The tests read today's figures.
 // Every name and amount here is invented. Airtable is mocked (helpers.js), so no PAT.
 
 const { test, expect } = require('@playwright/test');
@@ -32,10 +34,10 @@ function monthDay(back, day) {
 function fixtures({ debtPct = 70, lastMonthFixed = -400 } = {}) {
     const f = makeFixtures();
     f.businesses = [...f.businesses, { id: RE_ID, fields: { fldbbRqVxLxUdHwIR: 'Real Estate', fldhXBnRrngCVsgSk: true } }];
-    // One tenancy paying £15,000 and one CFV Actioned at £2,000: cushion £14,000 from the
-    // paying tenancy, £16,000 if the other pays too. The floor needs £14,300.
+    // One tenancy paying £14,250 and one CFV Actioned at £2,000: cushion £13,250 from the
+    // paying tenancy, £15,250 if the other pays too. The floor needs £13,550.
     f.tenancies = [
-        { id: 'recTenPaying', fields: { [TEN.ref]: 'SAMPLE-1', [TEN.status]: 'In Payment', [TEN.rent]: 15000, [TEN.dueDay]: 20, [TEN.tenantStatus]: 'Active', [TEN.start]: '2025-01-01' } },
+        { id: 'recTenPaying', fields: { [TEN.ref]: 'SAMPLE-1', [TEN.status]: 'In Payment', [TEN.rent]: 14250, [TEN.dueDay]: 20, [TEN.tenantStatus]: 'Active', [TEN.start]: '2025-01-01' } },
         { id: 'recTenActioned', fields: { [TEN.ref]: 'SAMPLE-2', [TEN.status]: 'CFV Actioned', [TEN.rent]: 2000, [TEN.dueDay]: 21, [TEN.tenantStatus]: 'Active', [TEN.start]: '2025-01-01' } },
     ];
     f.costs = [{ id: 'recCostRE', fields: { [COST.name]: 'Sample mortgage', [COST.expected]: 1000, [COST.dueDay]: 15, [COST.payStatus]: 'In Payment', [COST.business]: [RE_ID], [COST.frequency]: 'Monthly' } }];
@@ -85,22 +87,22 @@ const finalBalance = async (page) => {
 const gbp = s => Number(String(s).replace(/[^0-9.\-−]/g, '').replace('−', '-'));
 
 test.describe('Leadership Dashboard money figures (14 Oct 2026)', () => {
-    test('the floor card counts In Payment tenancies only and calls £14,300 the floor', async ({ page }) => {
+    test('the floor card counts In Payment tenancies only and calls £13,550 the floor', async ({ page }) => {
         await load(page);
         const card = page.locator('#operationalCards .kpi-card', { hasText: 'income floor (plan)' });
-        await expect(card.locator('.kpi-card-value')).toHaveText('£14,000/£14,300');
-        await expect(card.locator('.kpi-card-sub')).toContainText('97.9% of the floor');
+        await expect(card.locator('.kpi-card-value')).toHaveText('£13,250/£13,550');
+        await expect(card.locator('.kpi-card-sub')).toContainText('97.8% of the floor');
         await expect(card.locator('.kpi-card-sub')).toContainText('£300.00 below it');
         await expect(card).not.toContainText('On track');
         await expect(page.locator('#aiCommentary')).toContainText('£300.00 below the floor');
-        await expect(page.locator('#aiCommentary')).toContainText('it is £16,000.00');   // only if the CFV Actioned tenancy pays
+        await expect(page.locator('#aiCommentary')).toContainText('it is £15,250.00');   // only if the CFV Actioned tenancy pays
     });
 
-    test('safe to withdraw holds back the £3,650 budget, which stays in the last day\'s balance', async ({ page }) => {
+    test('safe to withdraw holds back the £2,900 budget, which stays in the last day\'s balance', async ({ page }) => {
         await load(page);
-        await expect(page.locator('#waHeldBackNote')).toContainText('Holds back £3,650.00');
-        // Floor £500 + the £3,650 held back. Without the hold the advisor takes it down to the floor.
-        expect(await finalBalance(page), 'the withdrawals took the held-back budget').toBeGreaterThanOrEqual(4150);
+        await expect(page.locator('#waHeldBackNote')).toContainText('Holds back £2,900.00');
+        // Floor £500 + the £2,900 held back. Without the hold the advisor takes it down to the floor.
+        expect(await finalBalance(page), 'the withdrawals took the held-back budget').toBeGreaterThanOrEqual(3400);
         // Control: the advisor still offers withdrawals, so the hold did not switch it off.
         await expect(page.locator('#cfWaControls')).toContainText('Safe to withdraw (31-day cycle)');
     });
@@ -108,8 +110,8 @@ test.describe('Leadership Dashboard money figures (14 Oct 2026)', () => {
     // Found in review: with no wages row in the weekly box, the £650 wages budget was held nowhere.
     test('a weekly box with no wages row holds back the wages budget too', async ({ page }) => {
         await load(page, { settings: { commitments: [{ label: 'Cleaner', amount: 10, day: 2 }] } });
-        await expect(page.locator('#waHeldBackNote')).toContainText('Holds back £4,300.00 for wages');
-        expect(await finalBalance(page)).toBeGreaterThanOrEqual(4800);
+        await expect(page.locator('#waHeldBackNote')).toContainText('Holds back £3,550.00 for wages');
+        expect(await finalBalance(page)).toBeGreaterThanOrEqual(4050);
     });
 
     test('credit card payoff runs on personal net cash flow times the Debt pot share', async ({ page }) => {
