@@ -27,6 +27,28 @@ the date known and the break loud:
            out, or a door says "signed out" again after this watch restarted it:
            a fresh reminder (key claude-login-down, so it pings even while the
            DUE one is open), and the run exits 1.
+THE DESKTOP APP'S OWN SIGN-IN IS A SECOND, SEPARATE SIGN-IN (27 Dec 2026)
+------------------------------------------------------------------------
+Everything above is the CLI's sign-in, which the phone doors use. The Claude
+desktop app holds its own, and that is what every scheduled task runs on
+(daily-ops, the build slots). It died at 09:05 on 26 Dec 2026 and nothing said
+so: the app kept running, mac-guard read HEALTHY, and every scheduled task was
+skipped for four days. Kevin found out himself.
+
+The app writes the break into its own log, ~/Library/Logs/Claude/main.log (and
+main1.log, the previous file after rotation):
+
+  [CCDScheduledTasks] Skipping a dispatch: sign_in_required (active=0, limit=0)
+  OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)
+
+and it writes proof of a task actually running as
+"[CCDScheduledTasks] Confirmed task run for: <task>". So the rule is: a skip or
+stale line NEWER than the last confirmed run means the app sign-in is down. A
+later confirmed run clears it. That is its own reminder key
+(claude-app-signin-down) because it is a different sign-in with a different
+remedy: open the Claude app on the Mac mini and sign in there, not `claude auth
+login` at the CLI.
+
   UNKNOWN  the sign-in cannot be read, or carries no end date: exit 1 and no
            reminder. An unreadable door log only turns the run red; the reminders
            follow the sign-in alone, so it never blocks the 7-day warning. The check is blind, which is a fault for the fixer, not a
@@ -66,6 +88,11 @@ RENEWED_MIN_DAYS = 2
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 NUDGE_DUE = "claude-login"        # renew before the date
 NUDGE_DOWN = "claude-login-down"  # the doors are down now: a fresh ping, not the old reminder
+# The desktop app's own sign-in, which every scheduled task runs on. Its own key, because
+# its remedy is a different one: sign in inside the app, not `claude auth login`.
+NUDGE_APP = "claude-app-signin-down"
+APP_REMEDY = ("Open the Claude app on the Mac mini and sign in again; "
+              "scheduled tasks are skipped until you do.")
 TAIL_BYTES = 2 * 1024 * 1024
 DOOR_LABEL = re.compile(r"^com\.kevinbrittain\.(agent-door-[a-z0-9-]+|remote-control-server)$")
 # Each door's wrapper echoes this before every start (make-door.py, the Mini HQ plist).
@@ -82,6 +109,23 @@ SIGNED_OUT = re.compile(
 # Ready again at once). It is counted and shown, never acted on. On 20 Dec it was
 # all most doors said, and the sign-in check itself caught that day.
 DROPPED = re.compile(r"transport closed permanently \(code 401\)", re.I)
+# ─── The desktop app's scheduled-task log (27 Dec 2026) ───────────────
+# Its files, newest last, so the lines read in time order across a rotation.
+APP_LOGS = ("main1.log", "main.log")
+APP_LOG_DIR = os.path.join("Library", "Logs", "Claude")
+# Every line the app stamps, as "YYYY-MM-DD HH:MM:SS ...".
+APP_STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ")
+# The app refusing to start a scheduled task because it has no sign-in, in its
+# own words (main1.log, 26 to 29 Dec 2026).
+APP_DOWN = re.compile(
+    r"\[CCDScheduledTasks\] Skipping a dispatch: sign_in_required"
+    r"|run\(s\) wait for a sign-in"
+    r"|session_stale_relogin",
+    re.I,
+)
+# Proof a scheduled task actually ran. The app's own "Spawning new session" is
+# only an attempt; this line is the run. A later one clears the fault.
+APP_OK = re.compile(r"\[CCDScheduledTasks\] Confirmed task run for", re.I)
 ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
 REMEDY = ("At the Mac mini, tell Claude: renew the Mac's Claude sign-in. "
           "Then click Authorize when the browser asks.")
@@ -223,6 +267,48 @@ def failure_since_start(log):
     return (hits[-1][:160] if hits else ""), sum(1 for l in after if DROPPED.search(l))
 
 
+def app_signin():
+    """The DESKTOP app's sign-in, from its own log.
+
+    ('down', the line) when the app last refused a scheduled task for want of a
+    sign-in and nothing has run since; ('ok', the last confirmed run) when a run
+    is the newest word; ('absent', why) when there is no log to read, which is
+    every machine but the Mac mini and every test fixture — absent is not a
+    fault, because this watch also runs where the app is not installed.
+    """
+    folder = os.environ.get("CLAUDE_LOGIN_WATCH_APP_LOGS") or os.path.join(
+        os.path.expanduser("~"), APP_LOG_DIR)
+    down = ok = None
+    read_any = False
+    for name in APP_LOGS:
+        path = os.path.join(folder, name)
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - TAIL_BYTES))
+                raw = fh.read()
+        except OSError:
+            continue
+        read_any = True
+        for line in raw.decode("utf-8", "replace").replace("\r", "\n").split("\n"):
+            line = ANSI.sub("", line).strip()
+            stamp = APP_STAMP.match(line)
+            if not stamp:
+                continue  # a continuation line carries no time, so it cannot be ordered
+            when = stamp.group(1)
+            if APP_OK.search(line):
+                ok = when if ok is None or when > ok else ok
+            elif APP_DOWN.search(line):
+                down = (when, line[:200]) if down is None or when > down[0] else down
+    if not read_any:
+        return "absent", "no desktop app log in %s" % folder
+    if down and (ok is None or down[0] > ok):
+        return "down", "%s — %s" % (down[0], down[1])
+    if ok:
+        return "ok", "a scheduled task last ran %s" % ok
+    return "absent", "the desktop app log says nothing about scheduled tasks"
+
+
 def load_state():
     try:
         with open(state_path()) as fh:
@@ -359,7 +445,14 @@ def main(argv):
         if not ok:
             failed.append(name)
 
-    if login == "gone" or still_down:
+    # The desktop app's own sign-in: a second, separate sign-in (27 Dec 2026).
+    app, app_words = app_signin()
+    say("  APP         %s" % app_words)
+
+    # The CLI sign-in decides the doors' verdict; the app sign-in only ever makes
+    # it BROKEN, so a healthy CLI can never hide a dead app (26 Dec 2026).
+    doors_down = login == "gone" or bool(still_down)
+    if doors_down or app == "down":
         verdict = "BROKEN"
     elif login == "unknown":
         verdict = "UNKNOWN"
@@ -369,13 +462,18 @@ def main(argv):
         verdict = "HEALTHY"
 
     steps = []
-    if verdict == "BROKEN":
+    if doors_down:
         cause = words if login == "gone" else "these doors are signed out: %s" % ", ".join(still_down)
         steps = [("clear", NUDGE_DUE), ("raise", NUDGE_DOWN, "Your phone's agent chats are down: %s. %s" % (cause, REMEDY))]
     elif verdict == "DUE":
         steps = [("clear", NUDGE_DOWN), ("raise", NUDGE_DUE, "It runs out %s. When it does, your phone's agent chats stop. %s" % (shown(end), REMEDY))]
-    elif verdict == "HEALTHY":
+    elif login == "valid":
         steps = [("clear", NUDGE_DUE), ("clear", NUDGE_DOWN)]
+    # Its own key and its own remedy, raised or cleared whatever the doors say.
+    if app == "down":
+        steps.append(("raise", NUDGE_APP, "Your scheduled tasks are not running: %s. %s" % (app_words, APP_REMEDY)))
+    elif app == "ok":
+        steps.append(("clear", NUDGE_APP))
     if dry:
         say("  NUDGE       dry run, no reminder raised or cleared")
     else:
@@ -394,9 +492,13 @@ def main(argv):
 
     tail = {"HEALTHY": "signed in until %s" % (shown(end) if end else "?"),
             "DUE": "renew before %s" % (shown(end) if end else "?"),
-            "BROKEN": "the phone doors are down until Kevin signs the Mac's Claude back in",
+            "BROKEN": ("the phone doors are down until Kevin signs the Mac's Claude back in"
+                       if doors_down else
+                       "the phone doors are fine, but the desktop app is signed out and every scheduled task is skipped"),
             "UNKNOWN": "cannot tell, the check is blind: %s" % words}[verdict]
     # The reminders follow the sign-in alone; an unreadable door log only turns the run red.
+    if app == "down" and doors_down:
+        tail += "; the desktop app is signed out too, so every scheduled task is skipped"
     if unreadable:
         tail += "; door log unreadable: %s" % ", ".join(unreadable)
     if failed:

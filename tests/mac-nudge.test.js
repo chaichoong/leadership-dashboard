@@ -139,6 +139,15 @@ describe('mac-nudge: one reminder per problem', () => {
     expect(create[2]).toBe('It runs out Mon 15 Mar at 10:07. [mac-nudge claude-login]');
   });
 
+  // 27 Dec 2026: the desktop app's sign-in is a third, separate key. Without it in
+  // TITLES the raise is refused outright, so the four-day outage stays silent.
+  it('accepts the desktop app sign-in key, with its own wording', () => {
+    const calls = py(`(lambda f: (m.cmd_raise("claude-app-signin-down", "Your scheduled tasks are not running.", f), f.calls))(Fake(""))`, { ...env(), HOME: dir }).result[1];
+    const create = calls.find((c) => c[0] === 'CREATE');
+    expect(create[1]).toBe('Sign in to the Claude app on the Mac mini: scheduled tasks are skipped');
+    expect(create[2]).toBe('Your scheduled tasks are not running. [mac-nudge claude-app-signin-down]');
+  });
+
   const breakFile = () => {
     const agents = join(dir, 'Library', 'LaunchAgents');
     mkdirSync(agents, { recursive: true });
