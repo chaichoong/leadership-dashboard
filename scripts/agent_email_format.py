@@ -850,17 +850,20 @@ ROOM_ADDR_RE = re.compile(r"[^\s<>\"'(),;:\[\]]+@[\w-]+(?:\.[\w-]+)+")
 ROOM_UNIT_RE = re.compile(r"\b(?:unit|room|flat)\s*\d+[a-z]?\b", re.I)
 # A house number is one to three digits with no money sign or longer number in front: an advert reference, a year
 # or a rent before the street name is not a house.
-ROOM_HOUSE_NUMBER_RE = re.compile(r"(?<![\d£.,/])(\d{1,3}[a-z]?)[\s,]+Chedburgh\b", re.I)
+ROOM_HOUSE_NUMBER_RE = re.compile(r"(?<![\w£.,/-])(\d{1,3}[a-z]?)[\s,]+Chedburgh\b", re.I)
 _ROOM_STREET = r"(?:Road|Street|Place|Close|Lane|Avenue|Drive|Court|Crescent|Terrace|Gardens|Grove)\b"
 # Another house: a number and a street in any case ("14 elmdon place"), or a street by name alone, capitalised
 # ("the Elmdon Place room"). Chedburgh is never one of the words, so "1 Bed Chedburgh Place" is not another house,
-# and nor are the small words of a sentence ("2 people in a place").
+# and nor are the words of a sentence ("10 minutes drive away", "1 double room close to town").
 ROOM_OTHER_HOUSE_RE = re.compile(
-    r"(?<![\d£.,/])\b\d{1,4}[a-z]?,?\s+(?:(?!(?:Chedburgh|a|an|the|this|that|my|your|our|in|to|for|of|and|at|is|no)\b)"
-    r"[a-z'’]+\s+){1,3}" + _ROOM_STREET, re.I)
+    r"(?<![\w£.,/-])\d{1,4}[a-z]?,?\s+(?:(?!(?:Chedburgh|a|an|the|this|that|my|your|our|in|to|for|of|and|at|is|no|from|"
+    r"min|mins|minutes?|hours?|days?|weeks?|months?|years?|miles?|km|people|persons?|adults?|beds?|bedrooms?|double|"
+    r"single|rooms?)\b)[a-z'’]+\s+){1,3}" + _ROOM_STREET, re.I)
 ROOM_OTHER_STREET_RE = re.compile(r"\b(?!Chedburgh\b)[A-Z][a-z'’]+\s+" + _ROOM_STREET)
 # What triage and the create gate write when a later message joins a task.
 ROOM_LATER_MESSAGE_RE = re.compile(r"^\W*(?:NEW MESSAGE|UPDATE)\b.*\d", re.M)
+# A site's own footer line ("Site Ltd, 9 Sample Street"): its office is not a house anyone asked about.
+ROOM_FOOTER_LINE_RE = re.compile(r"^.*(?:\bLtd\b|\bLimited\b|\bregistered\b|©).*$", re.I | re.M)
 
 
 def room_enquiry_task(name):
@@ -895,7 +898,7 @@ def _room_enquiry_problem(task, to, sender, subject, body):
     text = text.replace(ROOM_ENQUIRY_BODY, " ")
     if not re.search(r"\bChedburgh\b", text, re.I):
         return "the task does not name Chedburgh Place, the only house the fixed reply covers"
-    placed = ROOM_UNIT_RE.sub(" ", text)
+    placed = ROOM_UNIT_RE.sub(" ", ROOM_FOOTER_LINE_RE.sub(" ", text))
     if any(n != "6" for n in ROOM_HOUSE_NUMBER_RE.findall(placed)) or ROOM_OTHER_HOUSE_RE.search(placed) \
             or ROOM_OTHER_STREET_RE.search(placed):
         return "the task names another house, and the fixed reply covers 6 Chedburgh Place only"
@@ -905,7 +908,8 @@ def _room_enquiry_problem(task, to, sender, subject, body):
     if len(inbound) != 1:
         return "the task has no single inbound sender address"
     inbound = inbound.pop()
-    seen = {a.lower() for a in ROOM_ADDR_RE.findall(text)}
+    # An address inside a web link is part of the link, never a second person.
+    seen = {a.lower() for a in ROOM_ADDR_RE.findall(URL_RE.sub(" ", text))}
     relays = {a for a in seen | {inbound} if address_domain(a) == OPENRENT_RELAY_DOMAIN}
     if address_domain(inbound) == OPENRENT_RELAY_DOMAIN:
         if len(relays) > 1:

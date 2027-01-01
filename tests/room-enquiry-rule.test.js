@@ -111,6 +111,9 @@ describe('what goes with no card, and what stays a card', () => {
   "reference": lv(email(), rec(desc="Advert 2345678 Chedburgh Place, 1 Dec 2026, Chedburgh Place, £550 Chedburgh Place")),
   "bed": lv(email(), rec(desc="Advert: 1 Bed Chedburgh Place, for 2 people in a place")),
   "inEmail": lv(email(), content(rec(desc="Advert ref 2345678"), "Your room at 6 Chedburgh Place has an enquiry")),
+  "letters": lv(email(), rec(desc="Property Reference: DSS123, Chedburgh Place\\nCB9, Chedburgh Place")),
+  "words": lv(email(), rec(desc=DESC + "\\nI am 10 minutes drive away. 1 double room close to town")),
+  "footer": lv(email(), content(rec(), "Sam: is it free?\\n\\nSite Ltd, 9 Sample Street, London")),
   "streetLower": lv(email(), rec(desc=DESC + "\\nor 14 elmdon place")),
   "streetNoNumber": lv(email(), rec(desc=DESC + "\\nSam asks about the Elmdon Place room instead")),
   "streetInEmail": lv(email(), content(rec(), "Is the Elmdon Place room free?")),
@@ -118,7 +121,7 @@ describe('what goes with no card, and what stays a card', () => {
 }))`);
     expect(r.ok.slice(0, 4)).toEqual(['A', 'room enquiry reply', 'send-rule', 'room-enquiry']);
     expect(r.unit[0]).toBe('A');
-    for (const k of ['unitOnly', 'reference', 'bed', 'inEmail']) expect(r[k][0], `${k}: ${r[k][4]}`).toBe('A');
+    for (const k of ['unitOnly', 'reference', 'bed', 'inEmail', 'letters', 'words', 'footer']) expect(r[k][0], `${k}: ${r[k][4]}`).toBe('A');
     const why = { word: /not the fixed/, added: /not the fixed/, gmail: /from info@/, other: /own relay address/,
       two: /one person/, cc: /CC/, subject: /Re:/, twoPeople: /more than one person/, noHouse: /does not name Chedburgh/,
       gateBlockOnly: /does not name Chedburgh/, house13: /another house/, street: /another house/,
@@ -143,7 +146,7 @@ search_with(found)
 res["toSite"] = lv(email(to="noreply@dssmove.co.uk"), dss())
 res["twoPeople"] = lv(mail, dss(desc=DSS_DESC + "\\nEmail: jo@example.com"))
 res["notOnTask"] = lv(mail, dss(desc="6 Chedburgh Place. Alex asks"))
-res["inEmail"] = lv(mail, content(dss(desc="6 Chedburgh Place"), "Name: Alex\\nEmail: alex@example.com"))[0]
+res["inEmail"] = lv(mail, content(dss(desc="6 Chedburgh Place"), "Name: Alex\\nEmail: alex@example.com\\nhttps://www.dssmove.co.uk/r?email=alex@example.com"))[0]
 res["wrongPerson"] = lv(email(to="jo@example.com"), dss())
 before = len(SEARCHED); lv(email(), rec()); lv(email(body="Hello"), dss()); res["needless"] = len(SEARCHED) - before
 print(json.dumps(res))`);
