@@ -55,6 +55,7 @@ Exit for --at-start: 0 current or refreshed, 1 refused or deferred (said why), 2
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -126,8 +127,33 @@ BUSY_NAMES = ("python", "Python", "bash", "zsh", "node")
 IN_PROGRESS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
 
 
+# No run from this checkout lasts this long. A process still here after it is an
+# orphan, not a run: on 8 Dec 2026 a desktop session left three shell wait loops
+# behind, each polling for a pgrep pattern its own command line matches, so each
+# waited for itself for ever. They took the checkout's working folder with them and
+# every refresh from 8 to 13 Dec deferred to them (finding 20261213-agent-dispatch-1672).
+# The longest real thing here is the full test gate, well under an hour.
+ORPHAN_HOURS = 4
+
+
+# macOS ps has no etimes, only etime: [[dd-]hh:]mm:ss.
+ETIME_RE = re.compile(r"^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$")
+
+
+def _age_seconds(text):
+    """Seconds alive from a ps age column, or None when the column is not an age."""
+    text = str(text or "")
+    if text.isdigit():
+        return int(text)
+    m = ETIME_RE.match(text)
+    if not m:
+        return None
+    d, h, mi, sec = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + sec
+
+
 def _ps():
-    r = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, timeout=30)
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,command="], capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise RuntimeError("ps failed: %s" % (r.stderr or "").strip()[:200])
     return r.stdout
@@ -174,15 +200,25 @@ def runs_in_flight(repo, me=None, ps_text=None, cwds=None):
     checkout under .claude/worktrees."""
     ps_text = _ps() if ps_text is None else ps_text
     cwds = _cwds() if cwds is None else cwds
+    # pid -> (ppid, seconds alive, command). A line with no age column (a fixture, or
+    # a ps without one) reads as age 0, which counts as young: an unknown age never
+    # lets a refresh through on its own.
     procs = {}
     for line in ps_text.splitlines():
-        parts = line.strip().split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            procs[int(parts[0])] = (int(parts[1]), parts[2])
+        parts = line.strip().split(None, 3)
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        age = _age_seconds(parts[2])
+        if age is None:
+            age, cmd = 0, " ".join(parts[2:])
+        else:
+            cmd = parts[3] if len(parts) == 4 else ""
+        if cmd:
+            procs[int(parts[0])] = (int(parts[1]), age, cmd)
     mine, pid = set(), me if me is not None else os.getpid()
     while pid and pid not in mine:
         mine.add(pid)
-        pid = procs.get(pid, (0, ""))[0]
+        pid = procs.get(pid, (0, 0, ""))[0]
     roots = {os.path.realpath(repo), os.path.abspath(repo)}
     markers = tuple(os.path.join(r, "scripts") + os.sep for r in roots)
     worktrees = tuple(os.path.join(r, ".claude", "worktrees") + os.sep for r in roots)
@@ -195,15 +231,21 @@ def runs_in_flight(repo, me=None, ps_text=None, cwds=None):
         return any(os.path.basename(t) == "job-queue.py" for t in cmd.split()[:2])
 
     busy = []
-    for p, (_pp, cmd) in sorted(procs.items()):
+    for p, (_pp, age, cmd) in sorted(procs.items()):
         if p in mine or queue_waiter(cmd):
             continue
         by_path = any(m in cmd for m in markers)
         prog = os.path.basename(cmd.split()[0].lstrip("-")) if cmd.split() else ""
         by_cwd = (inside(cwds.get(p)) and (prog.startswith(BUSY_NAMES) or prog == "sh" or "vitest" in cmd)
                   and not _idle_shell(cmd))
-        if by_path or by_cwd:
-            busy.append((p, cmd))
+        if not (by_path or by_cwd):
+            continue
+        if age > ORPHAN_HOURS * 3600:
+            # Said out loud, never silently dropped: something is still to be reaped.
+            print("  ORPHAN      pid %d has been here %.1f hours, longer than any run: not waited for (%s)"
+                  % (p, age / 3600.0, cmd[:120]), file=sys.stderr)
+            continue
+        busy.append((p, cmd))
     return busy
 
 
