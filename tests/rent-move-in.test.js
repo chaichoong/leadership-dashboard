@@ -509,6 +509,49 @@ print(json.dumps(out))
     expect(r.tenancy.fld1i5bDoHL3B6rUf).toEqual(r.afterFirst);
     expect(r.again[1].refused).toMatch(/was onboarded already/);
   });
+
+  // ── Finding 20261223-agent-dispatch-1789 ──
+  //
+  // 5 Dalham Place, 23 Dec 2026: David Kemp and Shelley Ebbage signed separate
+  // agreements for separate rooms and gave the same email address. His onboard
+  // landed; hers was refused on his email alone, under the wording for a
+  // returning tenant, and her tenancy never landed. Two people can share one
+  // inbox. The proof that it is two people is that this door created the first
+  // one from a DIFFERENT signed agreement; without that proof it still refuses.
+  it('(14) two names sharing one email are two tenants when each has its own signed agreement', () => {
+    const r = py(DOOR + `
+W[m.T_UNITS]["recUNITFREE000002"] = {m.UNIT_NAME: "Unit 3 – 7 Example Close"}
+MAIL2 = "a1b2c3d4e5f60002"
+def line2(unit, name):
+    return "If you approve:\\nRECORD CHANGE: %s Onboard = unit %s (%s), due 24, Universal Credit, pat@example.com" % (MAIL2, unit, name)
+a = agreement(MAIL, "Pat Example", 897.52, "2026-10-07", "7 Example Close")
+record_task("recRECORDTASK0001", a, onboard_line("recUNITFREE000001"))
+out["first"] = run(["onboard", "--task", "recRECORDTASK0001", "--unit", "recUNITFREE000001"] + ONB)
+b = agreement(MAIL2, "Sam Other", 700.0, "2026-10-09", "7 Example Close")
+record_task("recRECORDTASK0002", b, line2("recUNITFREE000002", "Unit 3 – 7 Example Close"))
+out["second"] = run(["onboard", "--task", "recRECORDTASK0002", "--unit", "recUNITFREE000002"] + ONB)
+out["names"] = sorted(v[TEN["name"]] for v in W[T_TENANTS].values() if v.get(TEN["email"]) == "pat@example.com")
+print(json.dumps(out))
+`);
+    expect(r.first[0]).toBe(0);
+    expect(r.second[0], JSON.stringify(r.second)).toBe(0);
+    expect(r.second[1].tenantId).not.toBe(r.first[1].tenantId);
+    expect(r.names).toEqual(['Pat Example', 'Sam Other']);
+  });
+
+  // The other half of the same rule: an email this door cannot account for is
+  // still a refusal, because nothing says whether it is the same person.
+  it('(14) a tenant on record with the same email, created by no agreement of ours, still refuses', () => {
+    const r = py(DOOR + `
+W[T_TENANTS]["recSHARESMAIL0001"] = {TEN["name"]: "Sam Other", TEN["email"]: "pat@example.com"}
+a = agreement(MAIL, "Pat Example", 897.52, "2026-10-07", "7 Example Close")
+record_task("recRECORDTASK0001", a, onboard_line("recUNITFREE000001"))
+out["res"] = run(["onboard", "--task", "recRECORDTASK0001", "--unit", "recUNITFREE000001"] + ONB)
+print(json.dumps(out))
+`);
+    expect(r.res[0]).toBe(2);
+    expect(r.res[1].refused).toMatch(/recSHARESMAIL0001 \(Sam Other\) already holds pat@example.com: this door cannot tell/);
+  });
 });
 
 describe('door: a rent change is a new tenancy from the agreement start', () => {
