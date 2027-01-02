@@ -225,12 +225,22 @@ INVARIANTS = [
         # too — but it is the shape of a bug that would hide live work if the
         # status clause were ever dropped, and it means a decision path failed
         # to clear the date it should have.
+        #
+        # ONE EXEMPTION (task rec49fYcq1qg7jYZD, 1 Dec 2026). `agent-dispatch.py
+        # complete --keep-open` writes Deferred Until on a Hard Deadline task
+        # whose date has passed, so hard-deadline-passed-still-open below reads
+        # it as looked after, not missed. That task is at Today, not Approval.
+        # Nothing hides work on a non-Approval task by this date, and submit,
+        # escalate and close all clear it. Narrow on purpose: the tick AND the
+        # dispatcher's own marker line (CARRIED_OUT_MARK) must both be there.
         "name": "knock-back-only-parks-live-approvals",
         "table": TASKS,
         "incident": "28 Aug 2026 — deferring an approval hides it from four surfaces at once; a date left behind on a decided task is the same mechanism pointed at live work",
-        "asserts": "Deferred Until in the future => the task is still at Status Approval",
+        "asserts": "Deferred Until in the future => the task is still at Status Approval, or is a hard-deadline task kept open to a next look",
         "violation": (
-            "AND(IS_AFTER({Deferred Until}, TODAY()), {Status} != 'Approval')"
+            "AND(IS_AFTER({Deferred Until}, TODAY()), {Status} != 'Approval', "
+            "NOT(AND({Hard Deadline} = 1, "
+            "FIND('CARRIED OUT (task left open):', {Notes}) > 0)))"
         ),
         # Every task ever raised for approval — the population a stray
         # knock-back date could hide. Deliberately NOT "tasks with a Deferred
@@ -239,7 +249,7 @@ INVARIANTS = [
         "control": "LEN(ARRAYJOIN({Sent For Approval By}) & '') > 0",
         "control_means": "tasks an agent has ever raised for approval (the population a stray knock-back date could hide)",
         "field_probe": "OR(IS_AFTER({Deferred Until}, TODAY()), {Status} = 'Approval')",
-        "fields": ["Task Name", "Status", "Deferred Until"],
+        "fields": ["Task Name", "Status", "Deferred Until", "Hard Deadline"],
     },
     {
         "name": "rejections-record-why",

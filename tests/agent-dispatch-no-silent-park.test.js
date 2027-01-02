@@ -567,7 +567,6 @@ describe("Kevin's hold counts only from dated fields his own actions write", () 
   });
 
   it.each([
-    ['his knock-back to a later day (Deferred Until)', { deferred: '{d:+5}' }, /^Kevin knocked it back to \d{4}-\d{2}-\d{2}$/],
     ['the Some Day tick, dated by the due date it blanked 3 days ago', { someDay: true, due: null, lmtDue: '{iso:-72h}' }, /^Kevin put it on Some Day, which holds it until \d{2} \w{3} \d{4}$/],
     ["his answer parking it (decided --until)", { notes: "[08 Oct 2026 — agent-dispatch] Parked until {d:+20} on Kevin's answer; it comes back on the board that day." }, /^Kevin's answer parks it until \d{4}-\d{2}-\d{2}$/],
     ['his due date (due, on his words)', { notes: '[09 Oct 2026 10:00 — agent-dispatch] DUE MOVED from 2026-10-09 to {d:+9}: a week (Kevin: "leave it a week")', due: '{d:+9}' }, /^its due date was moved to \d{4}-\d{2}-\d{2} on Kevin's words$/],
@@ -584,7 +583,9 @@ describe("Kevin's hold counts only from dated fields his own actions write", () 
     ['ticked with no readable time', { someDay: true, due: null }],
     ['ticked while a due date stands (the time is not the tick\'s)', { someDay: true, lmtDue: '{iso:-24h}' }],
     ['knocked back to a day already gone', { deferred: '{d:-1}' }],
-  ])('CONTROL: Some Day or a knock-back %s holds nothing: a card', (_label, extra) => {
+    // His knock-back lives only on a card at Approval; at Today a keep-open wrote it (rec49fYcq1qg7jYZD).
+    ['a later Deferred Until on a task that is not a card', { deferred: '{d:+5}' }],
+  ])('CONTROL: Some Day or a deferred date, %s, holds nothing: a card', (_label, extra) => {
     const T = 'recKEVINHELDTASK2';
     const r = verify({ tasks: { [T]: { name: GENERIC, ...extra } }, actions: [noCard(T, 'no card')] });
     expect(isCard(r.final[T])).toBe(true);

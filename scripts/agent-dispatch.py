@@ -3862,6 +3862,7 @@ def handle_without_kevin(args, output, task_rec, level, attached):
                 AF["sentForApprovalBy"]: [args.agent],
                 AF["assignee"]: {"email": KEVIN_AIRTABLE_EMAIL},
                 AF["dueDate"]: today_london(),
+                **clear_agent_park(tf),
                 AF["notes"]: (fields[AF["notes"]] + "\n\n"
                               f"[{stamp} — agent-dispatch] The rule send was REFUSED, so this "
                               f"went to the queue instead: {err}").strip()[-90000:],
@@ -5891,6 +5892,7 @@ def cmd_escalate(args):
                 hist.rstrip() + f"\n\n[{datetime.now(LONDON).strftime('%Y-%m-%d %H:%M')}] {prior_feedback}").strip()
     patch_task(args.task, {
         **archive,
+        **clear_agent_park(tf),
         AF["approvalFeedback"]: None,
         AF["status"]: "Approval",
         # The Task Manager's Team Members row — read live from Team Members
@@ -8931,6 +8933,7 @@ def cmd_submit(args):
         AF["completion"]: None,
     }
     fields.update(plain_summary_fields(args))
+    fields.update(clear_agent_park(tf))     # before the two waits below, which set a date on purpose
     if signin_wait:
         fields[AF["deferredUntil"]] = tomorrow_london()
     build_paused = build_pause_until(tf, args.type)
@@ -9244,6 +9247,30 @@ def restore_park_problem(t, today_iso):
 
 # Tasks "Hard Deadline" (scripts/create-agent-task.py F["hardDeadline"]; js/config.js).
 HARD_DEADLINE_FIELD = "fldZKzIxgyrQ8CG8a"
+
+
+def keep_open_park(tf, due, until):
+    """(date the task must hold in Deferred Until, whether to write it) for a task kept open until `until`,
+    or ("", False). A Hard Deadline task whose due date falls before its next look reads as a missed
+    deadline on the daily check unless Deferred Until says when it is looked at again (1 Dec 2026). A date
+    already on or after `until` stands: a keep-open never shortens a longer park."""
+    due = str(due or "")[:10]
+    if not (tf or {}).get(HARD_DEADLINE_FIELD) or not due or due >= until.isoformat():
+        return "", False
+    live = str(tf.get(AF["deferredUntil"]) or "")[:10]
+    if live >= until.isoformat():
+        return live, False
+    return until.isoformat(), True
+
+
+def clear_agent_park(tf):
+    """The write that takes a keep-open's date off a task becoming a card, or {}. Every approval surface
+    hides a card with a future Deferred Until, so one left behind is a card Kevin never sees. On a task
+    already at Approval the date is his own knock-back and stays."""
+    tf = tf or {}
+    if tf.get(AF["deferredUntil"]) and sel(tf.get(AF["status"])) != "Approval":
+        return {AF["deferredUntil"]: None}
+    return {}
 
 
 # ─── AN APPROVAL KEVIN GAVE ON ANOTHER TASK (19 Nov 2026) ────────────
@@ -13172,13 +13199,19 @@ def cmd_complete(args):
                 f"Next look: it rests until {until.isoformat()}." + (f" Holder: {holder}." if holder else ""))
         # Through append_notes, never by hand: this line had no cap, so a full Notes field
         # refused the write and the carried-out work was never recorded (finding 20261102-phase-3-1166).
-        patch_task(args.task, {AF["notes"]: append_notes(t["notes"] or "", mark, task_id=args.task)})
+        # The hard-deadline date goes in the same write, so both land or neither does.
+        parked, write_park = keep_open_park(rec.get("fields"), t.get("dueDate"), until)
+        patch_task(args.task, {AF["notes"]: append_notes(t["notes"] or "", mark, task_id=args.task),
+                               **({AF["deferredUntil"]: parked} if write_park else {})})
         # The rest holds only while the task is exactly as it stands now, the line above included
         # (rest_fingerprint, 15 Nov 2026). A re-read that fails still records the carry-out: the rest
         # then has no fingerprint and ends at its next read, the safe direction, and says so.
         lens = None
+        stored = ""
         try:
-            after = rest_view(get_task(args.task))
+            live = get_task(args.task)
+            stored = str(((live or {}).get("fields") or {}).get(AF["deferredUntil"]) or "")[:10]
+            after = rest_view(live)
             fp, lens = rest_fingerprint(after), rest_lengths(after)
         except (Exception, SystemExit) as exc:          # noqa: BLE001 — reported, never silent
             fp = ""
@@ -13186,8 +13219,15 @@ def cmd_complete(args):
                   f"({str(exc)[:120]}), so its rest has no fingerprint and it wakes at its next read.",
                   file=sys.stderr)
         ledger_append(args.task, "done", fingerprint=fp, lengths=lens)
+        # After the ledger, because the carry-out did happen; before the success line, because a date
+        # that is not on the record leaves the hard-deadline check firing.
+        if parked and (stored != parked if write_park else stored < until.isoformat()):
+            sys.exit(f"ERROR: {args.task} was carried out and recorded, but Deferred Until did not read back "
+                     f"as {parked} (it reads {stored or 'blank or unread'}): the hard-deadline check will "
+                     "still fire. Do not carry the action out again.")
         print(json.dumps({"carriedOut": args.task, "keptOpen": True,
-                          "status": t["status"], "restsUntil": until.isoformat()}))
+                          "status": t["status"], "restsUntil": until.isoformat(),
+                          "deferredUntil": parked or None}))
         return
 
     # THE ROBOT'S SIGNATURE GATE (Kevin, 16 Oct 2026). A SIGN AS KEVIN task closes on the robot's
@@ -13377,6 +13417,8 @@ def cmd_complete(args):
     patch_task(args.task, {
         AF["status"]: "Completed",
         AF["completion"]: now_iso(),
+        # A closed task never carries a future next-look date (1 Dec 2026).
+        **({AF["deferredUntil"]: None} if (rec.get("fields") or {}).get(AF["deferredUntil"]) else {}),
         **declared,
     })
     ledger_append(args.task, "done")
@@ -15726,8 +15768,9 @@ def parked_tasks(actions, owed_new=(), landed=None):
 def kevin_park(t, today, tf=None, now=None):
     """What Kevin's own park on the task says, or ''. Only fields his own actions write, each with a date:
     his answer parked it until a later day (`decided --until`), its due date moved to a later day on his
-    words (`due`), his knock-back to a later day (Deferred Until), or the Some Day tick for
-    SOME_DAY_HOLD_DAYS from when it blanked the due date. Never his words, never an agent's.
+    words (`due`), his knock-back to a later day (Deferred Until on a card at Approval: on any other
+    status a keep-open wrote it, 1 Dec 2026), or the Some Day tick for SOME_DAY_HOLD_DAYS from when it
+    blanked the due date. Never his words, never an agent's.
     `tf` is the task's raw fields."""
     notes = str(t.get("notes") or "")
     parks = KEVIN_PARK_RE.findall(notes)
@@ -15739,7 +15782,7 @@ def kevin_park(t, today, tf=None, now=None):
         return f"its due date was moved to {due} on Kevin's words"
     tf = tf or {}
     back = str(tf.get(AF["deferredUntil"]) or "")[:10]
-    if back > today.isoformat():
+    if t.get("status") == "Approval" and back > today.isoformat():
         return f"Kevin knocked it back to {back}"
     ticked = _utc(tf.get(LMT_DUE_FIELD)) if tf.get(SOME_DAY_FIELD) and not tf.get(AF["dueDate"]) else None
     if ticked:
