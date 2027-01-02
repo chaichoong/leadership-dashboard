@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import {
   description, equalShares, firstNames, textFor, sameBooking, buildPlan, checkEntry, runOnce, texted, textHours, textStart, matchStarted, makeLedger, PAID_URL, perPersonShown, deliveryOf,
-  matchSplitwise, matchPhone, linkPlayer, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
+  matchSplitwise, matchPhone, linkPlayer, fixedByAdding, saveLink, readWhatsapp, newNote, emailStep, heldByEmail, readEmails, makeEmailLedger, BOOKING_URL,
   signedOutOfSplitwise, SIGNED_OUT_NOTE, NOTE_MAX, setupStatus, setupRun, SETUP_URL, SETUP_EVERY_MS, SETUP_RETRY_MS, SETUP_FRESH_MS,
   awardsStep, awardsDue, AWARDS_URL, AWARDS_PER_RUN, oneSlip, waitingNote,
 } from '../scripts/padel-paid.mjs';
@@ -1283,6 +1283,12 @@ describe("a new player's entry: Kevin sets them up, the robot links them (6 Nov 
     expect(matchPhone(['Rich'], WA).why).toBe('2 mobiles in the Padel WhatsApp group fit that name');
     expect(matchPhone(['Una Known'], WA).why).toBe('not in the Padel WhatsApp group under that name');
     expect(matchPhone(['Ola Nordmann'], WA, new Set(['7700900051'])).why).toBe('their mobile is already on another player');
+    // In the group but not saved as a contact: WhatsApp gives a name and no number. Nobody else has their mobile.
+    const noNumber = [...WA, { contact: [], pushname: 'Kit Unsaved', phones: [] }];
+    expect(matchPhone(['Kit Unsaved'], noNumber, new Set(['7700900051'])).why).toBe('no mobile for them in your contacts');
+    const held = linkPlayer({ id: 90, name: 'Kit Unsaved' }, { players: {} }, { members: SWM, whatsapp: noNumber });
+    expect(held.problems).toEqual(['no mobile for them in your contacts', 'not in the Splitwise group under that name']);
+    expect(fixedByAdding(held.problems.join(', '))).toBe(true);   // still "Waiting for Splitwise", taken up by itself
     // Found by elimination: the contact name comes with THAT number, never the other Rich's.
     const twoRichs = [{ contact: ['Richard Jones'], pushname: 'Rich', phones: ['+447700900061'] }, { contact: [], pushname: 'Rich', phones: ['+447700900062'] }];
     expect(matchPhone(['Rich'], twoRichs, new Set(['7700900061']))).toMatchObject({ phone: '+447700900062', contact: null });
