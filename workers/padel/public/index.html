@@ -498,7 +498,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (el.dataset.bookSlot) return '[data-book-slot="' + CSS.escape(el.dataset.bookSlot) + '"][data-book-venue="' + CSS.escape(el.dataset.bookVenue || '') + '"]';
     for (const k of ['slot', 'day', 'venue', 'person', 'goto', 'unbook', 'mark', 'bookSecond', 'bookCancel', 'bookField', 'bookPlayer', 'bookPrice', 'paidOpen', 'paidPlayer', 'paidPrice', 'retry', 'rename', 'realName',
       'sf', 'fb', 'levelId', 'scoreOpen', 'scoreCancel', 'fbSend', 'scoreDelete', 'setLevel', 'older', 'nightHead',
-      'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'mdCancel', 'mdSwapA', 'mdSwapB', 'mdTallyOpen', 'mdTallyPt', 'mdTallySave', 'mdTallyCancel']) {
+      'mdStart', 'mdWin', 'mdLost', 'mdStay', 'mdCross', 'mdUndo', 'mdSwap', 'mdScore', 'singlesScore', 'mdCancel', 'mdSwapA', 'mdSwapB', 'mdTallyOpen', 'mdTallyPt', 'mdTallySave', 'mdTallyCancel']) {
       if (el.dataset[k]) return '[data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()) + '="' + CSS.escape(el.dataset[k]) + '"]';
     }
     return el.id ? '#' + CSS.escape(el.id) : null;
@@ -686,7 +686,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const side = (n) => (singles ? 'Player ' : 'Pair ') + n;
     const pick = (field, val) => `<select data-sf="${field}" aria-label="${field.startsWith('a') ? side(1) : side(2)}${singles ? '' : ' player'}"><option value="">Who?</option>${S.people.map((p) => `<option value="${p.id}"${p.id === val ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
     const game = GAME_KINDS[f.kind];
-    const kinds = [['match', 'A match (sets)'], ['singles', 'A singles match (sets)'], ['p8', '8-point games'], ['p3', 'First to 3 games'], ['a20', '20-point Americano games']].map(([v, l]) => `<option value="${v}"${v === f.kind ? ' selected' : ''}>${l}</option>`).join('');
+    const kinds = [['match', 'A doubles match (sets)'], ['singles', 'A singles match (sets)'], ['p8', '8-point games'], ['p3', 'First to 3 games'], ['a20', '20-point Americano games']].map(([v, l]) => `<option value="${v}"${v === f.kind ? ' selected' : ''}>${l}</option>`).join('');
     const digits = game && game.to > 9 ? 2 : 1;
     const when = roundsKind(f.kind)
       ? `<label>Round <input data-sf="at" inputmode="numeric" maxlength="2" value="${esc(f.at)}" aria-label="Round number"></label>`
@@ -699,9 +699,9 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     const sets = [0, 1, 2].map((i) => `<label>Set ${i + 1} <input data-sf="s${i}a" inputmode="numeric" maxlength="1" value="${esc(f.sets[i][0])}" aria-label="Set ${i + 1}, ${side(1).toLowerCase()} games">–<input data-sf="s${i}b" inputmode="numeric" maxlength="1" value="${esc(f.sets[i][1])}" aria-label="Set ${i + 1}, ${side(2).toLowerCase()} games"></label>`).join('');
     return `<form class="score-form" id="score-form">
       <div class="sf-row"><label for="score-day">Played</label><select id="score-day" data-sf="on">${dayOpts}</select></div>
+      <div class="sf-row"><label for="score-kind">What</label><select id="score-kind" data-sf="kind">${kinds}</select></div>
       <div class="pair"><strong>${side(1)}</strong> ${pick('a0', f.a[0])}${singles ? '' : ' ' + pick('a1', f.a[1])}</div>
       <div class="pair"><strong>${side(2)}</strong> ${pick('b0', f.b[0])}${singles ? '' : ' ' + pick('b1', f.b[1])}</div>
-      <div class="sf-row"><label for="score-kind">What</label><select id="score-kind" data-sf="kind">${kinds}</select></div>
       ${game ? pts : `<div class="sets">${sets}</div>`}
       <p class="note">${game ? gameNote : `Games for ${side(1).toLowerCase()}, then ${side(2).toLowerCase()}. Leave a set empty if you did not play it. Stopped mid-set? Put the games as they stood: levels move half as far.${singles ? ' Singles moves levels by the same rules as doubles, each player on their own level.' : ''}`}</p>
       <label class="sf-row"><input type="checkbox" data-sf="friendly"${f.friendly ? ' checked' : ''}> Friendly (no level change)</label>
@@ -829,17 +829,25 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       if (document.activeElement === document.body) { const h = [...document.querySelectorAll('[data-night-head]')].pop(); if (h) h.focus({ preventScroll: true }); }
     }
   }
-  function openScoreForm() {
-    scoreForm = { key: newKey(), on: S.today, kind: 'match', a: [me, null], b: [null, null], sets: [['', ''], ['', ''], ['', '']], pts: ['', ''], at: '', friendly: false };
+  function openScoreForm(kind = 'match', a = [me, null], b = [null, null]) {
+    scoreForm = { key: newKey(), on: S.today, kind, a, b, sets: [['', ''], ['', ''], ['', '']], pts: ['', ''], at: '', friendly: false };
     keepFocus(renderScores);
   }
+  // From a booking: the players filled in, and the form brought into view.
+  function showScoreForm(kind, a, b) {
+    openScoreForm(kind, a, b);
+    const box = $('score-box');
+    if (box) box.scrollIntoView({ block: 'center' });
+  }
+  // A finished set, by the Worker's rule: 6 games with a 2-game lead, 7-5 or 7-6.
+  const setDone = ([x, y]) => { const hi = Math.max(x, y), lo = Math.min(x, y); return (hi === 6 && hi - lo >= 2) || (hi === 7 && (lo === 5 || lo === 6)); };
   async function saveScore(ev) {
     ev.preventDefault();
     const f = scoreForm;
     const singles = f.kind === 'singles';
     const teamA = singles ? [f.a[0]] : f.a, teamB = singles ? [f.b[0]] : f.b;
     const ids = [...teamA, ...teamB];
-    if (ids.some((x) => !x) || new Set(ids).size !== ids.length) { toast(singles ? 'Pick two different players.' : 'Pick two pairs: four different players.'); return; }
+    if (ids.some((x) => !x) || new Set(ids).size !== ids.length) { toast(singles ? 'Pick two different players.' : f.kind === 'match' && new Set(ids.filter(Boolean)).size === 2 ? 'Doubles needs four players. One against one? Change What to a singles match.' : 'Pick two pairs: four different players.'); return; }
     const game = GAME_KINDS[f.kind];
     if (game) {
       const pts = f.pts.map((x) => Number(String(x).trim() === '' ? NaN : x));
@@ -862,9 +870,16 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     }
     const half = f.sets.findIndex(([x, y]) => (String(x).trim() === '') !== (String(y).trim() === ''));
     if (half >= 0) { toast('Put in both ' + (singles ? 'players' : 'pairs') + '\' games for set ' + (half + 1) + ' (0 if they won none).'); return; }
-    const sets = f.sets.filter(([x, y]) => String(x).trim() !== '').map(([x, y]) => [Number(x), Number(y)]);
+    let sets = f.sets.filter(([x, y]) => String(x).trim() !== '').map(([x, y]) => [Number(x), Number(y)]);
     if (!sets.length) { toast('Put in the games for at least one set.'); return; }
     if (sets.some(([x, y]) => !Number.isInteger(x) || !Number.isInteger(y))) { toast('Games are whole numbers, 0 to 7.'); return; }
+    // A third set played for fun after a 2-0 is left out (Kevin, 14 Dec 2026), and it no longer stops the save
+    // (2 Jan 2027). Asked, not dropped quietly: a set typed the wrong way round also reads as 2-0.
+    if (sets.length === 3 && setDone(sets[0]) && setDone(sets[1]) && (sets[0][0] > sets[0][1]) === (sets[1][0] > sets[1][1])) {
+      const kept = sets.slice(0, 2);
+      if (!window.confirm('The match was won 2-0, so the third set (' + sets[2].join('-') + ') is left out. Save ' + kept.map((x) => x.join('-')).join(' ') + '?')) return;
+      sets = kept;
+    }
     // The other pair may have put this match in already (more than half an hour ago, so the Worker would
     // take it as a new match): ask before a second score for the same four on the same day.
     const four = [...ids].sort((x, y) => x - y).join(',');
@@ -885,14 +900,20 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
   // fair teams, and Kings and challengers run by his rules with a points tally. The Worker decides; the
   // page shows it and sends taps.
   const pairText = (ids) => ids.map(fullName).map(esc).join(' + ');
+  // Who is playing a booked hour, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
+  const bookedPlayers = (slot, b) => (b.paid && b.paid.players.length ? b.paid.players
+    : [...new Set([...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])])]);
   function matchDayHtml(slot, b) {
     const md = (S.matchday || {})[slot];
-    // Who may run it, as the Worker decides: the paid list, else the hour's ticks who can get there, and the booker.
-    const players = b.paid && b.paid.players.length ? b.paid.players
-      : [...(S.votes[slot] || []).filter((id) => (person(id) || { venues: [] }).venues.includes(b.venue)), ...(b.person_id && person(b.person_id) ? [b.person_id] : [])];
+    const players = bookedPlayers(slot, b);
     const canRun = isAdmin() || players.includes(me) || !!(md && (md.groups.some((g) => g.players.includes(me)) || (md.sitOut || []).includes(me)));
     if (!md) {
       if (!canRun) return '';
+      // Two players is a singles match: match day needs four, so it goes straight to the score (Kevin, 2 Jan 2027).
+      if (players.length === 2) {
+        return `<div class="md"><p><strong>Singles</strong>: ${pairText([players[0]])} <strong>v</strong> ${pairText([players[1]])}</p>
+        <div class="md-btns"><button type="button" class="btn small primary" data-singles-score="${esc(slot)}"${busy ? ' disabled' : ''}>Add the score</button></div></div>`;
+      }
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>
         <div class="md-btns"><button type="button" class="btn small primary" data-md-start="${esc(slot)}" data-md-mode="fair"${busy ? ' disabled' : ''}>Start match day</button></div></div>`;
     }
@@ -1345,7 +1366,7 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
 
   function setBusy(on) {
     busy = on;
-    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-remove],[data-restore],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
+    for (const b of document.querySelectorAll('[data-book-slot],[data-unbook],[data-mark],[data-book-second],.book-form button,[data-paid-open],[data-paste-key],[data-retry],[data-rename],#add-player-form button,[data-venue],#check-now,#add-btn,[data-score-open],#score-form button,[data-fb-send],[data-score-delete],[data-set-level],[data-remove],[data-restore],[data-md-start],[data-md-win],[data-md-lost],[data-md-stay],[data-md-cross],[data-md-undo],[data-md-swap],[data-md-score],[data-singles-score],[data-md-tally-open],[data-md-tally-save]')) b.disabled = on;
   }
 
   // A tap decides from what is SHOWN. Untick a shown tick: cancel its pending add if that hour is
@@ -1618,11 +1639,13 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
       const [d, hh, no] = t.dataset.mdScore.split('|');
       const g = mdGroup(d + '|' + hh, Number(no));
       if (g) {
-        scoreForm = { key: newKey(), on: S.today, kind: 'match', a: [...g.a], b: [...g.b], sets: [['', ''], ['', ''], ['', '']], pts: ['', ''], at: '', friendly: false };
-        keepFocus(renderScores);
-        const box = $('score-box');
-        if (box) box.scrollIntoView({ block: 'center' });
+        showScoreForm('match', [...g.a], [...g.b]);
       }
+    }
+    else if (t.dataset.singlesScore) {
+      const slot = t.dataset.singlesScore, b = (S.booked || {})[slot];
+      const two = b ? bookedPlayers(slot, b) : [];
+      if (two.length === 2) showScoreForm('singles', [two[0], null], [two[1], null]);
     }
     else if (t.dataset.scoreOpen) openScoreForm();
     else if (t.dataset.scoreCancel) { scoreForm = null; keepFocus(renderScores); }

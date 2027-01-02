@@ -1135,6 +1135,61 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(page.locator('[data-sf="a0"]')).toHaveValue('1');
     });
 
+    // Kevin, 2 Jan 2027: "I can't seem to add the result for a singles match". The type now sits above the players,
+    // two players on the doubles form are told where singles is, and a set played after a 2-0 no longer stops the save.
+    test('singles is easy to find: the type comes before the players, and two players on the doubles form are pointed to it', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: [] } });
+      await openAsTestAnn(page);
+      await page.locator('[data-score-open]').click();
+      expect(await page.locator('#score-form [data-sf]').evaluateAll((els) => els.slice(0, 3).map((e) => e.dataset.sf))).toEqual(['on', 'kind', 'a0']);
+      await expect(page.locator('#score-kind option')).toHaveText(['A doubles match (sets)', 'A singles match (sets)', '8-point games', 'First to 3 games', '20-point Americano games']);
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('2');
+      const save = page.locator('#score-form button[type="submit"]');
+      await save.click();
+      await expect(page.locator('#toast')).toHaveText('Doubles needs four players. One against one? Change What to a singles match.');
+      await page.locator('[data-sf="a1"]').selectOption('2');            // three of four: a doubles match with one missing
+      await save.click();
+      await expect(page.locator('#toast')).toHaveText('Pick two pairs: four different players.');
+      expect(store.scoreBodies).toHaveLength(0);
+      await page.locator('#score-kind').selectOption('singles');         // what was picked and typed is kept
+      await save.click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      expect(store.scoreBodies[0]).toMatchObject({ team_a: [1], team_b: [3], sets: [[6, 2]] });
+    });
+
+    test('a third set after a 2-0 win: asked, left out and saved; No keeps the form; a real third set is sent', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: [] } });
+      const asked = [];
+      let answer = false;
+      page.on('dialog', (d) => { asked.push(d.message()); return answer ? d.accept() : d.dismiss(); });
+      await openAsTestAnn(page);
+      const fill = async (sets) => { for (const [i, [x, y]] of sets.entries()) { await page.locator(`[data-sf="s${i}a"]`).fill(String(x)); await page.locator(`[data-sf="s${i}b"]`).fill(String(y)); } };
+      const save = page.locator('#score-form button[type="submit"]');
+      await page.locator('[data-score-open]').click();
+      await page.locator('#score-kind').selectOption('singles');
+      await page.locator('[data-sf="b0"]').selectOption('3');
+      await fill([[2, 6], [5, 7], [2, 1]]);                              // the second player won 2-0
+      await save.click();
+      await expect.poll(() => asked).toEqual(['The match was won 2-0, so the third set (2-1) is left out. Save 2-6 5-7?']);
+      expect(store.scoreBodies).toHaveLength(0);
+      await expect(page.locator('[data-sf="s2a"]')).toHaveValue('2');    // No: nothing sent, nothing lost
+      answer = true;
+      await save.click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      expect(store.scoreBodies[0]).toMatchObject({ team_a: [1], team_b: [3], sets: [[2, 6], [5, 7]] });
+      // One set each: the third set decides it, so it is sent and nothing is asked.
+      await page.locator('[data-score-open]').click();
+      await page.locator('#score-kind').selectOption('singles');
+      await page.locator('[data-sf="b0"]').selectOption('4');
+      await fill([[6, 3], [4, 6], [2, 1]]);
+      await save.click();
+      await expect.poll(() => store.scoreBodies.length).toBe(2);
+      expect(store.scoreBodies[1].sets).toEqual([[6, 3], [4, 6], [2, 1]]);
+      expect(asked).toHaveLength(2);
+    });
+
     // Review of PR #1107: a page left open past midnight is offered the month that slid out of the last 30 days.
     test('score history: after midnight the month that left the 30 days is offered, even after an older one was loaded', async ({ page }) => {
       const store = await mockPadel(page, { siClosedFrom: 7, crowdAt: '19', levels: { players: [], scores: night.slice(0, 3), older: '2025-10' } });
@@ -1540,6 +1595,43 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await page.goto(PAGE);
       await page.locator(`[data-day="${today()}"]`).click();
       await expect(page.locator(`[data-md-swap="${SLOT()}"]`)).toBeVisible();
+    });
+
+    // Kevin, 2 Jan 2027: a two-player booking only offered "Start match day", which answers "needs at least 4 players".
+    test('two players on the booking: singles, with the score form filled in; three players still get match day', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 3]));
+      await openToday(page);
+      const card = page.locator('.md');
+      await expect(card).toContainText('Singles: Test Ann v Test Cat');
+      await expect(page.locator('[data-md-start]')).toHaveCount(0);
+      await page.locator(`[data-singles-score="${SLOT()}"]`).click();
+      await expect(page.locator('#score-kind')).toHaveValue('singles');
+      await expect(page.locator('#score-form')).toBeInViewport();
+      await expect(page.locator('[data-sf="a0"]')).toHaveValue('1');
+      await expect(page.locator('[data-sf="b0"]')).toHaveValue('3');
+      await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator('[data-sf="s0b"]').fill('3');
+      await page.locator('#score-form button[type="submit"]').click();
+      await expect.poll(() => store.scoreBodies.length).toBe(1);
+      expect(store.scoreBodies[0]).toEqual({ key: expect.any(String), entered_by: 1, played_on: today(), team_a: [1], team_b: [3], sets: [[6, 3]], rated: true });
+      expect(store.matchdayBodies).toEqual([]);
+      store.booked[0].players = JSON.stringify([1, 3, 4]);
+      await page.reload();
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(page.locator(`[data-md-start="${SLOT()}"]`)).toBeVisible();
+      await expect(page.locator('[data-singles-score]')).toHaveCount(0);
+    });
+
+    test('someone not on a two-player booking sees no score button on it', async ({ page }) => {
+      const store = await mockPadel(page, { siClosedFrom: 7, readyAt: '19' });
+      store.booked.push(booking([1, 3]));
+      await at10(page);
+      await page.addInitScript(() => { localStorage.setItem('padel.person', '2'); });
+      await page.goto(PAGE);
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(page.locator('#row-19')).toContainText('Booked by');
+      await expect(page.locator('[data-singles-score]')).toHaveCount(0);
     });
 
     test('a booked hour stays on today\'s list after it has started, so match day is there all game', async ({ page }) => {

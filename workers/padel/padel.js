@@ -106,7 +106,7 @@
 // count is the one that holds. A D1 failure there lets the request through (fail open): a broken
 // counter must not take the page down.
 
-export const VERSION = '2026-12-30.2';
+export const VERSION = '2027-01-02.1';
 export const TZ = 'Europe/London';
 export const VENUES = ['si', 'pdl', 'pp', 'cu', 'tr'];
 const MATCHI_VENUES = ['si', 'pdl'];                 // a Mac post must carry both, every time
