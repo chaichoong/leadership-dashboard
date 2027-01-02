@@ -329,6 +329,35 @@ Rules for the whole run: this is real mail — when unsure between outcomes choo
 RC=$?
 /usr/bin/python3 "$REPO/scripts/allowance.py" mark --job "inbound-triage" --log "$LOG" --since-line "$__START_LINE" >/dev/null 2>&1 || true
 
+# >>> DWP RETRY (finding 20261118-agent-dispatch-1353, task rec0D9orcFuQmb8I6, Kevin 19 Nov 2026).
+# A Universal Credit or DWP letter whose tenancy record failed waits in dwp_notice.py's retry file.
+# Nothing replayed it, so it waited for ever. Every slot now replays it, WHATEVER claude's exit code
+# was (a dead claude run is when this matters most). It never changes RC or the slot's exit.
+# The JSON goes to $SCRATCH, NEVER to $LOG: it carries message subjects, and a failed row prints
+# `"do": "error"`, which slot-postrun.sh's "error" marker would read as a failed slot every time one
+# letter is stuck. The log gets ONE counts-only line instead. A stuck letter is reported as the
+# STILL QUEUED count, not hidden; an unreadable retry file or result prints NOT CHECKED. Do not
+# "tidy" this into a bare `>> "$LOG"`. tests/triage-dwp-retry.test.js holds it.
+__DWP_OUT="$SCRATCH/dwp-retry.json"
+/usr/bin/python3 "$REPO/scripts/dwp_notice.py" retry > "$__DWP_OUT" 2>> "$LOG"
+__DWP_RC=$?
+/usr/bin/python3 -c '
+import json, sys
+path, rc = sys.argv[1], sys.argv[2]
+try:
+    out = json.load(open(path))
+    rows = out["rows"]
+    if not isinstance(rows, list):
+        raise ValueError
+except Exception:
+    print("DWP RETRY: NOT CHECKED (could not read the result), rc=%s" % rc)
+    sys.exit(0)
+stuck = sum(1 for r in rows if isinstance(r, dict) and r.get("do") == "error")
+recorded = sum(1 for r in rows if isinstance(r, dict) and r.get("done"))
+print("DWP RETRY: rc=%s, queued=%d, recorded=%d, STILL QUEUED=%d" % (rc, len(rows), recorded, stuck))
+' "$__DWP_OUT" "$__DWP_RC" >> "$LOG" 2>&1 || true
+# <<< DWP RETRY
+
 # THE WEEKLY HISTORY-BOOK REBUILD, AFTER THE SCAN (29 Sep 2026; see the note
 # above history-dump). history-stale gates it, as before. The mail comes first.
 if /usr/bin/python3 "$REPO/scripts/inbound-triage.py" history-stale >> "$LOG" 2>&1; then
