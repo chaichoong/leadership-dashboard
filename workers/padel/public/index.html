@@ -833,9 +833,11 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     scoreForm = { key: newKey(), on: S.today, kind, a, b, sets: [['', ''], ['', ''], ['', '']], pts: ['', ''], at: '', friendly: false };
     keepFocus(renderScores);
   }
-  // From a booking: the players filled in, and the form brought into view.
+  // From a booking: the players filled in, and the form brought into view. Tapped again while that form is
+  // open, it only brings it back into view: the games already typed stay.
   function showScoreForm(kind, a, b) {
-    openScoreForm(kind, a, b);
+    const f = scoreForm;
+    if (!(f && f.kind === kind && String([f.a, f.b]) === String([a, b]))) openScoreForm(kind, a, b);
     const box = $('score-box');
     if (box) box.scrollIntoView({ block: 'center' });
   }
@@ -910,9 +912,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     if (!md) {
       if (!canRun) return '';
       // Two players is a singles match: match day needs four, so it goes straight to the score (Kevin, 2 Jan 2027).
+      // No button once either has been taken off the list: the Worker takes no score for them.
       if (players.length === 2) {
         return `<div class="md"><p><strong>Singles</strong>: ${pairText([players[0]])} <strong>v</strong> ${pairText([players[1]])}</p>
-        <div class="md-btns"><button type="button" class="btn small primary" data-singles-score="${esc(slot)}"${busy ? ' disabled' : ''}>Add the score</button></div></div>`;
+        ${players.every((id) => person(id)) ? `<div class="md-btns"><button type="button" class="btn small primary" data-singles-score="${esc(slot)}"${busy ? ' disabled' : ''}>Add the score</button></div>` : ''}</div>`;
       }
       return `<div class="md"><p><strong>Match day</strong>: split the players into courts and fair teams.</p>
         <div class="md-btns"><button type="button" class="btn small primary" data-md-start="${esc(slot)}" data-md-mode="fair"${busy ? ' disabled' : ''}>Start match day</button></div></div>`;

@@ -1611,11 +1611,21 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       await expect(page.locator('[data-sf="a0"]')).toHaveValue('1');
       await expect(page.locator('[data-sf="b0"]')).toHaveValue('3');
       await page.locator('[data-sf="s0a"]').fill('6');
+      await page.locator(`[data-singles-score="${SLOT()}"]`).click();    // tapped again: what was typed stays
+      await expect(page.locator('[data-sf="s0a"]')).toHaveValue('6');
       await page.locator('[data-sf="s0b"]').fill('3');
       await page.locator('#score-form button[type="submit"]').click();
       await expect.poll(() => store.scoreBodies.length).toBe(1);
       expect(store.scoreBodies[0]).toEqual({ key: expect.any(String), entered_by: 1, played_on: today(), team_a: [1], team_b: [3], sets: [[6, 3]], rated: true });
       expect(store.matchdayBodies).toEqual([]);
+      await page.locator(`[data-singles-score="${SLOT()}"]`).click();    // once saved, a tap opens an empty form
+      await expect(page.locator('[data-sf="s0a"]')).toHaveValue('');
+      store.removedIds.add(3);                                          // taken off the list: named, with no button that cannot save
+      await page.reload();
+      await page.locator(`[data-day="${today()}"]`).click();
+      await expect(card).toContainText('Singles: Test Ann v Test Cat');
+      await expect(page.locator('[data-singles-score]')).toHaveCount(0);
+      store.removedIds.delete(3);
       store.booked[0].players = JSON.stringify([1, 3, 4]);
       await page.reload();
       await page.locator(`[data-day="${today()}"]`).click();
