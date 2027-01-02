@@ -35,6 +35,7 @@ Usage:
 Auth: ~/.config/od/airtable_pat (never printed).
 """
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -385,6 +386,71 @@ def classify(job, cfg, finishes, events, now, logs_dir=LOGS):
         "runs24h": len(runs24), "fails24h": len(fails24),
         "nextDue": next_due(cfg.get("cron", ""), now, runs_on_days=cfg.get("runsOnDays")),
     }
+
+
+def failure_streaks(job, cfg, finishes, now, logs_dir=LOGS):
+    """The job's longest run of failures in a row with a failed run inside the last 24 hours, or None
+    when that is under STREAK_MIN. A by-design exit 1 is not a failure. A run the Claude allowance
+    stopped is neutral: the allowance row already reports that outage, so it neither extends a run of
+    failures nor ends one. `still` is whether the newest run that counts failed."""
+    mine = sorted((r for r in finishes if r.get("job") == job), key=lambda r: str(r.get("ts") or ""))
+    if not mine:
+        return None
+    last = mine[-1]
+    own_log = own_log_tail(job, logs_dir) if (cfg.get("completedWhen") == "ran" and not last.get("ok")) else ""
+    runs, current = [], []
+    for r in mine:
+        if r.get("ok") or found_by_design(cfg, r, own_log if r is last else ""):
+            current = []
+            continue
+        # Joined by a line break: the allowance line only counts at the start of a line (or in the CLI's JSON).
+        if blocked_reason((r.get("reason") or "") + "\n" + (r.get("tail") or "")).startswith(ALLOWANCE_WORDS):
+            continue
+        if not current:
+            runs.append(current)
+        current.append(r)
+    day_ago = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = [x for x in runs if str(x[-1].get("ts") or "") >= day_ago]
+    if not recent:
+        return None
+    best = max(reversed(recent), key=len)        # a tie goes to the newer one
+    if len(best) < STREAK_MIN:
+        return None
+
+    def london(r):
+        return parse_ts(r.get("ts")).astimezone(LONDON).strftime("%Y-%m-%d %H:%M")
+    newest = best[-1]
+    full = plain_tail(newest.get("tail"), 10 ** 6)
+    said = full if len(full) <= 140 else "… " + full[-140:].partition(" ")[2]     # never starts mid-word
+    why = blocked_reason((newest.get("reason") or "") + " " + (newest.get("tail") or "")) or said
+    return {"job": job, "runs": len(best), "from": london(best[0]), "to": london(newest),
+            "still": bool(current), "why": why}
+
+
+def job_streaks_row(now, sched, finishes, labels, logs_dir=LOGS):
+    """The report row the 09:00 brief reads: every scheduled job that failed STREAK_MIN runs in a row
+    in the last 24 hours, one entry a job. A count that broke is a Failed row, never an empty list."""
+    today = now.astimezone(LONDON).strftime("%Y-%m-%d")
+    row = {"key": STREAK_KEY, "kind": "report", "label": "Jobs failing runs in a row", "lastRun": _iso(now)}
+    try:
+        if not finishes:
+            raise RuntimeError("no job finish was read for the whole week")
+        items = []
+        for job, cfg in sorted(sched.items()):
+            if cfg.get("mode") == "cooperative":      # writes no finishes; daily-ops-guard covers it
+                continue
+            hit = failure_streaks(job, cfg, finishes, now, logs_dir)
+            if hit:
+                items.append(dict(hit, label=labels.get(job, job)))
+        items.sort(key=lambda i: -i["runs"])
+    except Exception as exc:  # noqa: BLE001 — the row must say WHY, whatever went wrong
+        return dict(row, status="Failed", payload=json.dumps({"asAt": today, "unreadable": True}),
+                    detail="Could not count runs of failures: %s: %s" % (type(exc).__name__, str(exc)[:240]))
+    detail = ("%d job%s failed %d runs or more in a row in the last 24 hours: %s."
+              % (len(items), "" if len(items) == 1 else "s", STREAK_MIN, ", ".join(i["job"] for i in items))
+              if items else "No job failed %d runs in a row in the last 24 hours." % STREAK_MIN)
+    return dict(row, status="Worked", lastWorked=_iso(now), detail=detail,
+                payload=json.dumps({"asAt": today, "items": items}))
 
 
 COOP_GRACE_MIN = 60   # daily-ops-guard alarms 60 minutes after the slot; the board agrees with it
@@ -1563,6 +1629,13 @@ def upsert(rows, now, dry_run=False):
 RED_DAYS = 2
 RED_STATE = os.path.join(LOGS, "estate-status", "red-since.json")
 RED_NAME_DETAIL = 60
+# Runs in a row that make a failing job worth Kevin's line in the 09:00 brief. On 27 Nov 2026 padel-courts
+# failed 27 in a row (12:30 to 19:15) and nothing reached him: RED_DAYS never sees a stall that clears
+# overnight (task recVuqkVMZs5oOubT, approved 16 Dec 2026). One or two failed runs are a blip.
+STREAK_MIN = 3
+STREAK_KEY = "job-streaks"
+STREAK_STATE = os.path.join(LOGS, "estate-status", "streak-filed.json")
+ALLOWANCE_WORDS = "The Claude allowance ran out"     # how BLOCKED_MARKERS words an allowance stop
 OWNER_NAMED_RE = re.compile(r"\b(?:for you|only you can|Kevin|Roy)\b|^Robots blocked on\b", re.I)
 # Task field ids (js/config.js TASK_FIELDS).
 TF = {"name": "fldgFjGBw6bTKJFCD", "status": "fldx4qCw17UfrKpaN", "dueDate": "fld7XP8w8kbxfETV4",
@@ -1762,6 +1835,41 @@ def red_pass_live(rows, now):
     return red
 
 
+def streak_findings_pass(rows, red, now, file=None, state_path=None):
+    """One finding for the fixer per job in the job-streaks row, at most once a job a London day, and none
+    for a job that already has its RED task. Returns the jobs filed."""
+    file = file or (lambda f: findings_rules.file_finding(findings_rules.current_state(), f))
+    state_path = state_path or STREAK_STATE
+    row = next((r for r in rows if r["key"] == STREAK_KEY), {})
+    items = json.loads(row.get("payload") or "{}").get("items") or []
+    today = now.astimezone(LONDON).strftime("%Y-%m-%d")
+    owned = {x["key"] for k in ("raised", "existing") for x in (red.get(k) or [])}
+    # Only today's entries are kept, so the file never grows.
+    done = {job: day for job, day in load_red_state(state_path).items() if day == today}
+    filed = []
+    for i in items:
+        job = i["job"]
+        if job in owned or job in done:
+            continue
+        with contextlib.redirect_stdout(sys.stderr):      # it prints the id; stdout is this run's one JSON line
+            code, ref = file({
+                "routine": "estate-status", "title": "Job failing runs in a row: %s" % job,
+                "where": "scheduled job %s" % job,
+                "detail": "%d runs in a row from %s to %s London, still failing: %s. Why: %s. Logs: %s"
+                          % (i["runs"], i["from"], i["to"], "yes" if i["still"] else "no",
+                             i["why"] or "(it said nothing)", ", ".join(red_log_paths(job))),
+                "fix": "Fix the cause so the job's next runs work; never the row. Evidence: three clean runs in "
+                       "job-status.jsonl.",
+                "severity": "high" if i["still"] else "medium", "touches_code": False, "agent": ""})
+        # 0 filed or folded into the open one; 2 kept in the overflow file, which has its own reader.
+        if code not in (0, 2):
+            raise RuntimeError("%s: the finding was not filed (exit %s, %s)" % (job, code, ref))
+        done[job] = today
+        filed.append(job)
+        save_red_state(done, state_path)      # after each, so a later error never files this one twice
+    return filed
+
+
 # ─── a slot with no record at all (Kevin approved 2 Oct 2026, task recJfXJeMwZPENonk) ──
 # A job that stops firing keeps its last status, and after a week it drifts to Idle, which is
 # not on the attention list: a job that went silent read as quiet, not broken. A wrapped job's
@@ -1853,6 +1961,7 @@ def build_rows(now, with_loop_health=True, with_verdict=True):
         rows.append(row)
     rows.append(allowance_row(now))
     rows.append(needs_you_row(now, events=events))
+    rows.append(job_streaks_row(now, sched, finishes, labels))
     rows.append(robot_signins_row(now))
     rows.append(blockers_row(now))
     rows.append(built_row(now))
@@ -1961,13 +2070,25 @@ def cmd_refresh(args):
             red = red_pass_live(rows, now)
         except Exception as exc:  # noqa: BLE001 — the board is still written; the run fails below
             red = {"errors": ["red pass failed: %s: %s" % (type(exc).__name__, str(exc)[:200])]}
+    # After the red pass, so a job whose RED task stands gets no finding as well.
+    streak_error = ""
+    if not args.dry_run:
+        try:
+            streak_findings_pass(rows, red, now)
+        except Exception as exc:  # noqa: BLE001 — the board is still written; the run fails below
+            streak_error = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+    streaks = json.loads(next(r for r in rows if r["key"] == STREAK_KEY)["payload"]).get("items") or []
     res = upsert(rows, now, dry_run=args.dry_run)
     print(json.dumps({"rows": len(rows), "byStatus": counts, "written": res, "dryRun": bool(args.dry_run),
                       "attention": [r["key"] + ": " + r["status"] for r in rows if r["status"] in ("Failed", "Blocked", "Missed")],
+                      "streaks": ["%s: %d" % (i["job"], i["runs"]) for i in streaks],
                       "redRows": {k: red.get(k) for k in ("raised", "existing", "owned", "young", "errors", "skipped")
                                   if red.get(k)}}))
     for e in red.get("errors") or []:
         print("ESTATE STATUS RED PASS: %s" % e, file=sys.stderr)
+    if streak_error:
+        print("ESTATE STATUS STREAK PASS: %s" % streak_error, file=sys.stderr)
+        return 1
     return 1 if red.get("errors") else 0
 
 
@@ -2346,6 +2467,16 @@ def selftest():
        and "2 signed out (Pingen, EDF)" in worked["detail"], "detail names what is signed out: %r" % worked["detail"])
     ok(robot_signins_row(t0, {"targets": None, "sites": None, "keepalive": {"at": "garbage"}})["status"] == "Failed",
        "a missing list fails with the reason, never a blank")
+    # 8b. three failed runs in a row are one entry; a blip and a pair are none; a broken count is never a quiet list
+    def runs(job, marks):
+        return [{"ts": "2026-09-14T0%d:00:00Z" % n, "job": job, "ok": m == "o", "exit": 0 if m == "o" else 1,
+                 "reason": "", "tail": "it broke"} for n, m in enumerate(marks)]
+    plain = {"cron": "0 * * * *"}
+    sr = job_streaks_row(now, {"a": plain, "b": plain}, runs("a", "offf") + runs("b", "ofoffo"), {}, tempfile.mkdtemp())
+    got_runs = json.loads(sr["payload"])["items"]
+    ok([(i["job"], i["runs"], i["still"]) for i in got_runs] == [("a", 3, True)] and sr["status"] == "Worked",
+       "three in a row is one entry, a blip and a pair none: %r" % sr)
+    ok(job_streaks_row(now, {"a": plain}, [], {})["status"] == "Failed", "no finishes read at all is a broken count")
     # 9. field map is complete and every status is a table choice
     ok(set(ES) == {"key", "kind", "label", "schedule", "status", "lastRun", "lastWorked", "detail", "nextDue", "runs24h", "fails24h", "payload", "updated"}, "ES keys")
     ok(all(v.startswith("fld") and len(v) == 17 for v in ES.values()), "ES ids")

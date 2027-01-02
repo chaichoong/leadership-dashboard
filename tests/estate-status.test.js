@@ -515,3 +515,135 @@ print("---JSON---"); print(json.dumps({"rows": res, "red": red}))
     expect(r.red.state).toEqual({});
   });
 });
+
+// Kevin approved 16 Dec 2026 (task recVuqkVMZs5oOubT): on 27 Nov padel-courts failed 27 runs in a row and
+// nothing reached him. Drives the REAL row, build_rows, refresh and findings pass over fixture finishes.
+describe('a job that fails 3 runs in a row is counted once; a blip is not', () => {
+  const PRE = `
+import contextlib, importlib.util, io, json, os, sys, tempfile, types
+from datetime import datetime, timedelta, timezone
+d = tempfile.mkdtemp(prefix="es-streak-")
+os.environ["FINDINGS_FILE"] = os.path.join(d, "findings.jsonl")
+os.environ["FINDINGS_OVERFLOW_FILE"] = os.path.join(d, "overflow.jsonl")
+spec = importlib.util.spec_from_file_location("es", ${JSON.stringify(WRITER)})
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+assert m.findings_rules.FINDINGS.startswith(d)          # never the live queue
+now = datetime(2026, 11, 28, 9, 0, tzinfo=timezone.utc)
+HIT = "You've hit your limit · resets 3pm"
+# One character a run, 10 minutes apart, the last one ending "back" hours ago.
+# o worked, f failed, a and b stopped by the allowance (plain line, CLI JSON), 1 a clean exit 1, x an exit 1 that crashed
+def runs(job, marks, back=1):
+    end = now - timedelta(hours=back)
+    return [{"ts": (end - timedelta(minutes=10 * (len(marks) - 1 - n))).strftime("%Y-%m-%dT%H:%M:%SZ"), "job": job,
+             "ok": c == "o", "exit": 0 if c == "o" else 1, "reason": "" if c == "o" else "exit code 1",
+             "tail": {"a": HIT, "b": 'copy NOT written: "result":"' + HIT + '"', "x": "Traceback (most recent call last): boom"}.get(c, "stalled booking")}
+            for n, c in enumerate(marks)]
+H = {"cron": "*/10 * * * *"}
+def row(marks, cfg=H, back=1):
+    return m.job_streaks_row(now, {"j": cfg}, runs("j", marks, back), {"j": "Job J"}, d)
+def items(*a, **k):
+    return [[i["runs"], i["still"]] for i in json.loads(row(*a, **k)["payload"])["items"]]
+`;
+  const py = (code) => JSON.parse(execFileSync('python3', ['-c', PRE + code], { encoding: 'utf8' }).trim().split('\n').pop());
+
+  it('counts the longest run of failures in the last day, one entry a job', () => {
+    const r = py(`
+print(json.dumps({"three": items("offf"), "blips": items("ofoffo"), "padel": items("o" + "f" * 27 + "o"),
+  "two": items("offffofffffo"), "old": items("offfo", back=30), "allowance": items("oaaa"),
+  "mixed": items("faff"), "json": items("bbb"), "design": items("111", dict(H, completedWhen="ran")),
+  "crash": items("xxx", dict(H, completedWhen="ran")), "coop": items("fff", dict(H, mode="cooperative"))}))`);
+    expect(r).toEqual({ three: [[3, true]], blips: [], padel: [[27, false]], two: [[5, false]], old: [], allowance: [],
+      mixed: [[3, true]], json: [], design: [], crash: [[3, true]], coop: [] });
+  });
+
+  it('CONTROL: with the limit at 1 the same blips are listed, so the limit is what keeps them out', () => {
+    expect(py(`
+before = items("ofoffo"); m.STREAK_MIN = 1
+print(json.dumps([before, items("ofoffo"), items("ooo")]))`)).toEqual([[], [[2, false]], []]);
+  });
+
+  it('carries the label, London times and the reason; a name not in the schedule is never listed', () => {
+    const r = py(`
+fin = runs("j", "offf") + runs("alpha", "fffff")
+r = m.job_streaks_row(now, {"j": H}, fin, {"j": "Job J"}, d)
+print(json.dumps({"row": r, "p": json.loads(r["payload"])}))`);
+    expect(r.p).toEqual({ asAt: '2026-11-28', items: [{ job: 'j', label: 'Job J', runs: 3, from: '2026-11-28 07:40',
+      to: '2026-11-28 08:00', still: true, why: 'stalled booking' }] });
+    expect(r.row).toMatchObject({ key: 'job-streaks', kind: 'report', status: 'Worked' });
+  });
+
+  it('a long reason is cut to its end, and never starts in the middle of a word', () => {
+    const why = py(`
+fin = runs("j", "fff"); fin[-1]["tail"] = "Restarted " * 30 + "and stopped."
+print(json.dumps(m.failure_streaks("j", H, fin, now, d)["why"]))`);
+    expect(why).toMatch(/^… Restarted .*and stopped\.$/);
+    expect(why.length).toBeLessThanOrEqual(142);
+  });
+
+  it('a count that breaks, or a week with no finish at all, is a Failed row, never an empty list', () => {
+    const r = py(`
+empty = m.job_streaks_row(now, {"j": H}, [], {}, d)
+def boom(*a, **k): raise RuntimeError("bad line")
+m.failure_streaks = boom
+print(json.dumps([[x["status"], json.loads(x["payload"]), x["detail"]] for x in (empty, row("offf"))]))`);
+    for (const [status, payload] of r) {
+      expect(status).toBe('Failed');
+      expect(payload).toEqual({ asAt: '2026-11-28', unreadable: true });
+    }
+    expect(r[1][2]).toMatch(/bad line/);
+  });
+
+  it('files one finding a job a day, none for a job with its RED task, and again the next day', () => {
+    const r = py(`
+state = os.path.join(d, "state", "filed.json")
+rows = [row("offf")]
+go = lambda red, at: m.streak_findings_pass(rows, red, at, state_path=state)
+owned = [go({"existing": [{"key": "j", "task": "t"}]}, now), go({"raised": [{"key": "j", "task": "t"}]}, now)]
+with contextlib.redirect_stderr(io.StringIO()):
+    got = [go({}, now), go({}, now + timedelta(minutes=10)), go({}, now + timedelta(days=1))]
+print(json.dumps({"owned": owned, "got": got, "blip": m.streak_findings_pass([row("off")], {}, now, state_path=state + "2"),
+  "state": json.load(open(state)), "ops": [json.loads(l) for l in open(os.environ["FINDINGS_FILE"])]}))`);
+    expect(r.owned).toEqual([[], []]);
+    expect(r.got).toEqual([['j'], [], ['j']]);
+    expect(r.blip).toEqual([]);
+    expect(r.state).toEqual({ j: '2026-11-29' });
+    expect(r.ops.map((o) => o.op)).toEqual(['add', 'recur']);        // the second day folds into the open finding
+    expect(r.ops[0]).toMatchObject({ routine: 'estate-status', severity: 'high', title: 'Job failing runs in a row: j', touches_code: false });
+    expect(r.ops[0].detail).toMatch(/3 runs in a row from 2026-11-28 07:40 to 2026-11-28 08:00 London, still failing: yes/);
+  });
+
+  it('the refresh writes the row, files after the red pass, and fails loudly; a dry run files nothing', () => {
+    const r = py(`
+now = datetime.now(timezone.utc)
+m.SCHEDULE = os.path.join(d, "s.json"); json.dump({"j": dict(H, mode="wrapped")}, open(m.SCHEDULE, "w"))
+m.STATUS_LOG = os.path.join(d, "js.jsonl"); open(m.STATUS_LOG, "w").write("\\n".join(json.dumps(x) for x in runs("j", "offf")))
+m.QUEUE_LOG = os.path.join(d, "q.jsonl"); m.STREAK_STATE = os.path.join(d, "filed.json")
+for name in ("allowance_row", "needs_you_row", "robot_signins_row", "blockers_row", "built_row", "keys_row", "main_checkout_row"):
+    setattr(m, name, (lambda k: lambda now, **kw: {"key": k, "kind": "report", "status": "Worked", "detail": "stub"})(name))
+seen, wrote = [], []
+m.red_pass_live = lambda rows, now: seen.append("red") or {}
+real_upsert = m.upsert
+m.upsert = lambda rows, now, dry_run=False: wrote.append([r["key"] for r in rows]) or {}
+real = m.streak_findings_pass
+m.streak_findings_pass = lambda *a, **k: seen.append("streaks") or real(*a, **k)
+def go(dry):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = m.cmd_refresh(types.SimpleNamespace(dry_run=dry, no_loop_health=True))
+    return [code, json.loads(out.getvalue())["streaks"], err.getvalue()]
+dry = go(True); filed_dry = os.path.exists(os.environ["FINDINGS_FILE"]); seen_dry = list(seen)
+live = go(False); n = sum(1 for _ in open(os.environ["FINDINGS_FILE"]))
+def boom(*a, **k): raise RuntimeError("queue is read-only")
+m.streak_findings_pass = boom
+print(json.dumps({"dry": dry, "filedDry": filed_dry, "seenDry": seen_dry, "live": live, "n": n, "seen": seen, "wrote": wrote, "bad": go(False)}))`);
+    expect(r.dry.slice(0, 2)).toEqual([0, ['j: 3']]);
+    expect([r.filedDry, r.seenDry]).toEqual([false, []]);
+    expect(r.live.slice(0, 2)).toEqual([0, ['j: 3']]);
+    expect(r.n).toBe(1);
+    expect(r.seen.slice(0, 2)).toEqual(['red', 'streaks']);
+    expect(r.wrote[0]).toContain('job-streaks');
+    expect(r.bad[0]).toBe(1);
+    expect(r.bad[2]).toMatch(/ESTATE STATUS STREAK PASS: RuntimeError: queue is read-only/);
+    expect(r.wrote).toHaveLength(3);                                   // the board is still written
+  });
+});

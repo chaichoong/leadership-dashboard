@@ -20,14 +20,16 @@ function pick(n) {
 const HELPERS = ['KEVIN_TEAM_MEMBER', 'ROY_TEAM_MEMBER', 'ONLY_YOU_SHOW', 'MONTHS', 'dayMonth', 'whenText',
   'slackEsc', 'selectOnlyYou', 'onlyYouText', 'DEADLINE_DAYS', 'DEADLINE_SHOW', 'LEGAL_RE', 'MONEY_RE',
   'addDaysISO', 'deadlineHolder', 'selectDeadlines', 'deadlinesText', 'NEEDS_YOU_SHOW', 'needsYouText',
-  'deadlinePreview', 'SECTION_MAX', 'capSection', 'TENANT_LIGHT', 'tenantChainText', 'mustSeeBlocks', 'fmt', 'LIGHT_EMOJI', 'LIGHT_LABEL', 'londonDateLabel', 'buildBlocks',
+  'deadlinePreview', 'SECTION_MAX', 'capSection', 'TENANT_LIGHT', 'tenantChainText', 'JOB_STREAKS_SHOW', 'jobStreaksText', 'mustSeeBlocks', 'fmt', 'LIGHT_EMOJI', 'LIGHT_LABEL', 'londonDateLabel', 'buildBlocks',
   'buildBriefBlocks'];
 // eslint-disable-next-line no-new-func
 const W = new Function(`${HELPERS.map(pick).join('\n')}\nreturn { ${HELPERS.join(', ')} };`)();
 const { selectDeadlines, deadlinesText, needsYouText, deadlinePreview, mustSeeBlocks, buildBriefBlocks,
-  selectOnlyYou, KEVIN_TEAM_MEMBER, ROY_TEAM_MEMBER, tenantChainText } = W;
+  selectOnlyYou, KEVIN_TEAM_MEMBER, ROY_TEAM_MEMBER, tenantChainText, jobStreaksText } = W;
 
 const TODAY = '2026-09-23';
+// The padel shape of 27 Nov 2026: 27 failed runs in one afternoon, then it recovered.
+const STREAK = { job: 'padel-courts', label: 'Padel courts', runs: 27, from: `${TODAY} 12:30`, to: `${TODAY} 19:15`, still: false, why: 'A booking stalled.' };
 let n = 0;
 // inQueue mirrors gatherTasks: Status Approval AND raised by the loop.
 const task = (name, due, extra = {}) => ({ id: `rec${++n}`, name, due, hard: true, holders: [], who: 'unassigned',
@@ -193,7 +195,7 @@ describe('the brief carries the sections above the model\'s one thing', () => {
 
   it('a failed task read still sends the other sections and says the list is missing', () => {
     const texts = mustSeeBlocks(null, needs, TODAY, tenants).map(b => b.text.text);
-    expect(texts).toHaveLength(3);
+    expect(texts).toHaveLength(4);
     expect(texts[0]).toMatch(/could not be read/);
   });
 
@@ -203,7 +205,7 @@ describe('the brief carries the sections above the model\'s one thing', () => {
     expect(blocks[0].type).toBe('header');
     expect(blocks[1].text.text).toMatch(/^\*HARD DEADLINES/);
     const oneThing = blocks.findIndex(b => b.text && /THE ONE THING/.test(b.text.text));
-    expect(oneThing).toBe(5);
+    expect(oneThing).toBe(6);
   });
 });
 
@@ -214,11 +216,11 @@ describe('sendDailyDM sends the sections on both paths', () => {
   const deps = ['slackLookup', 'loadAndCompute', 'gatherTasks', 'gatherCalendar', 'gatherHuddle', 'callCeo',
     'buildCeoPrompt', 'slackPost', 'storeBrief', 'storeFallbackMarker', 'readNeedsYouRow', 'todayLondonISO',
     'DEFAULT_RECIPIENT', 'fmt', 'LIGHT_LABEL', 'buildBlocks', 'buildBriefBlocks', 'mustSeeBlocks',
-    'needsYouText', 'deadlinePreview', 'readEstateRow', 'TENANT_CHAIN_KEY', 'slackPaused', 'pausedNote'];
+    'needsYouText', 'deadlinePreview', 'readEstateRow', 'TENANT_CHAIN_KEY', 'JOB_STREAKS_KEY', 'jobStreaksText', 'slackPaused', 'pausedNote'];
   // eslint-disable-next-line no-new-func
   const make = new Function(...deps, `${src}\nreturn sendDailyDM;`);
-  const run = async ({ ceoFails = false, tasksFail = false } = {}) => {
-    const posts = [];
+  const run = async ({ ceoFails = false, tasksFail = false, paused = false } = {}) => {
+    const posts = [], stored = [];
     const tasks = { deadlines: selectDeadlines(LIVE, TODAY), onlyYou: selectOnlyYou(LIVE, TODAY) };
     const send = make(
       async () => 'U1',
@@ -229,16 +231,19 @@ describe('sendDailyDM sends the sections on both paths', () => {
       async () => { if (ceoFails) throw new Error('proxy down'); return { headline: 'h', one_thing: 'o', first_step: 'f', why: 'w', ignore: [], handed_off: [], flags: [] }; },
       () => ({}),
       async (token, channel, text, blocks) => { posts.push({ text, blocks }); },
-      async () => {}, async () => {},
+      async (pat, brief) => { stored.push(brief); }, async () => {},
       async () => ({ fields: { Payload: JSON.stringify({ date: TODAY, items: ['Decide it.'] }) } }),
       () => TODAY, 'k@example.com', W.fmt, W.LIGHT_LABEL, W.buildBlocks, W.buildBriefBlocks, W.mustSeeBlocks,
       W.needsYouText, W.deadlinePreview,
-      async (pat, key) => (key === 'tenant-chain'
-        ? { fields: { Payload: JSON.stringify({ asAt: TODAY, worst: 'ok', briefLine: 'working. 3 referrers told.' }) } } : null),
-      'tenant-chain', () => false, (w) => w);
+      async (pat, key) => ({
+        'tenant-chain': { fields: { Payload: JSON.stringify({ asAt: TODAY, worst: 'ok', briefLine: 'working. 3 referrers told.' }) } },
+        'job-streaks': { fields: { Payload: JSON.stringify({ asAt: TODAY, items: [STREAK] }) } },
+      }[key] || null),
+      'tenant-chain', 'job-streaks', W.jobStreaksText, () => paused, (w) => w);
     await send({ SLACK_BOT_TOKEN: 't', AIRTABLE_PAT: 'p' });
+    if (paused) return { posts, stored };
     expect(posts).toHaveLength(1);
-    return { text: posts[0].text, all: posts[0].blocks.map(b => (b.text && b.text.text) || '').join('\n') };
+    return { stored, text: posts[0].text, all: posts[0].blocks.map(b => (b.text && b.text.text) || '').join('\n') };
   };
 
   it('the CEO brief', async () => {
@@ -246,7 +251,15 @@ describe('sendDailyDM sends the sections on both paths', () => {
     expect(out.all).toContain('Final court notice');
     expect(out.all).toContain('FROM THE 07:00 CHECK');
     expect(out.all).toContain('🟢 *TENANTS:* working. 3 referrers told.');
+    expect(out.all).toContain('*JOBS THAT KEPT FAILING*\n• Padel courts: failed 27 runs in a row');
     expect(out.text).toMatch(/^\d+ hard deadlines? due or overdue \| ONE thing/);
+  });
+
+  it('with Slack paused nothing is posted, and the stored brief still carries the jobs section', async () => {
+    const out = await run({ paused: true });
+    expect(out.posts).toHaveLength(0);
+    expect(out.stored).toHaveLength(1);
+    expect(out.stored[0].job_streaks).toMatch(/^\*JOBS THAT KEPT FAILING\*\n• Padel courts: failed 27 runs in a row/);
   });
 
   it('the money-only fallback when the CEO call fails', async () => {
@@ -254,6 +267,7 @@ describe('sendDailyDM sends the sections on both paths', () => {
     expect(out.all).toContain('Final court notice');
     expect(out.all).toContain('FROM THE 07:00 CHECK');
     expect(out.all).toContain('*TENANTS:*');
+    expect(out.all).toContain('*JOBS THAT KEPT FAILING*');
     expect(out.text).toMatch(/hard deadlines? due or overdue \| Safe to act/);
   });
 
@@ -339,13 +353,55 @@ describe('the tenant chain in one line (Kevin, 25 Sep 2026: "One line daily")', 
   });
 });
 
+describe('a job failing runs in a row reaches the brief (task recVuqkVMZs5oOubT)', () => {
+  const row = p => ({ fields: { Payload: typeof p === 'string' ? p : JSON.stringify(p) } });
+  const list = items => jobStreaksText(row({ asAt: TODAY, items }), TODAY);
+  const bullets = text => text.split('\n').filter(l => l.startsWith('• '));
+
+  it('one job is exactly one line, naming the job, the count, the times and the state', () => {
+    expect(list([STREAK])).toBe('*JOBS THAT KEPT FAILING*\n'
+      + '• Padel courts: failed 27 runs in a row, 12:30 to 19:15, working again. A booking stalled. The fixer has it.');
+    expect(list([{ ...STREAK, still: true }])).toContain('19:15, still failing. A booking');
+  });
+  it('a run of failures that crosses midnight names both days', () => {
+    expect(list([{ ...STREAK, from: '2026-09-22 21:00' }])).toContain('22 Sep 21:00 to 23 Sep 19:15');
+  });
+  it('no job is one plain line and no bullet', () => {
+    expect(list([])).toBe('*JOBS:* none failed 3 runs in a row since yesterday.');
+  });
+  it('shows five and counts the rest', () => {
+    const text = list(Array.from({ length: 6 }, (_, i) => ({ ...STREAK, label: `Job ${i}` })));
+    expect(bullets(text)).toHaveLength(5);
+    expect(text).toMatch(/\+1 more on the Estate board$/);
+  });
+  it('a failed read, no row, a damaged row, an old row and a broken count each say so, never "none"', () => {
+    const said = [jobStreaksText(undefined, TODAY), jobStreaksText(row('{bad'), TODAY), jobStreaksText(null, TODAY),
+      jobStreaksText(row({ asAt: '2026-09-22', items: [STREAK] }), TODAY),
+      jobStreaksText(row({ asAt: TODAY, unreadable: true }), TODAY), jobStreaksText(row({ asAt: TODAY }), TODAY)];
+    const want = [/could not be read/, /damaged row/, /has not reported\./, /not reported today.*22 Sep/,
+      /could not count failures/, /could not count failures/];
+    said.forEach((t, i) => { expect(t).toMatch(want[i]); expect(t).not.toMatch(/none failed|Padel/); });
+  });
+  it('escapes Slack control characters', () => {
+    expect(list([{ ...STREAK, label: '<x>', why: 'a & b' }])).toMatch(/• &lt;x&gt;: .* a &amp; b\. The fixer/);
+  });
+  it('is the last of the must-see sections', () => {
+    const texts = mustSeeBlocks(null, null, TODAY, null, row({ asAt: TODAY, items: [STREAK] })).map(b => b.text.text);
+    expect(texts[texts.length - 1]).toMatch(/^\*JOBS THAT KEPT FAILING/);
+  });
+  it('both test endpoints read the row and pass it on', () => {
+    expect(WORKER.match(/readEstateRow\(env\.AIRTABLE_PAT, JOB_STREAKS_KEY\)/g)).toHaveLength(2);
+    expect(WORKER.match(/mustSeeBlocks\(tasks, needsRow, today, tenantRow, streakRow\)/g)).toHaveLength(5);
+  });
+});
+
 describe('a refused section never costs Kevin the money DM', () => {
   it('the fallback retries with the money blocks alone', async () => {
     const src = pick('sendDailyDM');
     const deps = ['slackLookup', 'loadAndCompute', 'gatherTasks', 'gatherCalendar', 'gatherHuddle', 'callCeo',
       'buildCeoPrompt', 'slackPost', 'storeBrief', 'storeFallbackMarker', 'readNeedsYouRow', 'todayLondonISO',
       'DEFAULT_RECIPIENT', 'fmt', 'LIGHT_LABEL', 'buildBlocks', 'buildBriefBlocks', 'mustSeeBlocks',
-      'needsYouText', 'deadlinePreview', 'console', 'readEstateRow', 'TENANT_CHAIN_KEY', 'slackPaused', 'pausedNote'];
+      'needsYouText', 'deadlinePreview', 'console', 'readEstateRow', 'TENANT_CHAIN_KEY', 'JOB_STREAKS_KEY', 'jobStreaksText', 'slackPaused', 'pausedNote'];
     const posts = [];
     // eslint-disable-next-line no-new-func
     const send = new Function(...deps, `${src}\nreturn sendDailyDM;`)(
@@ -359,7 +415,7 @@ describe('a refused section never costs Kevin the money DM', () => {
       },
       async () => {}, async () => {}, async () => null, () => TODAY, 'k@example.com', W.fmt, W.LIGHT_LABEL,
       W.buildBlocks, W.buildBriefBlocks, W.mustSeeBlocks, W.needsYouText, W.deadlinePreview, { error() {} },
-      async () => null, 'tenant-chain', () => false, (w) => w);
+      async () => null, 'tenant-chain', 'job-streaks', W.jobStreaksText, () => false, (w) => w);
     await send({ SLACK_BOT_TOKEN: 't', AIRTABLE_PAT: 'p' });
     expect(posts).toHaveLength(2);
     expect(posts[1].some(b => b.text && /HARD DEADLINES/.test(b.text.text))).toBe(false);
