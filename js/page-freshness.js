@@ -74,9 +74,18 @@
 
     let checkedAt = 0, stale = false, reloading = false, pending = null;
 
+    // The check runs inside an approval's save lock, so it may never wait for ever (finding
+    // 20261029-agent-dispatch-1129): past this limit it counts as "could not be checked", like any
+    // other failed check, and the save goes ahead.
+    const ASK_TIMEOUT_MS = 8000;
+
     async function ask(mine, opts) {
+        const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ctl ? setTimeout(() => ctl.abort(), opts.timeoutMs || ASK_TIMEOUT_MS) : null;
         try {
-            const r = await (opts.fetch || root.fetch)(freshUrl(root.location), { method: 'HEAD', cache: 'no-store' });
+            const init = { method: 'HEAD', cache: 'no-store' };
+            if (ctl) init.signal = ctl.signal;
+            const r = await (opts.fetch || root.fetch)(freshUrl(root.location), init);
             const live = r && r.ok ? etagBytes(r.headers.get('etag')) : 0;
             if (live > 0 && live !== mine) {
                 if (reloadedJustNow()) {
@@ -87,6 +96,8 @@
             }
         } catch (e) {
             console.warn('page freshness: the live copy could not be checked', e);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
         return stale;
     }
