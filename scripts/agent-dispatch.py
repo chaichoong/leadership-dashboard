@@ -113,6 +113,8 @@ from agent_email_format import (  # noqa: E402
     REDIRECT_BODY,
     RULE_STAMP,
     rule_send_problem,
+    room_enquiry_send_problem,
+    room_enquiry_task,
     TRIAL_ACTING_SHAPE_RE,
     SIGN_AS_KEVIN,
     sign_as_kevin,
@@ -3533,6 +3535,9 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
         return card("spend", f"SPEND £{amount:,.2f} is over the money rule "
                              f"(£{DECISION_MONEY['inform']}): a card with the figure")
 
+    if (dup or handled) and room_enquiry_task(name):
+        return card("close: duplicate" if dup else "close: already handled",
+                    "each person who asks about a room is answered on their own task, so one is never closed on another's")
     if dup:
         keeper_id = dup.group(1)
         if keeper_id == task_id:
@@ -3693,6 +3698,25 @@ def decision_level(output, task_type, task_rec, fetch=None, agent_banner=None,
                 return act("quote request", "send-rule",
                            f"{certificate_type(name)} quote request, coverage checked, from "
                            "info@ signed Agile Lets (Kevin, 17 Sep and 26 Nov 2026)", rule="quote-request")
+
+    # THE ROOM ENQUIRY REPLY (Kevin, 1 Dec 2026, build recOGFYwu0YZUiy3B): one approved sentence to one OpenRent or
+    # Dssmove enquirer about 6 Chedburgh Place. Anything else on such a task is a card, saying why.
+    if task_type == "Correspondence" and room_enquiry_task(name):
+        try:
+            mail = parse_email_output(out)
+        except EmailFormatError:
+            mail = None
+        if mail:
+            problem = room_enquiry_send_problem(
+                mail, {"name": name, "notes": notes, "description": desc,
+                       "inboundSender": tf.get(AF["inboundSender"]),
+                       "inboundContent": tf.get(AF["inboundContent"]), "taskType": "Correspondence"},
+                require_stamp=False)
+            if problem:
+                return card("room enquiry reply", problem)
+            site = "OpenRent" if "openrent" in str(tf.get(AF["inboundSender"])).lower() else "Dssmove"
+            return act("room enquiry reply", "send-rule",
+                       f"{site} enquiry, fixed reply approved by Kevin 1 Dec 2026", rule="room-enquiry")
 
     roy_answer, roy_done = ROY_ANSWER_RE.match(body), ROY_DONE_RE.match(body)
     if roy_answer or roy_done:

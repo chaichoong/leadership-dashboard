@@ -116,6 +116,7 @@ from agent_email_format import (  # noqa: E402
     PERSONAL_SENDER,
     RULE_OWN_ADDRESSES,
     ALLOWED_SENDERS,
+    room_enquiry_send_problem,
     rule_send_problem,
     trial_problem,
     ATTACH_EXTENSIONS as FMT_ATTACH_EXTENSIONS,
@@ -147,6 +148,8 @@ AF = {
     "notes":           "fldR7apBzSp3oxFxz",
     # Read only by a rule send (17 Sep 2026): a redirect goes to this address alone.
     "inboundSender":   "fldzf4xlbrQuktx0i",
+    # Read only by the room enquiry rule (1 Jan 2027): the enquiry email's own words.
+    "inboundContent":  "fldiSNijdCy5GXuzL",
     # The two marks only a real approval leaves (finding 20260922-agent-dispatch-572).
     "sentForApprovalBy": "fld30Yw8SWYVp049g",
     "approvedAt":        "fldr4Mvf2RzKvhZhi",
@@ -425,6 +428,37 @@ def mailout_same_body_problem(task_id, mail):
                         "has to say in its own words what is different, on a card Kevin approves. Never change "
                         "the subject to get past this")
     return ""
+
+
+def room_reply_already_sent(mail):
+    """Why the room enquiry reply may not go to this person, or "": any email from any task already went, or may
+    have gone, to this address (Kevin, 1 Dec 2026: each NEW person once; a later message is a card). A send that
+    failed or was cleared never left, so it does not count, and it never undoes an earlier one that did."""
+    to = {str(a).strip().lower() for a in mail.get("to") or []}
+    went, open_intents = [], {}
+    try:
+        with open(SENT_LEDGER) as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                one = str(row.get("recipient") or "").strip().lower()
+                if ledger_kind(row) != "send" and not one:
+                    continue
+                key, event = (row.get("task"), one), row.get("event")
+                people = {str(a).strip().lower() for a in (row.get("to") or []) + (row.get("cc") or [])} | {one}
+                if event in ("failed", "intent-cleared"):
+                    open_intents.pop(key, None)
+                elif event == "uncertain" and key in open_intents:
+                    went.append(str(open_intents.pop(key)))
+                elif to & people and event == "intent":
+                    open_intents[key] = row.get("ts")
+                elif to & people:
+                    went.append(str(row.get("ts")))
+    except FileNotFoundError:
+        return ""
+    went += [str(ts) for ts in open_intents.values()]
+    return f"this person was already emailed at {max(went)}, and the fixed reply is for a first message only" if went else ""
 
 
 def subject_key(value):
@@ -1029,10 +1063,15 @@ def load_approved(task_id, require_approval=True, rule=None):
         if not output.strip():
             sys.exit(f"ERROR: task {task_id} has an empty Agent Output")
         parsed = parse_output(output, task_id)
-        problem = rule_send_problem(rule, parsed, {
-            "name": f.get(AF["name"], ""), "notes": f.get(AF["notes"], ""),
-            "inboundSender": f.get(AF["inboundSender"], ""),
-            "taskType": sel(f.get(AF["taskType"]))})
+        task = {"name": f.get(AF["name"], ""), "notes": f.get(AF["notes"], ""),
+                "description": f.get(AF["description"], ""),
+                "inboundSender": f.get(AF["inboundSender"], ""),
+                "inboundContent": f.get(AF["inboundContent"], ""),
+                "taskType": sel(f.get(AF["taskType"]))}
+        if rule == "room-enquiry":
+            problem = room_enquiry_send_problem(parsed, task) or room_reply_already_sent(parsed)
+        else:
+            problem = rule_send_problem(rule, parsed, task)
         if problem:
             sys.exit(f"REFUSED: task {task_id} does not qualify for the {rule!r} rule: "
                      f"{problem}. It needs Kevin's approval.")
@@ -1240,9 +1279,13 @@ def send_lock(task_id, wait=True):
 
 def cmd_send(args):
     lock = send_lock(args.task) if not getattr(args, "dry_run", False) else None
+    # Two tasks for one person must not both pass the "already emailed" check, so room replies go one at a time.
+    room = send_lock("room-enquiry") if lock and getattr(args, "rule", None) == "room-enquiry" else None
     try:
         return _cmd_send(args)
     finally:
+        if room:
+            room.close()
         if lock:
             lock.close()
 
@@ -2332,6 +2375,39 @@ def cmd_selftest(args):
                       "Kind regards,\nAgile Lets", "Kind regards,\nRoy Lavin\nAgile Lets")}, q_task) != ""))
     cases.append(("rule: quote never to our own address",
                   rule_send_problem("quote-request", {**q, "to": ["kevin@runpreneur.org.uk"]}, q_task) != ""))
+    from agent_email_format import ROOM_ENQUIRY_BODY, room_enquirer_verified
+    relay = "fixture-thread-1@user.openrent.com"
+    r_task = {"name": "INBOUND: room enquiry on OpenRent", "notes": RULE_STAMP + ": room-enquiry",
+              "description": "Advert: room at 6 Chedburgh Place. Is it available?",
+              "inboundSender": f"Sam <{relay}>", "taskType": "Correspondence"}
+    r = {"to": [relay], "cc": [], "from": "info@agilelets.co.uk", "subject": "Re: Room enquiry",
+         "body": ROOM_ENQUIRY_BODY, "attach": None}
+
+    def room(mail=None, task=None):
+        return room_enquiry_send_problem({**r, **(mail or {})}, {**r_task, **(task or {})},
+                                         search=lambda q: {"messages": []})
+    cases.append(("rule: room enquiry qualifies", room() == ""))
+    cases.append(("rule: room enquiry body one word off refused",
+                  room({"body": ROOM_ENQUIRY_BODY.replace("two-minute", "short")}) != ""))
+    cases.append(("rule: room enquiry only from info@", room({"from": "kevinbrittain@gmail.com"}) != ""))
+    cases.append(("rule: room enquiry needs the task name", room(task={"name": "INBOUND: a question about a room"}) != ""))
+    cases.append(("rule: room enquiry to one person", room({"to": [relay, "two@example.com"]}) != ""))
+    cases.append(("rule: room enquiry never to our own address",
+                  room({"to": ["info@agilelets.co.uk"]}, {"inboundSender": "info@agilelets.co.uk"}) != ""))
+    cases.append(("rule: room enquiry with a second enquirer refused",
+                  room(task={"description": r_task["description"] + " And fixture-thread-2@user.openrent.com"})
+                  == "more than one person on this task"))
+    cases.append(("rule: room enquiry must name Chedburgh, the fixed reply itself not counted",
+                  "does not name Chedburgh" in room(task={"description": "A room. " + ROOM_ENQUIRY_BODY})))
+
+    def broken(q):
+        raise RuntimeError("HTTP 503")
+    dss = ({**r, "to": ["sam@example.com"]}, {**r_task, "name": "INBOUND: room enquiry on Dssmove",
+                                              "description": r_task["description"] + " Email: sam@example.com",
+                                              "inboundSender": "noreply@dssmove.co.uk"})
+    cases.append(("rule: room enquiry with the mailbox check failing is NOT CHECKED",
+                  room_enquiry_send_problem(*dss, search=broken).startswith("NOT CHECKED")
+                  and room_enquirer_verified("sam@example.com", lambda q: {"error": "x"}) is False))
     cases.append(("rule: unknown rule refused", rule_send_problem("anything", q, q_task) != ""))
     refuses("refuses BCC", "TO: a@b.com\nBCC: x@y.com\nSUBJECT: x\n---\nb")
     refuses("refuses bad address", "TO: not-an-email\nSUBJECT: x\n---\nb")
@@ -2618,8 +2694,8 @@ def main():
 
     s = sub.add_parser("send", help="send an approved Correspondence task")
     s.add_argument("task")
-    s.add_argument("--rule", choices=("redirect", "quote-request"),
-                   help="send with no card under Kevin's 17 Sep 2026 rule; the task "
+    s.add_argument("--rule", choices=("redirect", "quote-request", "room-enquiry"),
+                   help="send with no card under Kevin's 17 Sep or 1 Dec 2026 rule; the task "
                         "is re-checked here and refused unless it qualifies")
     s.add_argument("--dry-run", action="store_true",
                    help="parse, validate and report, but do not send")

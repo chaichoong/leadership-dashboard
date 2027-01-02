@@ -49,6 +49,8 @@ const ESTATE_SCRIPTS = [
   'scripts/freeform_actions.py',
   // 2 Dec 2026: Kevin's recent notes, one file per agent, built by agent-dispatch.py queue (PR 1061)
   'scripts/kevin_notes.py',
+  // 1 Jan 2027: the one email contract, home of the room enquiry rule (approved build recOGFYwu0YZUiy3B)
+  'scripts/agent_email_format.py',
   'scripts/approval_evidence.py',
   'scripts/adobe_sign_link.py',
   'scripts/calendar-write.py',
