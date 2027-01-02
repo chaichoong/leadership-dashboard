@@ -319,6 +319,43 @@ print(json.dumps({"row": rows["recPart"], "paying": res["paying"]}))`);
     expect(r.paying).toBe(0);
   });
 
+  // ── Finding 20261216-agent-dispatch-1715 ──
+  //
+  // 15 Dec 2026: a 93.00 refund WE paid out (Cash Flow Type Outflow) was linked to
+  // the tenancy and summed with a full 897.52 payment. The cycle read 804.52, a
+  // paid-in-full tenant was called paid short, and lane C raises a benefit-cap task
+  // off exactly that figure. Money leaving the account is not rent received. It is
+  // not netted off, and it is not hidden either: a reversed payment read as paid
+  // would be the same mistake the other way round.
+  it('a refund in the same cycle is not netted off the rent, and is said out loud', () => {
+    const r = py(`
+ts = [tenancy("recRefund", 23, 897.52, unit="Unit 4 – 13 Example Place")]
+tx = [paid("recRefund", "2026-09-23", 897.52), paid("recRefund", "2026-09-25", -93.00)]
+res, rows = run(ts, tx)
+print(json.dumps({"row": rows["recRefund"], "paying": res["paying"], "line": res["briefLine"], "full": res["paidFull"]}))`);
+    expect([r.row.light, r.row.lane], r.row.note).toEqual(['green', 'fine']);
+    expect(r.full).toEqual(['recRefund']);
+    expect(r.row.moneyOutInCycle).toBe(93);
+    expect(r.row.note).toContain('£93.00 went back out in the same cycle');
+    expect(r.row.note).toContain('not counted as rent');
+    expect(r.paying).toBe(1);
+    expect(r.line).not.toContain('Paid short');
+  });
+
+  // The other half: a refund must not RESCUE a cycle that really is short.
+  it('a refund does not make a genuinely short cycle read as paid', () => {
+    const r = py(`
+ts = [tenancy("recShortToo", 23, 900.00, unit="Unit 9 – 4 Example Road")]
+tx = [paid("recShortToo", "2026-09-23", 400.00), paid("recShortToo", "2026-09-25", -93.00)]
+res, rows = run(ts, tx)
+print(json.dumps({"row": rows["recShortToo"]}))`);
+    expect([r.row.light, r.row.lane]).toEqual(['amber', 'short']);
+    expect(r.row.got).toBe(400);
+    expect(r.row.moneyOutInCycle).toBe(93);
+    expect(r.row.note).toContain('paid short: £400.00 of £900.00');
+    expect(r.row.note).toContain('£93.00 went back out in the same cycle');
+  });
+
   it('a payment under the rent is paid short: amber, named, still counted as paying', () => {
     const r = py(`
 ts = [tenancy("recShort", 23, 900.00, unit="Unit 9 – 4 Example Road"), tenancy("recAgent", 23, 900.00, tenant="recT_agent"),

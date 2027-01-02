@@ -256,3 +256,91 @@ describe('claude-login-watch: restarts only what Kevin\'s sign-in should bring b
     expect(r.out).toContain('dry run, not restarted');
   });
 });
+
+// ─── The DESKTOP app's own sign-in (finding 20261227-agent-dispatch-1811/1819) ───
+//
+// WHY: the Claude desktop app's sign-in died at 09:05 on 26 Dec 2026. That sign-in
+// is not the CLI's, and it is the one every scheduled task runs on. The app kept
+// running, mac-guard said HEALTHY, this watch said HEALTHY, and daily-ops, the
+// build slot and the afternoon build slot were skipped for four days until Kevin
+// noticed himself. The app writes the refusal into its own log every time.
+//
+// The log lines below copy the real shape of 26 to 30 Dec 2026 (main1.log).
+describe('claude-login-watch: the desktop app sign-in', () => {
+  const appDir = () => join(dir, 'home', 'Library', 'Logs', 'Claude');
+  const appLog = (name, text) => {
+    mkdirSync(appDir(), { recursive: true });
+    writeFileSync(join(appDir(), name), text);
+  };
+  const SKIP = '2027-03-09 07:00:25 [info] [CCDScheduledTasks] Skipping a dispatch: sign_in_required (active=0, limit=0)\n';
+  const STALE = '2027-03-09 06:59:01 [error] [CCD] Failed to warm session local_fake: OAuthError (session_stale_relogin detail=GET /authorize reports this sign-in as too old)\n';
+  const RAN = (when) => `${when} [info] [CCDScheduledTasks] Confirmed task run for: daily-ops\n`;
+  const SPAWN = (when) => `${when} [info] [CCDScheduledTasks] Spawning new session for scheduled task daily-ops { cronExpression: '0 7 * * *' }\n`;
+  const healthy = () => ({ cred: signedInUntil('2027-03-30T10:07:00Z') });
+  const appCalls = (r) => r.calls.filter((c) => c.includes('claude-app-signin-down'));
+
+  it('a skip newer than the last run is BROKEN, with its own reminder, even when the doors are fine', () => {
+    appLog('main.log', RAN('2027-03-08 07:04:03') + SKIP);
+    const r = run(healthy());
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('claude-login: BROKEN');
+    expect(r.out).toContain('every scheduled task is skipped');
+    expect(appCalls(r)).toEqual([
+      expect.stringMatching(/^raise claude-app-signin-down .*Open the Claude app on the Mac mini and sign in again/),
+    ]);
+    // The doors are genuinely fine, so their own reminders are cleared, not raised.
+    expect(raised(r)).toEqual([expect.stringContaining('claude-app-signin-down')]);
+  });
+
+  it('a session_stale_relogin line counts the same as a skip', () => {
+    appLog('main.log', RAN('2027-03-08 07:04:03') + STALE);
+    const r = run(healthy());
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('claude-login: BROKEN');
+    expect(appCalls(r)).toEqual([expect.stringContaining('raise claude-app-signin-down')]);
+  });
+
+  it('a confirmed run after the skip clears it', () => {
+    appLog('main.log', SKIP + RAN('2027-03-09 07:04:03'));
+    const r = run(healthy());
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('claude-login: HEALTHY');
+    expect(appCalls(r)).toEqual(['clear claude-app-signin-down']);
+  });
+
+  // A spawn is only an attempt. On 26 Dec the app spawned nothing and skipped; the
+  // line that proves a run is "Confirmed task run for".
+  it('a spawn with no confirmed run does not clear a skip', () => {
+    appLog('main.log', SKIP + SPAWN('2027-03-09 07:04:02'));
+    const r = run(healthy());
+    expect(r.code).toBe(1);
+    expect(appCalls(r)).toEqual([expect.stringContaining('raise claude-app-signin-down')]);
+  });
+
+  // The app rotates main.log to main1.log. A run recorded in the older file still
+  // counts, and a skip in the newer one still fires.
+  it('reads across a log rotation, newest line wins', () => {
+    appLog('main1.log', RAN('2027-03-08 07:04:03'));
+    appLog('main.log', SKIP);
+    expect(run(healthy()).code).toBe(1);
+    appLog('main.log', SKIP + RAN('2027-03-09 08:00:00'));
+    const back = run(healthy());
+    expect(back.code).toBe(0);
+    expect(appCalls(back)).toEqual(['clear claude-app-signin-down']);
+  });
+
+  // This watch also runs where the Claude app is not installed. No log is not a fault.
+  it('no desktop app log raises and clears nothing', () => {
+    const r = run(healthy());
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('no desktop app log in');
+    expect(appCalls(r)).toEqual([]);
+  });
+
+  it('a dry run reports the app sign-in and raises nothing', () => {
+    appLog('main.log', RAN('2027-03-08 07:04:03') + SKIP);
+    const r = run({ ...healthy(), args: ['--dry-run'] });
+    expect(r.calls).toEqual([]);
+    expect(r.out).toContain('claude-login: BROKEN');
+  });
+});

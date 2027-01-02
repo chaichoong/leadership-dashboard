@@ -224,6 +224,43 @@ print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=$
     expect(JSON.parse(r.stdout)).toEqual([100, 101, 102, 103, 108]);
   });
 
+  // ── Finding 20261213-agent-dispatch-1672 ──
+  //
+  // 8 Dec 2026: a desktop session left three shell wait loops behind, each polling
+  // for a pgrep pattern its own command line matched, so each waited for itself for
+  // ever. Their working folder was the checkout, so every refresh from 8 to 13 Dec
+  // deferred to them and the checkout went five days without one. No run from this
+  // checkout lasts four hours; the test gate, the longest of them, is well under one.
+  it('attack: a process older than any run is an orphan, not a run, and is said out loud', () => {
+    const ps = [
+      '200 1 300 /usr/bin/python3 scripts/merge-pr.py --pr 5',                       // 5 minutes: a real run
+      '201 1 3500 node /x/repo/node_modules/.bin/vitest run tests/a.test.js',        // 58 minutes: still a run
+      '202 1 432000 /bin/zsh -c until pgrep -f merge-pr; do sleep 30; done',         // 5 days: an orphan
+      '203 1 14401 /usr/bin/python3 scripts/estate-status.py',                       // just over 4 hours
+    ].join('\n');
+    const cwds = { 200: '/x/repo', 201: '/x/repo/tests', 202: '/x/repo', 203: '/x/repo' };
+    const r = spawnSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("r", ${JSON.stringify(SCRIPT)}); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=${JSON.stringify(ps)}, cwds={int(k): v for k, v in json.loads(${JSON.stringify(JSON.stringify(cwds))}).items()})]))
+`], { encoding: 'utf8' });
+    expect(JSON.parse(r.stdout.trim())).toEqual([200, 201]);
+    expect(r.stderr).toMatch(/ORPHAN      pid 202 has been here 120\.0 hours/);
+    expect(r.stderr).toMatch(/ORPHAN      pid 203/);
+  });
+
+  // An unknown age must never let a refresh through on its own.
+  it('attack: a ps line with no age column still counts as a live run', () => {
+    const ps = '300 1 /usr/bin/python3 scripts/merge-pr.py --pr 5';
+    const r = spawnSync('python3', ['-c', `
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("r", ${JSON.stringify(SCRIPT)}); r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+print(json.dumps([p for p, _ in r.runs_in_flight("/x/repo", me=999999, ps_text=${JSON.stringify(ps)}, cwds={300: "/x/repo"})]))
+`], { encoding: 'utf8' });
+    expect(r.stderr).toBe('');
+    expect(JSON.parse(r.stdout.trim())).toEqual([300]);
+  });
+
   it('attack: a real `zsh -c "cd <repo> && ..."` run is seen through its working folder', async () => {
     const dir = behindCheckout();
     const other = spawn('/bin/zsh', ['-c', `cd ${JSON.stringify(dir)} && python3 -c "import time; time.sleep(30)"`], { stdio: 'ignore' });

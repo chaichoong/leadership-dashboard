@@ -2306,6 +2306,39 @@ def completed_today(job, ref=None):
     return last
 
 
+def running_today(job, ref=None):
+    """Is `job` part way through a run today? (start mark, no end after it).
+
+    `completed_today` answers a different question — has it FINISHED — and the
+    two are not opposites. A day with no marks at all answers "not finished" to
+    one and "not running" to this one.
+
+    Regression origin: 28 Dec 2026. monday-restart read "no end mark today" as
+    "daily-ops is running", waited 80 minutes for a run that never started
+    (the desktop app was signed out, so nothing was dispatched), then skipped
+    the week's restart (finding 20261230-agent-dispatch-1835).
+    """
+    ref = ref or datetime.now(timezone.utc)
+    today = ref.astimezone(LONDON).date()
+    start = end = None
+    for rec in read_events():
+        if rec.get("job") != job or rec.get("state") != "mark":
+            continue
+        ts = parse_event_ts(rec.get("ts"))
+        if ts is None or ts > ref or ts.astimezone(LONDON).date() != today:
+            continue
+        if is_end_mark(job, rec.get("note")):
+            if end is None or ts > end:
+                end = ts
+        elif start is None or ts > start:
+            start = ts
+    if start is None:
+        return None
+    if end is not None and end >= start:
+        return None
+    return start
+
+
 def status():
     ensure_dirs()
     break_stale_lock()
@@ -2471,6 +2504,13 @@ def main(argv=None):
     sp.add_argument("--now", default=None,
                     help="ISO timestamp to evaluate against, for back-testing")
 
+    # "Is it running right now?", which is NOT the opposite of rantoday: a day
+    # with no marks at all is neither finished nor running (28 Dec 2026).
+    sp = sub.add_parser("runningtoday")
+    sp.add_argument("job")
+    sp.add_argument("--now", default=None,
+                    help="ISO timestamp to evaluate against, for back-testing")
+
     argv = list(sys.argv[1:] if argv is None else argv)
     trailing = []
     if "--" in argv:
@@ -2531,6 +2571,21 @@ def main(argv=None):
             return EX_SKIPPED
         print("%s: no end mark today, safe to start" % a.job)
         return EX_OK
+    if a.cmd == "runningtoday":
+        ref = None
+        if a.now:
+            ref = parse_event_ts(a.now)
+            if ref is None:
+                print("ERROR: --now is not a readable ISO timestamp: %s" % a.now,
+                      file=sys.stderr)
+                return EX_USAGE
+        live = running_today(a.job, ref)
+        if live:
+            print("%s: RUNNING (start mark at %s London, no end after it)"
+                  % (a.job, live.astimezone(LONDON).strftime("%Y-%m-%d %H:%M")))
+            return EX_OK
+        print("%s: not running (no start mark today, or its run has ended)" % a.job)
+        return EX_SKIPPED
     if a.cmd == "mark":
         note = a.note
         if getattr(a, "end", False) and not is_end_mark(a.job, note):

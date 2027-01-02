@@ -320,6 +320,10 @@ fi
 #    two days unseen the same way). claude-login-watch.py reads the end date,
 #    puts a reminder on Kevin's phone 7 days ahead or the moment it breaks, and
 #    restarts the doors once he has signed back in. A dry run only reports.
+#    Since 27 Dec 2026 it also reads the DESKTOP app's own sign-in, a separate
+#    one that every scheduled task runs on: it died at 09:05 on 26 Dec 2026 and
+#    daily-ops and both build slots were skipped for four days while this step
+#    said HEALTHY, because the CLI sign-in it read was still valid.
 CLAUDE_LOGIN_RED=0
 LOGIN_VERDICT=""
 if [ -f "$HERE_DIR/claude-login-watch.py" ]; then

@@ -697,6 +697,56 @@ describe('rantoday', () => {
     const marks = events().filter((e) => e.state === 'mark');
     expect(marks.at(-1).note).toBe('end');
   });
+
+  // ── runningtoday: a DIFFERENT question (finding 20261230-agent-dispatch-1835) ──
+  //
+  // 28 Dec 2026: monday-restart asked rantoday whether daily-ops was busy. The
+  // desktop app was signed out, daily-ops was never dispatched, and it stamped
+  // nothing at all. rantoday answered "no end mark today, safe to start" (exit
+  // 0), which the restart read as "still running": it waited 80 minutes for a
+  // run that did not exist, then skipped the week. "Has it finished" and "is it
+  // running" are not opposites, and a day with no marks answers no to both.
+  it('a day with no marks at all is NOT running, though it has not finished either', () => {
+    withEvents([mark('2026-08-19T14:12:19.316Z', 'end')]);   // yesterday's run, nothing today
+    expect(run(['rantoday', 'daily-ops', '--now', '2026-08-20T07:25:00Z']).code).toBe(0);
+    const live = run(['runningtoday', 'daily-ops', '--now', '2026-08-20T07:25:00Z']);
+    expect(live.code).toBe(3);
+    expect(live.stdout).toMatch(/not running/);
+  });
+
+  it('a start mark with no end is running', () => {
+    withEvents([mark('2026-08-20T06:06:35.274Z')]);
+    const live = run(['runningtoday', 'daily-ops', '--now', '2026-08-20T07:25:00Z']);
+    expect(live.code).toBe(0);
+    expect(live.stdout).toMatch(/RUNNING/);
+  });
+
+  it('a start then an end is not running', () => {
+    withEvents([
+      mark('2026-08-20T06:06:35.274Z'),
+      mark('2026-08-20T07:00:00.000Z', 'end'),
+    ]);
+    expect(run(['runningtoday', 'daily-ops', '--now', '2026-08-20T07:25:00Z']).code).toBe(3);
+  });
+
+  // A second run after an end mark: the newest start wins, so it is running again.
+  it('a start AFTER an end is running again', () => {
+    withEvents([
+      mark('2026-08-20T06:06:35.274Z'),
+      mark('2026-08-20T07:00:00.000Z', 'end'),
+      mark('2026-08-20T07:10:00.000Z'),
+    ]);
+    expect(run(['runningtoday', 'daily-ops', '--now', '2026-08-20T07:25:00Z']).code).toBe(0);
+  });
+
+  it("another job's start mark never reads as this one running", () => {
+    withEvents([mark('2026-08-20T06:00:00.000Z', '', 'prod-sweep')]);
+    expect(run(['runningtoday', 'daily-ops', '--now', '2026-08-20T09:00:00Z']).code).toBe(3);
+  });
+
+  it('an empty history is not running', () => {
+    expect(run(['runningtoday', 'daily-ops', '--now', '2026-08-20T09:00:00Z']).code).toBe(3);
+  });
 });
 
 // ---------------------------------------------------------------------------

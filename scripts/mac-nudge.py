@@ -20,15 +20,21 @@ THE RULES
   reminder says to get that repaired first.
 
 Usage:
-  mac-nudge.py raise <memory|restart|claude-login|claude-login-down> "what is wrong"
-  mac-nudge.py clear <memory|restart|claude-login|claude-login-down>
-  mac-nudge.py again <memory|restart|claude-login|claude-login-down>   # raise the last reason again, if one is on file
+  mac-nudge.py raise <memory|restart|claude-login|claude-login-down|claude-app-signin-down> "what is wrong"
+  mac-nudge.py clear <memory|restart|claude-login|claude-login-down|claude-app-signin-down>
+  mac-nudge.py again <memory|restart|claude-login|claude-login-down|claude-app-signin-down>   # raise the last reason again, if one is on file
 
 claude-login and claude-login-down (22 Dec 2026) are raised by claude-login-watch.py,
 from mac-guard.sh: the Mac's own Claude sign-in, which every phone door runs on, is
 near its end date (claude-login) or gone (claude-login-down, a key of its own so the
 break pings even while the earlier reminder is still open). Neither is a restart problem, so the broken-launchd-file wording that
 turns a reminder into "repair, then restart" never applies to it.
+
+claude-app-signin-down (27 Dec 2026) is a THIRD, separate sign-in: the Claude
+desktop app's own, which every scheduled task runs on. It died at 09:05 on
+26 Dec 2026 and daily-ops and both build slots were skipped for four days while
+the CLI sign-in above stayed valid, so nothing went red. Its remedy is its own
+too: sign in inside the app on the Mac mini, not `claude auth login`.
 """
 import datetime as dt
 import fcntl
@@ -50,6 +56,7 @@ TITLES = {
     "restart": "Restart the Mac mini: its weekly restart did not happen",
     "claude-login": "Renew the Mac mini's Claude sign-in: 1 minute at the Mac",
     "claude-login-down": "Your phone's agent chats are down: renew the Mac mini's Claude sign-in",
+    "claude-app-signin-down": "Sign in to the Claude app on the Mac mini: scheduled tasks are skipped",
 }
 # Problems whose fix is a restart. Only these get the "repair the launchd file
 # first" wording, because a restart is what would switch a broken job off.

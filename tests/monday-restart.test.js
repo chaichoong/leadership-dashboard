@@ -102,6 +102,32 @@ describe('monday-restart: readings and guard rails', () => {
     it('waits for a Claude app session that wrote in the last 10 minutes', () =>
       expect(busy(3, '', 'yes')).toBe('a Claude session'));
     it('does not wait for its own wrapper', () => expect(busy(3, wrapped('monday-restart'))).toBe(''));
+
+    // ── Finding 20261230-agent-dispatch-1835 ──
+    //
+    // 28 Dec 2026: the Claude desktop app was signed out, so daily-ops was never
+    // dispatched and stamped nothing at all. That day answers exit 0 to rantoday
+    // ("no end mark today, safe to start") and exit 3 to runningtoday ("not
+    // running"). busy_work asked rantoday, read 0 as "still running", waited 80
+    // minutes for a run that did not exist and then skipped the week's restart.
+    // The two answers are separated here on purpose, so only the right question
+    // gives the right verdict.
+    const asked = (running, ran) => execFileSync('bash', ['-c', `
+      HERE_DIR=/x
+      python3 () { case "$*" in *runningtoday*) return "$RUNNING";; *rantoday*) return "$RAN";; esac; return 1; }
+      pgrep () { return 1; }
+      find () { return 0; }
+      ${pick(/busy_work \(\) \{[\s\S]*?\n\}/)}
+      busy_work`], { encoding: 'utf8', env: { ...process.env, RUNNING: String(running), RAN: String(ran) } }).trim();
+
+    it('a day daily-ops never started is not busy, though it has not finished', () =>
+      expect(asked(3, 0)).toBe(''));
+    it('a day daily-ops is part way through is busy', () =>
+      expect(asked(0, 0)).toBe('daily-ops'));
+    it('a day daily-ops started and finished is not busy', () =>
+      expect(asked(3, 3)).toBe(''));
+    it('an unreadable queue still counts as busy, so no restart slips through', () =>
+      expect(asked(1, 1)).toBe('daily-ops'));
   });
 
   it('writes the marker after the VM stops, right before the restart command', () => {

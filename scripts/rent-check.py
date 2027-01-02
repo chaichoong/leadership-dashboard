@@ -531,12 +531,35 @@ def bank_view(feed, payments):
     return (min(days) if all(days) else None), why
 
 
+def cycle_window(cycle, due_day):
+    """One rent cycle's window: EARLY_PAY_DAYS before its due day up to the same point before the next."""
+    return cycle - timedelta(days=EARLY_PAY_DAYS), next_due(cycle, due_day) - timedelta(days=EARLY_PAY_DAYS)
+
+
 def cycle_money(payments, cycle, due_day):
-    """What arrived for one rent cycle: payments from EARLY_PAY_DAYS before its due day up to the
-    same point before the next one."""
-    lo = cycle - timedelta(days=EARLY_PAY_DAYS)
-    hi = next_due(cycle, due_day) - timedelta(days=EARLY_PAY_DAYS)
-    return sum(p["amount"] for p in payments if lo <= p["day"] < hi)
+    """What ARRIVED for one rent cycle. Money in only.
+
+    A line linked to a tenancy is not always rent coming in. On 15 Dec 2026 a
+    93.00 refund we paid out (rec6e4fC5MrnUty23, Cash Flow Type Outflow) was
+    summed with a full 897.52 payment and read as 804.52: a paid-in-full tenancy
+    was called paid short, and lane C raises a benefit-cap task off that figure
+    (finding 20261216-agent-dispatch-1715). Money leaving the account is never
+    rent received, so it is not netted off here. It is not hidden either:
+    cycle_out reports it on the row and in the note.
+    """
+    lo, hi = cycle_window(cycle, due_day)
+    return sum(p["amount"] for p in payments if lo <= p["day"] < hi and p["amount"] > 0)
+
+
+def cycle_out(payments, cycle, due_day):
+    """What went back OUT in one rent cycle, as a positive number. A refund, or a payment reversed.
+
+    Reported rather than netted off: netting it made a paid tenancy read short, and
+    hiding it would make a reversed payment read as paid. Either way the figure is
+    said out loud and a person decides.
+    """
+    lo, hi = cycle_window(cycle, due_day)
+    return -sum(p["amount"] for p in payments if lo <= p["day"] < hi and p["amount"] < 0)
 
 
 def short_by(payments, cycle, rent, start, due_day):
@@ -650,8 +673,15 @@ def _judge(rec, tenants, payments, day, feed, pre_slate, late_before, nil, said)
         cycle = prev_due(cycle, due_day)
     judged = newest is not None and not late and cycle >= start
     # An agent-managed rent arrives net of fees and in shares, so its amount is not weighed.
-    got = short_by(payments, cycle, rent, start, due_day) if judged and row["type"] != AGENT_MANAGED else None
+    weighed = judged and row["type"] != AGENT_MANAGED
+    got = short_by(payments, cycle, rent, start, due_day) if weighed else None
     part = "" if got is None else f"{money(got)} of {money(rent)}"
+    # Money that went back out in the same cycle: never netted off the rent, never hidden either.
+    went_out = cycle_out(payments, cycle, due_day) if weighed else 0.0
+    if went_out:
+        row = dict(row, moneyOutInCycle=round(went_out, 2))
+        said = f"{money(went_out)} went back out in the same cycle (a refund or a reversed payment), not counted as rent"
+        part = f"{part}, {said}" if part else said
 
     def cannot_tell():
         """Why an overdue tenancy cannot be called late today, or nothing."""
@@ -707,8 +737,14 @@ def _judge(rec, tenants, payments, day, feed, pre_slate, late_before, nil, said)
         return dict(row, light="amber", lane="short", paying=True, got=got, cycle=cycle.isoformat(),
                     note=f"paid short: {part}, {last}")
     # Paid in full is said only of a rent cycle weighed on a trusted feed (lane C's full-payer claim reads it).
+    note = last if newest else f"first rent due {owed.strftime('%-d %b')}"
+    # A refund or a reversal against a tenancy is shown even when the rent is paid:
+    # green rows are otherwise left out of the report, and a figure nobody sees is
+    # the same as one that was netted off (finding 20261216-agent-dispatch-1715).
+    if went_out and newest:
+        note = f"{note}, {said}"
     return dict(row, light="green", lane="fine", paying=True, full=bool(judged and got is None and trusted),
-                note=last if newest else f"first rent due {owed.strftime('%-d %b')}")
+                note=note, **({"listed": True} if went_out and newest else {}))
 
 
 def assess(data, day, now):

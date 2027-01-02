@@ -110,10 +110,18 @@ broken_plist () {
 }
 busy_work () {
   local pat live rc
-  # daily-ops runs inside the Claude app, so no process pattern sees it. Its end
-  # mark does: rantoday exits 3 once today's run has finished. Anything else,
-  # an error included, counts as still running.
-  python3 "$HERE_DIR/job-queue.py" rantoday daily-ops >/dev/null 2>&1; rc=$?
+  # daily-ops runs inside the Claude app, so no process pattern sees it. Its
+  # marks do: runningtoday exits 0 while today has a start mark with no end
+  # after it, and 3 when it is not running — which includes a day with no marks
+  # at all. Anything else, an error or an older job-queue.py included, counts as
+  # still running, so an unreadable queue never lets a restart through.
+  #
+  # 28 Dec 2026: this used rantoday, which answers "has it FINISHED". The
+  # desktop app was signed out, so daily-ops was never dispatched and stamped
+  # nothing. "No end mark today" read as "still running", the restart waited 80
+  # minutes for a run that did not exist and then skipped the whole week
+  # (finding 20261230-agent-dispatch-1835).
+  python3 "$HERE_DIR/job-queue.py" runningtoday daily-ops >/dev/null 2>&1; rc=$?
   if [ "$rc" -ne 3 ]; then echo "daily-ops"; return; fi
   # Every scheduled job runs under run-job.sh, except this one's own wrapper.
   live=$(pgrep -fl "tools/run-job.sh " 2>/dev/null | grep -v "run-job.sh monday-restart" \

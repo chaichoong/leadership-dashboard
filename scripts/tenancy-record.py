@@ -835,12 +835,26 @@ def cmd_onboard(a):
     # refused as "already on record" and never created twice (independent review, 9 Oct 2026).
     made = [r.get("tenantId") for r in rows if r.get("kind") == "tenant-created" and r.get("mail") == mail]
     reuse = next((t for t in reversed(made) if t in people), None)
+    # Two people can share one inbox. 5 Dalham Place, 23 Dec 2026: David Kemp was
+    # onboarded from his own signed agreement, then Shelley Ebbage's onboard was
+    # refused on his email address alone and her tenancy never landed (finding
+    # 20261223-agent-dispatch-1789). So a shared email refuses only when nothing
+    # proves the other tenant is a different person: the name matching is always a
+    # refusal, and an email match is a refusal unless THIS door created that tenant
+    # from a DIFFERENT signed agreement, which is the proof.
+    created_for = {r.get("tenantId"): r.get("mail") for r in rows
+                   if r.get("kind") == "tenant-created" and r.get("tenantId")}
     for tid, (tname, temail) in people.items():
         if tid == reuse:
             continue
-        if (temail and temail.lower() == email.lower()) or rsc.same_person(tname, ag["name"]):
+        if rsc.same_person(tname, ag["name"]):
             raise Refused(f"tenant {tid} ({tname}) is already on record: a returning tenant or a rent change is not "
                           "an onboarding (rent-change, or a card for Kevin)")
+        if temail and temail.lower() == email.lower():
+            other = created_for.get(tid)
+            if not (other and other != mail):
+                raise Refused(f"tenant {tid} ({tname}) already holds {email}: this door cannot tell whether that is the "
+                              f"same person under another name or someone sharing the inbox (a card for Kevin)")
     others = live_on_unit(a.unit, tys, today)
     if others:
         if a.replace not in others or len(others) > 1:
