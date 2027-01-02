@@ -834,10 +834,10 @@ h2 { font-size: var(--fs-lg); font-weight: var(--fw-semibold); margin: 0 0 var(-
     keepFocus(renderScores);
   }
   // From a booking: the players filled in, and the form brought into view. Tapped again while that form is
-  // open, it only brings it back into view: the games already typed stay.
+  // open, it only brings it back into view: the games already typed stay. A form left on another day starts again.
   function showScoreForm(kind, a, b) {
     const f = scoreForm;
-    if (!(f && f.kind === kind && String([f.a, f.b]) === String([a, b]))) openScoreForm(kind, a, b);
+    if (!(f && f.on === S.today && f.kind === kind && String([f.a, f.b]) === String([a, b]))) openScoreForm(kind, a, b);
     const box = $('score-box');
     if (box) box.scrollIntoView({ block: 'center' });
   }

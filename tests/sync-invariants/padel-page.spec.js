@@ -1620,6 +1620,11 @@ test.describe('padel page: shown = server truth + unsent changes', () => {
       expect(store.matchdayBodies).toEqual([]);
       await page.locator(`[data-singles-score="${SLOT()}"]`).click();    // once saved, a tap opens an empty form
       await expect(page.locator('[data-sf="s0a"]')).toHaveValue('');
+      await page.locator('[data-sf="s0a"]').fill('4');
+      await page.locator('#score-day').selectOption({ label: 'Yesterday' });   // as a form left open overnight reads
+      await page.locator(`[data-singles-score="${SLOT()}"]`).click();
+      await expect(page.locator('#score-day')).toHaveValue(today());    // this booking is today's: a fresh form, never the other day's
+      await expect(page.locator('[data-sf="s0a"]')).toHaveValue('');
       store.removedIds.add(3);                                          // taken off the list: named, with no button that cannot save
       await page.reload();
       await page.locator(`[data-day="${today()}"]`).click();
