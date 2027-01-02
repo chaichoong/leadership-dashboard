@@ -46,6 +46,7 @@ WHAT IT NEVER DOES
   Payment Status takes only In Payment, CFV or CFV Actioned: a Void goes through move-out below, which runs
   the six-question gate (airtable-tenancy-ender skill) in code. It ends a tenancy, voids a unit, creates a
   tenancy or a tenant, or touches a tenant record ONLY in move-out, reinstate, onboard and rent-change below.
+  The only Transactions field it writes is the Tenancy link, in link-payment (a blank link only) and rent-change.
 
 THE MOVE-OUT DOOR (move-out; finding 20261118-agent-dispatch-1345)
   On 18 Nov 2026 Kevin approved a move-out as-is and there was no door for it: no command here, a rule
@@ -122,6 +123,9 @@ USAGE
                                                           a letting agent's statement shows no payout for the
                                                           rent due on D (Agent-Managed only; no approval, a
                                                           dated comment the rent check reads: finding 1354)
+  tenancy-record.py link-payment TENANCY --transaction TX --task T --why "..."
+                                                          a reconciled money-in bank line with no tenancy: links it
+                                                          (no approval; the task names the tenancy)
   tenancy-record.py onboard --task T --unit RU --due-day N --type "Universal Credit" --email E [--replace TENANCY]
                                                           a NEW tenant from a signed agreement
   tenancy-record.py rent-change OLD --task T              a continuing tenant's new rent = a NEW tenancy
@@ -604,6 +608,73 @@ def cmd_nil_statement(a):
             "commented": c.get("id")}
 
 
+def link_payment_problem(tenancy, line):
+    """'' when this bank line can be this tenancy's rent, else why not. `line` is its fields, keyed by field id."""
+    others = [x for x in (line.get(TX_TENANCY) or []) if x != tenancy["id"]]
+    if others:
+        return (f"it is already linked to another tenancy ({', '.join(others)}): a wrong link is Kevin's to change, "
+                "so put it on a card")
+    amount = line.get(TX_AMOUNT)
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not amount > 0:
+        return f"its amount reads {'blank' if amount is None else amount}: only money in can be rent"
+    if line.get(TX_RECONCILED) is not True:
+        return "it is not reconciled: that is the Bookkeeper's job, and the rent check ignores the line until it is done"
+    if (line.get(TX_SPLIT_COUNT) or 0) > 1:
+        return "it is a split parent: link the split part that is the rent"
+    day = rc.parse_day(line.get(TX_DATE))
+    if not day:
+        return "its date is blank or unreadable"
+    start = rc.parse_day((tenancy.get("fields") or {}).get(rc.TY["start"]))
+    if start and day < start - timedelta(days=LINK_EARLY_DAYS):
+        return (f"it is dated {day.isoformat()}, more than {LINK_EARLY_DAYS} days before the tenancy began "
+                f"({start.isoformat()}), so it belongs to someone else")
+    return ""
+
+
+def cmd_link_payment(a):
+    """Link a reconciled money-in bank line that has no tenancy to this one. On 3 Dec 2026 two rent payments were
+    reconciled with no Tenancy link, so the rent check counted the rent unpaid, and no door wrote that link. It needs
+    no approval: like a comment, it records what the bank already shows, on a task that names the tenancy. It fills a
+    blank link only, never overwrites or appends."""
+    tenancy, task = gate(a.tenancy, a.task)
+    if not REC_RE.fullmatch(a.transaction or ""):
+        raise Refused(f"--transaction {a.transaction!r} is not a record id")
+    fields = [TX_TENANCY, TX_DATE, TX_AMOUNT, TX_RECONCILED, TX_NAME, TX_SPLIT_COUNT]
+    line = _strict_one(rc.T_TX, a.transaction, fields, "bank line").get("fields") or {}
+    why = link_payment_problem(tenancy, line)
+    if why:
+        raise Refused(f"bank line {a.transaction} is not linked to tenancy {a.tenancy}: {why}")
+    if line.get(TX_TENANCY) == [a.tenancy]:
+        return {"tenancy": a.tenancy, "transaction": a.transaction, "unchanged": "already linked to this tenancy"}
+    day, amount = rc.parse_day(line[TX_DATE]), line[TX_AMOUNT]
+    end = rc.parse_day((tenancy.get("fields") or {}).get(rc.TY["end"]))
+    text = (f"{stamp()}: bank line {a.transaction} of {long_text(day)} for £{amount:,.2f} "
+            f"({one_line(line.get(TX_NAME))[:80]}) linked to this tenancy"
+            + (" (paid after the tenancy ended)" if end and day > end else "")
+            + f" by the Accounts Receivable agent, so the rent check counts it, task {task['id']} ({task_label(task)}). "
+              f"Why: {one_line(a.why)}")
+    out = {"tenancy": a.tenancy, "transaction": a.transaction, "date": day.isoformat(), "amount": amount}
+    if a.dry_run:
+        return dict(out, **{"from": "blank", "to": a.tenancy, "dryRun": True})
+    rc.api("PATCH", f"{rc.T_TX}/{a.transaction}", {"fields": {TX_TENANCY: [a.tenancy]}})
+    try:
+        back = (_strict_one(rc.T_TX, a.transaction, [TX_TENANCY], "bank line").get("fields") or {}).get(TX_TENANCY)
+        reads = "" if back == [a.tenancy] else f"its Tenancy reads {back!r} after writing {a.tenancy}: the link did not land"
+    except Refused as e:                                     # the write was sent, so "nothing is written" would be untrue
+        reads = f"the link was sent but could not be read back ({e}): run the same command again to check it"
+    if reads:
+        ledger(dict(out, kind="unlanded", task=task["id"], problem=reads))
+        raise RuntimeError(f"bank line {a.transaction}: {reads}")
+    out.update(linked=True, task=task["id"])
+    ledger(dict(out, kind="link-payment", why=a.why))
+    try:
+        post_comment(a.tenancy, text)
+        out["commented"] = True
+    except Exception as e:                                   # noqa: BLE001 — the write stands; said loudly
+        out["commentProblem"] = f"the bank line was linked but the tenancy comment failed: {str(e)[:200]}"
+    return out
+
+
 # ─── move-in and rent change ─────────────────────────────────────────
 T_UNITS = "tblM3mZCR5kiEdWMj"
 UNIT_NAME = "fldr8sliyu8h2jw9t"         # Rental Units: Rental Unit (the primary field, "Unit 1 – 18 Example Road")
@@ -621,6 +692,12 @@ TY_IN = {"customers": rc.TY["tenants"], "unit": "fld7cjLLEHKAx49OK", "frequency"
 # The links a unit carries on each of its tenancies (the 5 Oct 2026 rent-change recipe): copied, never invented.
 UNIT_LINKS = ("metrics", "fixedCost", "maintenance", "cashflow")
 TX_TENANCY, TX_DATE = rc.TX["tenancy"], rc.TX["date"]
+# What link-payment reads on a bank line. Kept here, not in rc.TX, whose values feed the rent check's own reads.
+TX_AMOUNT = rc.TX["amount"]             # Transactions: Report Amount (js/config.js F.txReportAmount)
+TX_RECONCILED = "fldxKX1IbIFcAOnn5"     # js/config.js F.txReconciled
+TX_NAME = "fldsbuAJCTsXHug4C"           # *Name, the bank text (js/config.js F.txName)
+TX_SPLIT_COUNT = "fld20FWX7yjM8P2Kz"    # js/config.js F.txSplitCount
+LINK_EARLY_DAYS = 31                    # how far before a tenancy's start its first payment can land
 PAY_TYPES = ("Universal Credit", "Working", "Agent-Managed")
 EMAIL_RE = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
 AGREEMENT_LINE_RE = re.compile(r"^(AGREEMENT (?:NAME|RENT|START|HOUSE)):[ \t]*(.*?)[ \t]*$", re.M)
@@ -1292,7 +1369,8 @@ ACTIVE, OCCUPIED = "Active", "Occupied"
 # Every field this door writes, by the name Kevin sees, read off the live schema on 2 Dec 2026 (meta/bases tables).
 FIELD_NAMES = {END_DATE: "Tenancy End Date", PAY_STATUS: "Payment Status (Unified)",
                TENANT_STATUS: "Tenant Status", TENANT_UNIT: "Current Unit", UNIT_STATUS: "Unit Status"}
-TABLE_NAMES = {rc.T_TENANCIES: "Tenancies", rc.T_TENANTS: "Tenants", T_UNITS: "Rental Units"}
+TABLE_NAMES = {rc.T_TENANCIES: "Tenancies", rc.T_TENANTS: "Tenants", T_UNITS: "Rental Units",
+               rc.T_TX: "Transactions"}
 # What the two move-out routes write on the tenancy (js/cfv.js moRun; cmd_move_out above). A browser writes "Sept".
 _DAY = r"(\d{1,2} [A-Z][a-z]{2,8} \d{4})"
 MOVE_OUT_PAGE_RE = re.compile(rf"^{_DAY}: moved out on {_DAY}, ended from the Cash Flow Voids page\.")
@@ -1763,6 +1841,12 @@ def main(argv=None):
     ns.add_argument("--evidence", required=True)
     ns.add_argument("--withdraw", action="store_true", help="take back a nil statement recorded in error")
     ns.add_argument("--dry-run", action="store_true")
+    lp = sub.add_parser("link-payment")
+    lp.add_argument("tenancy")
+    lp.add_argument("--transaction", required=True, help="the bank line: a Transactions record id")
+    lp.add_argument("--task", required=True)
+    lp.add_argument("--why", required=True, help="what shows the payment is this tenancy's rent, in a sentence")
+    lp.add_argument("--dry-run", action="store_true")
     ob = sub.add_parser("onboard")
     ob.add_argument("--task", required=True)
     ob.add_argument("--unit", required=True)
@@ -1793,7 +1877,7 @@ def main(argv=None):
     try:
         out = {"show": cmd_show, "comment": cmd_comment, "status": cmd_status, "due-day": cmd_due_day,
                "set-off": cmd_set_off, "move-out": cmd_move_out, "reinstate": cmd_reinstate, "nil-statement": cmd_nil_statement,
-               "onboard": cmd_onboard,
+               "link-payment": cmd_link_payment, "onboard": cmd_onboard,
                "rent-change": cmd_rent_change}[a.cmd](a)
     except Refused as e:
         emit({"refused": str(e)})
