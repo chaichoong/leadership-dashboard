@@ -108,6 +108,7 @@ const ESTATE_SCRIPTS = [
   'scripts/utilita-balance.py',
   'scripts/payment-run.py',
   'scripts/tenant-leads.py',
+  'scripts/agent-section-write.py',
   'scripts/rent-check.py',
   'scripts/rent_new_tenant.py',
   'scripts/rent_form_plan.py',
