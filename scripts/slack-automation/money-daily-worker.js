@@ -670,6 +670,35 @@ function tenantChainText(row, today) {
     return `${TENANT_LIGHT[p.worst] || '⚪'} *TENANTS:* ${slackEsc(line)}`;
 }
 
+// ── Jobs that kept failing (Kevin approved 16 Dec 2026, task recVuqkVMZs5oOubT) ─────────────
+// On 27 Nov 2026 a job failed 27 runs in a row and nothing reached Kevin. scripts/estate-status.py
+// writes the job-streaks row every ten minutes: each job that failed 3 runs or more in a row in the
+// last 24 hours. One line a job here; one or two failed runs print nothing. A row that is missing,
+// old, damaged or uncounted says so in words: silence would read as "nothing failed".
+const JOB_STREAKS_KEY = 'job-streaks';
+const JOB_STREAKS_SHOW = 5;
+function jobStreaksText(row, today) {
+    if (row === undefined) return '_The job check could not be read this morning._';
+    let p;
+    try { p = JSON.parse((row && row.fields && row.fields.Payload) || 'null'); }
+    catch (e) { return '_The job check left a damaged row._'; }
+    if (!p || !p.asAt) return '_The job check has not reported._';
+    if (p.asAt !== today) return `_The job check has not reported today. Its last report was ${dayMonth(p.asAt)}._`;
+    if (p.unreadable || !Array.isArray(p.items)) return '_The job check ran but could not count failures. It is on the Estate board._';
+    if (!p.items.length) return '*JOBS:* none failed 3 runs in a row since yesterday.';
+    const lines = p.items.slice(0, JOB_STREAKS_SHOW).map(x => {
+        // Stamps are London "YYYY-MM-DD HH:MM"; the days are named only when the run of failures crosses midnight.
+        const from = String(x.from), to = String(x.to);
+        const sameDay = from.slice(0, 10) === to.slice(0, 10);
+        const at = s => (sameDay ? '' : `${dayMonth(s)} `) + s.slice(11, 16);
+        const why = String(x.why || 'It gave no reason').slice(0, 200).replace(/[.\s]+$/, '');
+        return slackEsc(`• ${x.label || x.job}: failed ${x.runs} runs in a row, ${at(from)} to ${at(to)}, `
+            + `${x.still ? 'still failing' : 'working again'}. ${why}. The fixer has it.`);
+    });
+    if (p.items.length > JOB_STREAKS_SHOW) lines.push(`+${p.items.length - JOB_STREAKS_SHOW} more on the Estate board`);
+    return `*JOBS THAT KEPT FAILING*\n${lines.join('\n')}`;
+}
+
 // The lock-screen line. A phone notification shows the message's `text`, never its blocks, so a
 // deadline that is due or overdue is counted there too.
 function deadlinePreview(deadlines, today) {
@@ -728,13 +757,14 @@ function hardenBlocks(blocks) {
     }
     return out;
 }
-function mustSeeBlocks(tasks, needsRow, today, tenantRow) {
+function mustSeeBlocks(tasks, needsRow, today, tenantRow, streakRow) {
     const section = text => ({ type: 'section', text: { type: 'mrkdwn', text: capSection(text) } });
     const blocks = [section(deadlinesText(tasks ? tasks.deadlines : null, today))];
     const onlyYou = tasks ? onlyYouText(tasks.onlyYou, today) : '';
     if (onlyYou) blocks.push(section(onlyYou));
     blocks.push(section(needsYouText(needsRow, today)));
     blocks.push(section(tenantChainText(tenantRow, today)));
+    blocks.push(section(jobStreaksText(streakRow, today)));
     return blocks;
 }
 
@@ -1164,7 +1194,8 @@ async function sendDailyDM(env) {
 
     // Read before the CEO layer so the fallback carries it too. Never throws: a failed read is
     // `undefined`, which needsYouText says in words.
-    const [needsRow, tenantRow] = await Promise.all([readNeedsYouRow(pat), readEstateRow(pat, TENANT_CHAIN_KEY)]);
+    const [needsRow, tenantRow, streakRow] = await Promise.all([readNeedsYouRow(pat), readEstateRow(pat, TENANT_CHAIN_KEY),
+        readEstateRow(pat, JOB_STREAKS_KEY)]);
     const today = todayLondonISO();
 
     // CEO layer — any failure here falls back to the proven money-only DM.
@@ -1181,9 +1212,10 @@ async function sendDailyDM(env) {
         brief.only_you = tasks.onlyYou;
         brief.deadlines = tasks.deadlines.items;
         brief.needs_you = needsYouText(needsRow, today);
+        brief.job_streaks = jobStreaksText(streakRow, today);
         const fallbackText = `${deadlinePreview(tasks.deadlines, today)}ONE thing: ${brief.one_thing} | Safe to act: ${fmt(m.safeToActToday)} (${LIGHT_LABEL[m.light]})`;
         if (paused) console.log('[ceo-brief]', pausedNote('the 09:00 CEO brief DM'), '- stored only');
-        else await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)));
+        else await slackPost(token, userId, fallbackText, buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow, streakRow)));
         try { await storeBrief(pat, brief, m, tasks, huddle); }
         catch (e) {
             // No Slack alert: the brief itself arrived, so a save failure is an
@@ -1201,7 +1233,7 @@ async function sendDailyDM(env) {
             console.log('[ceo-brief]', pausedNote('the fallback money DM'));
         } else {
             try {
-                await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow)]);
+                await slackPost(token, userId, fallback, [...buildBlocks(m), ...mustSeeBlocks(tasks, needsRow, today, tenantRow, streakRow)]);
             } catch (postErr) {
                 // A section Slack refuses must never cost the proven money-only DM.
                 console.error('[ceo-brief] fallback with the deadline sections refused, sending money only:', postErr && postErr.message || postErr);
@@ -1399,21 +1431,21 @@ export default {
             }
             if (url.searchParams.get('mode') === 'must') {
                 const today = todayLondonISO();
-                const [tasks, needsRow, tenantRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), readNeedsYouRow(env.AIRTABLE_PAT),
-                    readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY)]);
+                const [tasks, needsRow, tenantRow, streakRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), readNeedsYouRow(env.AIRTABLE_PAT),
+                    readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY), readEstateRow(env.AIRTABLE_PAT, JOB_STREAKS_KEY)]);
                 return Response.json({ ok: true, today, preview: deadlinePreview(tasks.deadlines, today),
-                    blocks: mustSeeBlocks(tasks, needsRow, today, tenantRow), deadlinesAll: tasks.deadlines.all.length });
+                    blocks: mustSeeBlocks(tasks, needsRow, today, tenantRow, streakRow), deadlinesAll: tasks.deadlines.all.length });
             }
             // mode=brief → compute the full CEO brief WITHOUT sending or storing.
             if (url.searchParams.get('mode') === 'brief') {
                 const m = await loadAndCompute(env.AIRTABLE_PAT);
-                const [tasks, calendar, needsRow, tenantRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), gatherCalendar(env),
-                    readNeedsYouRow(env.AIRTABLE_PAT), readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY)]);
+                const [tasks, calendar, needsRow, tenantRow, streakRow] = await Promise.all([gatherTasks(env.AIRTABLE_PAT), gatherCalendar(env),
+                    readNeedsYouRow(env.AIRTABLE_PAT), readEstateRow(env.AIRTABLE_PAT, TENANT_CHAIN_KEY), readEstateRow(env.AIRTABLE_PAT, JOB_STREAKS_KEY)]);
                 const huddle = await gatherHuddle(env.AIRTABLE_PAT);
                 const brief = await callCeo(env, buildCeoPrompt(m, tasks, calendar, env, huddle), huddle, tasks);
                 brief.only_you = tasks.onlyYou;
                 const today = todayLondonISO();
-                return Response.json({ ok: true, brief, blocks: buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow)),
+                return Response.json({ ok: true, brief, blocks: buildBriefBlocks(m, brief, mustSeeBlocks(tasks, needsRow, today, tenantRow, streakRow)),
                     money: { safeToActToday: m.safeToActToday, light: m.light }, taskCounts: tasks.counts, calendarConnected: calendar.connected });
             }
             const m = await loadAndCompute(env.AIRTABLE_PAT);

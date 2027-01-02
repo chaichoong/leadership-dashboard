@@ -82,7 +82,7 @@ Kevin set the first version of this on 21 Aug 2026 after nine automated message 
 **If Slack is turned back on, on a normal day at most three messages, all morning (paused since 16 Dec 2026):**
 
 1. The 08:00 approvals digest (`approvals.js` in the contractor-bot worker). ONE DM: how many items wait for his decision, the top names, a link to the dashboard queue, and one content publishing line (what went out yesterday, what is booked today). Sent every morning since 15 Sep 2026: with nothing waiting it carries the content line alone, because a day with nothing published is news.
-2. The 09:00 CEO brief (`money-daily-worker.js`). Owns "what to do today". Since 23 Sep 2026 it OPENS with three code-picked sections, never the model's choice: every Hard Deadline task due within seven days or overdue (whoever holds it), every due task Kevin holds, and this report's NEEDS YOU block.
+2. The 09:00 CEO brief (`money-daily-worker.js`). Owns "what to do today". Since 23 Sep 2026 it OPENS with three code-picked sections, never the model's choice: every Hard Deadline task due within seven days or overdue (whoever holds it), every due task Kevin holds, and this report's NEEDS YOU block. It also carries one line per job that failed 3 or more runs in a row in the last 24 hours, from the Estate Status writer.
 3. Task movement DMs (assigned / completed / comment) via the slack-notify worker and the Airtable task automations. These are working messages between people, not reports.
 
 **Only when it applies:**
