@@ -351,7 +351,10 @@ export function matchPhone(names, members, taken = new Set(), { rivals = null } 
     return { phone: phones[0], contact, as: own.some((m) => (m.contact || []).some((x) => want.includes(fold(x)))) ? 'mobile from your contacts' : 'mobile from their WhatsApp name' };
   }
   if (phones.length > 1) return { why: `${phones.length} mobiles in the Padel WhatsApp group fit that name` };
-  return { why: hit.length ? 'their mobile is already on another player' : 'not in the Padel WhatsApp group under that name' };
+  if (!hit.length) return { why: 'not in the Padel WhatsApp group under that name' };
+  // WhatsApp gives no number for a member Kevin has not saved as a contact: that is no clash with another
+  // player, and saying so sent him looking for one (2 Jan 2027).
+  return { why: hit.some((m) => (m.phones || []).length) ? 'their mobile is already on another player' : 'no mobile for them in your contacts' };
 }
 // What a player's entry is missing that the robot can find: the mobile (when the WhatsApp list is
 // given) and the Splitwise member (when the group's members are given). Never touches Kevin's own
