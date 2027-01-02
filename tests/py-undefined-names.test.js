@@ -89,6 +89,8 @@ const ESTATE_SCRIPTS = [
   'scripts/merge_card.py',
   'scripts/merge-approved.py',
   'scripts/fixer-merge.py',
+  // 25 Dec 2026: removes merged workspaces, found by the branch they hold
+  'scripts/worktree-sweep.py',
   // 15 Nov 2026: the second reviewer fixer-merge.py asks before it merges
   'scripts/fixer-review.py',
   'scripts/handback-poll.py',

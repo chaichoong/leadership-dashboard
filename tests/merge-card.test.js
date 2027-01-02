@@ -737,31 +737,44 @@ describe('the hand-back poll starts it, with no model', () => {
 // protected workspaces had piled up in .claude/worktrees by 9 Nov 2026, each a
 // checkout something could be run from by mistake.
 describe('a merged MERGE card takes its workspace down (1250)', () => {
-  const topic = (branch) => run(`${load('ma', 'merge-approved.py')}
-print(json.dumps({"topic": ma.branch_topic(${JSON.stringify(branch)})}))`).topic;
+  // GitHub names the branch; the sweep's answer is ANSWER. Returns the line and what was run.
+  const teardown = (branch, answer) => run(`${load('ma', 'merge-approved.py')}
+ran = []
+def fake(args, timeout=120):
+    if args[0] == "gh": return argparse.Namespace(returncode=0, stdout=${JSON.stringify(branch)}, stderr="")
+    ran.append([str(a).split("/")[-1] if "scripts/" in str(a) else a for a in args[1:]])
+    return argparse.Namespace(returncode=0, stdout=${JSON.stringify(JSON.stringify(answer || {}))}, stderr="")
+ma.sh = fake
+print(json.dumps({"line": ma.teardown_worktree(9999), "ran": ran}))`);
 
-  it('reads the topic off the branch worktree.sh named it after', () => {
-    expect(topic('fix/queue-fixes-2026-11-09-protected')).toBe('queue-fixes-2026-11-09-protected');
-    expect(topic('feature/health-bar')).toBe('health-bar');
+  it('asks for the folder by the branch, so a different folder name or no slash still works', () => {
+    const differs = teardown('fix/queue-fixes-2026-11-10-protected',
+      { branch: 'x', folder: 'queue-fixes-2026-11-10', removed: true, say: 'ok' });
+    expect(differs.ran).toEqual([['worktree-sweep.py', 'branch', 'fix/queue-fixes-2026-11-10-protected']]);
+    expect(differs.line).toBe('workspace queue-fixes-2026-11-10 removed');
+    const noSlash = teardown('pr763-fix', { branch: 'pr763-fix', folder: 'queue-fixes-2026-10-14', removed: true, say: '' });
+    expect(noSlash.line).toBe('workspace queue-fixes-2026-10-14 removed');
   });
 
-  it('THE CONTROL: never derives a topic that could remove a pinned workspace', () => {
+  it('THE CONTROL: never asks for a pinned or unreadable branch', () => {
     // content-engine-runtime is pinned to main for the nightly jobs and
-    // main-checkout is the main checkout's own branch. A guess here does not
+    // main-checkout is the main checkout's own branch. Removing either does not
     // leave debris behind, it breaks two jobs and raises no error.
-    expect(topic('main'), 'main would be treated as a topic').toBe('');
-    expect(topic('chore/main-checkout')).toBe('');
-    expect(topic('x/content-engine-runtime')).toBe('');
-    expect(topic(''), 'an unreadable branch would be treated as a topic').toBe('');
-    expect(topic('fix/'), 'an empty topic would be passed to worktree.sh').toBe('');
-    expect(topic('a/b/c'), 'a nested ref would be read as a topic').toBe('');
+    for (const b of ['main', 'chore/main-checkout', 'x/content-engine-runtime', 'chore/away-1', 'chore/away-2', '', 'fix/']) {
+      const r = teardown(b, { folder: 'x', removed: true });
+      expect(r.ran, `${b || 'an unreadable branch'} reached the teardown`).toEqual([]);
+      expect(r.line).toMatch(/no workspace to remove/);
+    }
   });
 
   it('a workspace that does not exist is reported, not an error', () => {
-    const r = run(`${load('ma', 'merge-approved.py')}
-ma.sh = lambda args, timeout=120: argparse.Namespace(returncode=0, stdout="fix/no-such-topic-xyz", stderr="")
-print(json.dumps({"line": ma.teardown_worktree(9999)}))`);
-    expect(r.line).toMatch(/no workspace for no-such-topic-xyz/);
+    expect(teardown('fix/no-such-topic-xyz', { branch: 'x', skipped: 'no workspace' }).line)
+      .toMatch(/no workspace for fix\/no-such-topic-xyz/);
+  });
+
+  it('a refusal is passed on with its reason', () => {
+    expect(teardown('fix/dirty', { folder: 'dirty', removed: false, say: 'dirty has 1 uncommitted file(s)' }).line)
+      .toBe('workspace dirty kept: dirty has 1 uncommitted file(s)');
   });
 
   it('worktree.sh REFUSING leaves the workspace alone and says so', () => {

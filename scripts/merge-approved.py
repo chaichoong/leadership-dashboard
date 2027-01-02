@@ -866,42 +866,44 @@ def _merge_locked(card, attempts):
 # --force.
 # content-engine-runtime is pinned to main for the nightly jobs, and main-checkout
 # is the branch the main checkout itself sits on. Neither is ever removed, whatever
-# a branch name implies.
-PINNED_WORKTREES = ("content-engine-runtime", "main-checkout", "main")
+# a branch name implies. away-1 and away-2 are kept for Kevin's remote sessions.
+PINNED_WORKTREES = ("content-engine-runtime", "main-checkout", "main", "away-1", "away-2")
 
 
-def branch_topic(branch):
-    """The worktree topic a branch belongs to, or "" when it is not one of ours.
+def removable_branch(branch):
+    """BRANCH when its workspace may go, or "" for an unreadable or pinned one.
 
-    worktree.sh names the branch <kind>/<topic>, so the topic is what follows the
-    first slash. A branch with no slash (main, a hand-made branch) gets nothing:
-    guessing a topic is how the pinned main worktree would be removed."""
+    The folder is looked up by the branch it holds (worktree-sweep.py branch), so nothing here
+    guesses a folder name, and a branch with no slash (pr763-fix) is as good as any other."""
     branch = (branch or "").strip()
-    if "/" not in branch:
-        return ""
-    topic = branch.split("/", 1)[1].strip().strip("/")
-    if not topic or "/" in topic or topic in PINNED_WORKTREES:
-        return ""
-    return topic
+    last = branch.rsplit("/", 1)[-1]
+    return branch if last and last not in PINNED_WORKTREES else ""
 
 
 def teardown_worktree(pr):
     """Remove the merged PR's workspace. Returns a line for the result, never raises."""
     try:
         r = sh(["gh", "pr", "view", str(pr), "--json", "headRefName", "-q", ".headRefName"])
-        branch = (r.stdout or "").strip() if r.returncode == 0 else ""
-        topic = branch_topic(branch)
-        if not topic:
-            return "no workspace to remove (branch %r)" % (branch or "unreadable")
-        path = os.path.join(REPO, ".claude", "worktrees", topic)
-        if not os.path.isdir(path):
-            return "no workspace for %s" % topic
-        d = sh([os.path.join(REPO, "scripts", "worktree.sh"), "done", topic], timeout=300)
-        if d.returncode != 0:
+        read = (r.stdout or "").strip() if r.returncode == 0 else ""
+        branch = removable_branch(read)
+        if not branch:
+            return "no workspace to remove (branch %r)" % (read or "unreadable")
+        d = sh([sys.executable, os.path.join(REPO, "scripts", "worktree-sweep.py"), "branch", branch],
+               timeout=360)
+        try:
+            told = json.loads((d.stdout or "").strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            return "workspace not removed: worktree-sweep.py gave no answer: %s" % (
+                (d.stderr or d.stdout or "").strip()[-200:] or "nothing said")
+        if told.get("skipped") == "no workspace":
+            return "no workspace for %s" % branch
+        if told.get("skipped"):
+            return "workspace kept: %s" % told["skipped"]
+        if told.get("removed") is not True:
             # A refusal is information: something would be lost, so it stays.
             return "workspace %s kept: %s" % (
-                topic, ((d.stderr or d.stdout or "").strip()[-200:] or "worktree.sh refused"))
-        return "workspace %s removed" % topic
+                told.get("folder"), str(told.get("say") or "")[-200:] or "worktree.sh refused")
+        return "workspace %s removed" % told.get("folder")
     except Exception as e:  # noqa: BLE001 — teardown never fails a merge that landed
         return "workspace not removed: %s: %s" % (type(e).__name__, str(e)[:120])
 
