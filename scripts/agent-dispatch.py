@@ -17922,8 +17922,17 @@ CERT_FIELDS = {
 # let, so it counts only where one has been filed. A name here that the live
 # Type field lacks is added by its first filing (one typecast write, said in
 # the output); `certificate` refuses every type not listed here.
+# "Landlord Registration" added 19 Dec 2026 (finding 20261217-agent-dispatch-1734): Kevin
+# approved filing both South Lanarkshire landlord registration numbers (expiry 17 Dec 2029)
+# against 30 Burnbank Gardens and `certificate` refused the type, so an approved card had
+# nowhere to land. Scotland requires it of every let, England and Wales of none, so it is in no
+# property's `required` list: only a house that HOLDS one is measured on it (the held-types line
+# in compliance_pages adds it there), so a house with no Scottish let never starts reading as
+# "needs a landlord registration". Unlike PAT it is NOT in FILED_ONLY_TYPES, because a lapsed
+# registration is a real issue: once filed it expires, falls due and raises its renewal on the
+# shared RENEWAL_WINDOW_DAYS window, which is the 30-day raise the finding asks for.
 CERT_TYPES = ("GSC", "EICR", "EPC", "Fire Alarm Cert", "Emergency Lighting",
-              "HMO Cert", "Landlord Insurance", "PAT")
+              "HMO Cert", "Landlord Insurance", "PAT", "Landlord Registration")
 # Filed and shown, never required (review, 9 Oct 2026): one PAT filed because a
 # council asked must not make the house "need" one, so it never counts as an
 # issue, never raises a renewal and never reaches the missed-item or tenant

@@ -203,6 +203,30 @@ print(json.dumps([cw.type_named('Book a Gas Safe engineer to repair the boiler -
                   cw.type_named('INSURANCE: replacement quote via TopCashback before 2026-10-21 - 9 Alder Row', 'Landlord Insurance')]))`);
     expect(r).toEqual([false, false, false, true, true]);
   });
+  // ─── THE RENEWAL ENGINE'S OWN TASK NAMES ITS TYPE (finding 20261217-agent-dispatch-1734) ───
+  //
+  // Round 2 of that finding's review. Adding "Landlord Registration" to CERT_TYPES let the
+  // approved filing land, but COVER_STRONG and COVER_LANE had no line for it, so type_named was
+  // always False for the type — even on the engine's own "COMPLIANCE: Landlord Registration
+  // renewal due ..." task, because the book's own type name counts only through COVER_LANE. Once a
+  // registration lapsed, missed_items could not see the open renewal task and would raise a
+  // duplicate every day. A bare "registration" is still nothing: it is also a company, a vehicle
+  // and a deposit-scheme registration.
+  it('a landlord registration is named by its own words, and a bare "registration" is not', () => {
+    const r = py(`
+print(json.dumps([
+  cw.type_named('COMPLIANCE: Landlord Registration renewal due 2029-12-17 - 30 Example Gardens', 'Landlord Registration'),
+  cw.type_named('Landlord registration for 30 Example Gardens', 'Landlord Registration'),
+  cw.type_named('Private landlord registration numbers, South Example Council', 'Landlord Registration'),
+  cw.type_named('Company registration number for the letting company', 'Landlord Registration'),
+  cw.type_named('Vehicle registration V5C - 30 Example Gardens', 'Landlord Registration'),
+  cw.type_named('COMPLIANCE: deposit scheme registration - 30 Example Gardens', 'Landlord Registration'),
+  cw.type_named('COMPLIANCE: EICR renewal due 2029-12-17 - 30 Example Gardens', 'Landlord Registration'),
+  cw.type_named('COMPLIANCE: Landlord Registration renewal - 30 Example Gardens', 'Landlord Insurance'),
+  cw.type_named('COMPLIANCE: EICR renewal due 2029-12-17 - 30 Example Gardens', 'EICR')]))`);
+    expect(r).toEqual([true, true, true, false, false, false, false, false, true]);
+  });
+
   it('a key two properties share is dropped rather than let one house cover the other', () => {
     const r = py(`
 keys = cw.property_keys([{'id': 'p1', 'short': '5 Oak Street'}, {'id': 'p2', 'short': '5 Oak Close'}])

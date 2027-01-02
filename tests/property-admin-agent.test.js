@@ -230,6 +230,49 @@ describe('the compliance book (approved chain, 2 Sep 2026)', () => {
     const due = pyEval('[(d["certificate"], d["unit"], d["days"]) for d in mod.renewals_due(mod.compliance_pages(arg[0], arg[1], "2026-09-02"), "2026-09-02")]', [props, certs]);
     expect(due).toEqual([['lapsed', 'u1', -3], ['in', 'u1', 18]]);
   });
+  // ─── LANDLORD REGISTRATION (finding 20261217-agent-dispatch-1734) ──────────
+  //
+  // Kevin approved filing both South Lanarkshire landlord registration numbers (expiry
+  // 17 Dec 2029) against 30 Burnbank Gardens, and `certificate` refused the type: CERT_TYPES
+  // had no Landlord Registration, so an approved card had nowhere to land. Scotland requires
+  // one of every let and England and Wales of none, so it is in no property's `required` list
+  // and only a house that HOLDS one is measured on it. Unlike PAT it still raises its renewal.
+  it('a landlord registration is a filed, renewable type, and a house without one never reads as missing it', () => {
+    const type = 'Landlord Registration';
+    expect(pyEval('[arg in mod.CERT_TYPES, arg in mod.FILED_ONLY_TYPES, arg in mod.UNIT_LEVEL_TYPES]', type))
+      .toEqual([true, false, false]);
+    const props = [
+      P({ id: 'scot', name: 'S', short: 'S', kind: 'HMO', required: ['EICR'] }),
+      // The control: an English house with no registration filed. It must not start reading as
+      // needing one, or every property in the book turns red the day this type is added.
+      P({ id: 'eng', name: 'E', short: 'E', kind: 'Single Let ', required: ['EICR'] }),
+    ];
+    // 17 Dec 2029 is the real expiry on Kevin's approved card: in date, so no issue either way.
+    const certs = [
+      C({ id: 'lr', type, propertyIds: ['scot'], renewalDate: '2029-12-17' }),
+      C({ id: 'e1', type: 'EICR', propertyIds: ['scot'], renewalDate: '2030-01-01' }),
+      C({ id: 'e2', type: 'EICR', propertyIds: ['eng'], renewalDate: '2030-01-01' }),
+    ];
+    const pages = pyEval('[[p["short"], p["required"], sorted((i["type"], i["state"]) for i in p["issues"])] '
+      + 'for p in mod.compliance_pages(arg[0], arg[1], "2026-09-02")]', [props, certs]);
+    // The house that holds one is measured on it; the one that does not is not.
+    expect(pages).toEqual([
+      ['E', ['EICR'], []],
+      ['S', ['EICR', type], []],
+    ]);
+    // And it renews: 18 days out, inside the shared 30-day window.
+    const soon = [C({ id: 'lr', type, propertyIds: ['scot'], renewalDate: '2026-09-20' }),
+                  C({ id: 'e1', type: 'EICR', propertyIds: ['scot'], renewalDate: '2030-01-01' })];
+    const due = pyEval('[(d["certificate"], d["days"]) for d in mod.renewals_due(mod.compliance_pages(arg[0], arg[1], "2026-09-02"), "2026-09-02")]', [props, soon]);
+    expect(due).toEqual([['lr', 18]]);
+    // Once lapsed it is an issue, not a quiet filing (the PAT rule must not reach it).
+    const lapsed = pyEval('[sorted((i["type"], i["state"]) for i in p["issues"]) '
+      + 'for p in mod.compliance_pages(arg[0], arg[1], "2026-09-02") if p["short"] == "S"]',
+      [props, [C({ id: 'lr', type, propertyIds: ['scot'], renewalDate: '2026-08-01' }),
+               C({ id: 'e1', type: 'EICR', propertyIds: ['scot'], renewalDate: '2030-01-01' })]]);
+    expect(lapsed).toEqual([[[type, 'expired']]]);
+  });
+
   it('a block-wide certificate covering many apartments is ONE renewal, named for the block', () => {
     const props = [P({ id: 'p1', name: 'A', short: 'A', kind: 'Block', units: ['u1', 'u2', 'u3'], required: ['EICR'] })];
     const certs = [C({ id: 'wide', type: 'EICR', propertyIds: ['p1'], renewalDate: '2026-09-20' })];

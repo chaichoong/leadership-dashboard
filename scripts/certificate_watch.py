@@ -384,6 +384,15 @@ COVER_STRONG = {
     "Fire Alarm Cert": r"fire alarm (?:cert\w*|inspection|test\w*|servic\w*)|"
                        r"fire (?:safety|risk) (?:cert\w*|assessment|inspection|report)|\bFRA\b|\bBS ?5839",
     "Emergency Lighting": r"emergency light\w* (?:cert\w*|test\w*|inspection|servic\w*)|\bBS ?5266",
+    # Added 19 Dec 2026 with the CERT_TYPES entry (finding 20261217-agent-dispatch-1734, round 2
+    # of its review). Without a line in BOTH dicts type_named() is always False for the type, even
+    # on the renewal engine's own "COMPLIANCE: Landlord Registration renewal due ..." task, because
+    # the type's own name only counts through COVER_LANE. missed_items() would then be blind to the
+    # open renewal task and raise a duplicate every day once a registration lapsed. "Landlord
+    # registration" names the thing itself, so it is strong; a bare "registration" is not, because
+    # it is also a company, a vehicle and a deposit-scheme registration.
+    "Landlord Registration": r"landlord regist(?:ration|er(?:ed|ing)?)\b|"
+                             r"private landlord regist\w*|\blandlord reg\b",
     # Never the bare letters outside a compliance name (see PAT_WORDS).
     "PAT": PAT_WORDS,
 }
@@ -396,6 +405,9 @@ COVER_LANE = {
     "Fire Alarm Cert": r"\bfire alarm|\bfire safety|\bfire cert\w*",
     "Emergency Lighting": r"\bemergency light\w*",
     "PAT": r"\bappliance test\w*",
+    # Inside a COMPLIANCE: or INSURANCE: name the words can only mean the registration, and this
+    # key is also what makes the book's own type name count there (_LANE_RE appends it).
+    "Landlord Registration": r"landlord regist\w*|\blandlord reg\b",
 }
 # The type's own name, as the lane matches it. Only PAT needs its own: its letters sit
 # inside "path" and "patio", and in lower case it is a first name.
