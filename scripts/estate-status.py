@@ -93,7 +93,9 @@ REPORT_ROWS_OWNED_ELSEWHERE = ("loop-health", "allowance", "content-publishing",
                                # must not mark it "No longer scheduled" either (9 Oct 2026).
                                "ai-team-health",
                                # Same pass, same reason (15 Oct 2026): the "Is the AI team healthy?" row.
-                               "ai-team-verdict")
+                               "ai-team-verdict",
+                               # scripts/payment-run.py daily, the new-bills line (31 Dec 2026)
+                               "payment-run-new-bills")
 
 # Why a run did not work, in Kevin's words. Matched against the wrapper's
 # reason and the last 600 characters the job printed. Order matters: the first
