@@ -350,7 +350,10 @@ module.exports = async (input) => {
 };
 `;
 
-const fact = (value) => ({ value, source: 'test card', date: '2026-01-01' });
+// Dated 30 days ago, never a fixed day: a fact is good for 365 days (form-facts.js DEFAULT_DAYS), so the fixed
+// 1 Jan 2026 went out of date on 2 Jan 2027 and turned five tests here, and every merge, red.
+const FACT_DATE = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+const fact = (value) => ({ value, source: 'test card', date: FACT_DATE });
 const FACTS_STORE = { version: 1, general: { facts: {} },
   owners: {
     'test-owner-a': { name: 'Testa Example', facts: { title: fact('Mr'), 'first-name': fact('Testa'), 'last-name': fact('Example'), 'date-of-birth': fact('01/02/1970'),
