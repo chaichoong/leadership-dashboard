@@ -12,7 +12,7 @@ const CFV = 'rec7aHLK1Q8fMLRXH';
 const RESPONSE = 'recJ8J8idWE8d97tH';
 const CEO = 'reciHUAEcEkbctnZ6';
 
-function queue({ ended = false, tasks, chased = [{ tenants: ['recTENANTREPLY01'] }], tenants = { recTENANTREPLY01: { email: 'Sam@Example.com', phone: '07700 900123' } }, fail = false, plans = [] }) {
+function queue({ ended = false, tasks, chased = [{ tenants: ['recTENANTREPLY01'] }], tenants = { recTENANTREPLY01: { email: 'Sam@Example.com', phone: '07700 900123' } }, fail = false, plans = [], tenancies = [] }) {
   const out = execFileSync('python3', ['-c', `
 import importlib.util, json, sys, urllib.request
 def boom(*a, **k): raise RuntimeError("network call in a test")
@@ -45,7 +45,8 @@ def records(table, formula=None, fields=None, max_records=None):
                 for i, p in enumerate(a["plans"])]
     if table == m.TENANCIES_TABLE:
         reads.append("tenancies")
-        return [{"id": p["tenancy"], "fields": {m.TENANCY_TENANTS: p["tenants"]}} for p in a["plans"]]
+        return [{"id": p["tenancy"], "fields": {m.TENANCY_TENANTS: p["tenants"]}} for p in a["plans"] + a["tenancies"]
+                if "'%s'" % p["tenancy"] in formula]
     if not (formula == m.RENT_REPLY_FORMULA or table == m.TENANTS_TABLE):
         return []
     reads.append(table)
@@ -62,11 +63,14 @@ def records(table, formula=None, fields=None, max_records=None):
             if not any(c.get("name", "RENT LATE: Unit 9, rent due 1 Oct (reminder)").startswith(p) for _, p in pairs):
                 continue
             f = {m.TASK_TENANTS: c.get("tenants", []), m.AF["name"]: c.get("name", "RENT LATE: Unit 9, rent due 1 Oct (reminder)"),
-                 m.AF["agentOutput"]: c.get("output", ""), m.AF["notes"]: c.get("notes", "")}
+                 m.AF["agentOutput"]: c.get("output", ""), m.AF["notes"]: c.get("notes", ""),
+                 "fldmne4RYJU22ICub": c.get("tenancies", [])}
             if "status" in c:
                 f[m.AF["status"]] = {"name": c["status"]}
             if c.get("sentDaysAgo") is not None:
                 f[m.AF["notes"]] += "\\n[%s 10:00 — send-email] SENT: email to x" % (datetime.now() - timedelta(days=c["sentDaysAgo"])).strftime("%d %b %Y")
+            if c.get("textedDaysAgo") is not None:
+                f[m.AF["notes"]] += "\\n[%s 10:00 — send-text] SENT: text to the number ending 123" % (datetime.now() - timedelta(days=c["textedDaysAgo"])).strftime("%d %b %Y")
             out.append({"id": "recRL%02d" % i, "fields": f})
         return out
     return [{"id": k, "fields": {m.TENANT_EMAIL: v.get("email"), m.TENANT_PHONE: v.get("phone")}} for k, v in a["tenants"].items()]
@@ -78,7 +82,7 @@ with contextlib.redirect_stderr(err):
     q = m.build_queue()
 targets = {x["id"]: x.get("autoTarget") for x in q["routingNeeded"]}
 print(json.dumps({"targets": targets, "reads": reads, "error": q.get("rentReplyError", "")}))`],
-    { input: JSON.stringify({ ended, tasks, chased, tenants, fail, plans }), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+    { input: JSON.stringify({ ended, tasks, chased, tenants, fail, plans, tenancies }), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, OD_HOLDS_FILE: resolve(ROOT, 'tests/does-not-exist-holds.json') } });
   return JSON.parse(out.trim().split('\n').pop());
 }
@@ -151,6 +155,34 @@ describe('a reply after the card went (Kevin, 5 Oct 2026: "Do it now"): a card c
       tasks: [INBOX('recAgentReply001', 'Accounts Payable <accounts@letting.example>'), INBOX('recTenantMsg0001', 'sam@example.com')] });
     expect(r.targets.recAgentReply001).toBe(CFV);
     expect(r.targets.recTenantMsg0001).toBe(RESPONSE);
+  });
+});
+
+// Build 1424 (22 Dec 2026): a tenant answering an arrears message went to Customer Service, because RENT ARREARS was
+// not on the reply list, and a hand-made arrears card may link the tenancy and no tenant.
+describe('a reply to a RENT ARREARS email or text goes to the rent agent', () => {
+  const NAME = 'RENT ARREARS: Unit 9 - 1 Example Road, rent unpaid after three chases';
+  const TASKS = [INBOX('recReplyEmail001', 'sam@example.com'), INBOX('recStranger00001', 'someone@example.com')];
+  const go = (card, extra = {}) => queue({ ended: true, tasks: TASKS, chased: [{ name: NAME, status: 'Completed', ...card }], ...extra }).targets;
+  const YES = { recReplyEmail001: CFV, recStranger00001: RESPONSE };
+  const NO = { recReplyEmail001: RESPONSE, recStranger00001: RESPONSE };
+
+  it('by the tenant linked on the card, inside 14 days of the email or the text, and nobody else', () => {
+    expect(go({ tenants: ['recTENANTREPLY01'], sentDaysAgo: 3 })).toEqual(YES);
+    expect(go({ tenants: ['recTENANTREPLY01'], textedDaysAgo: 3 })).toEqual(YES);
+    // The newest message is the one he answers.
+    expect(go({ tenants: ['recTENANTREPLY01'], sentDaysAgo: 20, textedDaysAgo: 3 })).toEqual(YES);
+    expect(go({ tenants: ['recTENANTREPLY01'], sentDaysAgo: 20 })).toEqual(NO);
+  });
+
+  it('by its tenancy when the card links no tenant; a card that links one is read as before', () => {
+    const tenancies = [{ tenancy: 'recTENANCYREPLY01', tenants: ['recTENANTREPLY01'] }];
+    expect(go({ tenancies: ['recTENANCYREPLY01'], sentDaysAgo: 3 }, { tenancies })).toEqual(YES);
+    expect(go({ tenancies: ['recTENANCYREPLY01'], sentDaysAgo: 20 }, { tenancies })).toEqual(NO);
+    const both = queue({ ended: true, tasks: TASKS, tenancies,
+      chased: [{ name: NAME, status: 'Completed', tenants: ['recTENANTREPLY01'], tenancies: ['recTENANCYREPLY01'], sentDaysAgo: 3 }] });
+    expect(both.targets).toEqual(YES);
+    expect(both.reads).not.toContain('tenancies');
   });
 });
 

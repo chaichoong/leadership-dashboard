@@ -104,6 +104,7 @@ from agent_email_format import (  # noqa: E402
     parse_text,
     SEPARATOR_LINE_RE,
     SPEND_STEP_RE,
+    RENT_REPLY_PREFIXES,
     TASK_TENANCIES,
     TENANCIES_TABLE,
     RENT_ARREARS_STAGE,
@@ -1395,8 +1396,7 @@ def _all_rows(table, params):
 
 
 # The tenancies a reply may belong to: those an open rent lane task is chasing (agent-dispatch.py RENT_REPLY_FORMULA).
-OPEN_RENT_TASKS = ("AND(OR(" + ", ".join(f"LEFT({{Task Name}}, {len(p)})='{p}'" for p in
-                                          ("RENT LATE: ", "RENT PLAN: ", "RENT CAP: ", "RENT DETAILS: ", "AGENT RENT LATE: "))
+OPEN_RENT_TASKS = ("AND(OR(" + ", ".join(f"LEFT({{Task Name}}, {len(p)})='{p}'" for p in RENT_REPLY_PREFIXES)
                    + "), OR(AND(NOT({Status}='Completed'), NOT({Status}='Cancelled')), "
                    "IS_AFTER(LAST_MODIFIED_TIME(), DATEADD(TODAY(), -14, 'days'))))")
 
@@ -1765,7 +1765,13 @@ def rent_landed_refusal(task_id, task_name, fields=None, created=None):
     except (ValueError, TypeError):
         made = None                                           # no readable day: weighed as at today
     landed = dispatch_module().rent_landed_state(f.get(AF["name"], ""), f.get(AF["notes"], ""),
-                                                 f.get(AF["description"], ""), records=_rent_rows, made=made)
+                                                 f.get(AF["description"], ""), records=_rent_rows, made=made,
+                                                 linked=f.get(TASK_TENANCIES))
+    if landed.get("state") == "mismatch":
+        return (f"its RENT CHECK KEY names {landed['tenancy']} but the card is linked to {', '.join(landed['linked'])}: "
+                "NOT CHECKED. Nothing was sent. Fix the key (python3 scripts/agent-dispatch.py annotate "
+                f"{task_id} --note \"RENT CHECK KEY: <tenancy id>:<that rent's due date, YYYY-MM-DD>:<stage>\") or the "
+                "Tenancies link, then run the send again")
     if landed.get("state") == "landed":
         return (f"{landed['detail']}. Nothing was sent: the rent landed after the card was made, so the chase is "
                 f"not owed (Kevin, 16 Nov 2026). Close the task naming the payment: python3 scripts/agent-dispatch.py "

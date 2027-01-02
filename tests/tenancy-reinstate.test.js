@@ -584,6 +584,10 @@ describe('review of PR 1072: smaller points', () => {
     expect(r.json.rentChaseNext).toBe('If rent due 2026-02-15 is still unpaid, the next rent check raises the follow-up '
       + '(stage 2), because task recRENTLATE000001 (Cancelled) holds the reminder.');
     expect(r.json.cardText).toBe(`${LINE}\n${r.json.rentChaseNext}`);
+    // A missed payment plan's arrears key (stage 4, build 1424) is no stage of the rent check's: it holds nothing.
+    const plan = await dry({ rentTasks: { recRENTLATE000003: { ...cancelled.recRENTLATE000001,
+      [F.taskNotes]: `RENT CHECK KEY: ${TEN}:2026-02-15:4` } } });
+    expect(plan.json.rentChaseNext).toMatch(/^No rent-late task holds a key/);
     const none = await dry();
     expect(none.json.rentChaseNext).toMatch(/^No rent-late task holds a key for rent due on or after 2026-01-15: .* raises the reminder \(stage 1\)\.$/);
     expect([...r.writes, ...none.writes]).toEqual([]);

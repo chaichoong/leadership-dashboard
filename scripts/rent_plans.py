@@ -143,6 +143,15 @@ def rent_dues(start, until, due_day):
         y, m = (y, m + 1) if m < 12 else (y + 1, 1)
 
 
+def chase_due(p, due_day):
+    """The rent a missed plan's chase is keyed to when lane A gave it no stage key: the oldest rent due from the
+    plan's start to the promise missed, else the last rent due on or before that promise. None with no due day."""
+    missed = date.fromisoformat(p["missedOn"])
+    span = rent_dues(date.fromisoformat(p["start"]), missed, due_day)
+    before = rent_dues(missed - timedelta(days=31), missed, due_day)
+    return span[0] if span else (before[-1] if before else None)
+
+
 def state(rec, payments, day, tenancy=None, doubt=False, asof=None):
     """Where one plan card stands today. Pure: no reads, no writes. `tenancy` is {"rent", "dueDay"} when the
     rent check knows it; `doubt` is True while the rent check cannot tell about the tenancy's money; `asof`
@@ -449,6 +458,14 @@ def act(rc, plans, data, day, writes, on, res):
                     stage = max(raised) + 1 if raised else 1
                     if stage <= max(rc.STAGES):
                         item["alsoKeys"].append(f"{cycle}:{stage}")
+                if not item["alsoKeys"]:
+                    # The plan's own key is not one the bank re-read can place (agent_email_format.RENT_KEY_RE), so with
+                    # no stage key beside it the send refused this card after Kevin approved it (build 1424). Stage 4 is
+                    # the arrears stage: lane A's are 1 to 3, so it takes none of those and raises no twin.
+                    ty = next((r.get("fields") or {} for r in data["tenancies"] if r["id"] == p["tenancy"]), {})
+                    due = chase_due(p, ty.get(rc.TY["dueDay"]))
+                    if due:
+                        item["alsoKeys"].append(f"{p['tenancy']}:{due.isoformat()}:{aef.RENT_ARREARS_STAGE}")
                 if item["key"] not in existing:
                     rc.raise_task(item, day)
                 note = (f"{MISSED_MARK}{p['missedOn']}: £{p['owed']:,.2f} owed by then, £{p['paid']:,.2f} received; "

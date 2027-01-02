@@ -270,10 +270,10 @@ print(json.dumps({"stampText": firstStamp[0] if firstStamp else "", "sent": send
     const r = py(`
 open(st.SWITCH, "w").write("on")
 trial_ended()
-done = run(card(tenancies=("recTenancyText001",)))
+done = run(card(tenancies=("recTenancyTextAaa",)))
 print(json.dumps({"ok": json.loads(done["ok"]), "posts": [c for c in done["calls"] if c[0] == "airtable" and c[1] == "POST"]}))`);
-    expect(r.ok).toEqual({ sent: 'recCARDTEXT000001', numberEnds: '123', tenancyNoted: ['recTenancyText001'], tenancyNoteProblem: null });
-    expect(r.posts).toEqual([['airtable', 'POST', 'tblN51a88qTDB6iMH/recTenancyText001/comments']]);
+    expect(r.ok).toEqual({ sent: 'recCARDTEXT000001', numberEnds: '123', tenancyNoted: ['recTenancyTextAaa'], tenancyNoteProblem: null });
+    expect(r.posts).toEqual([['airtable', 'POST', 'tblN51a88qTDB6iMH/recTenancyTextAaa/comments']]);
   });
 
   it('a dry run checks the card and sends nothing (even switched off, even on trial)', () => {
